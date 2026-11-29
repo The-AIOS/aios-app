@@ -259,7 +259,7 @@ test('#24 contrast: every text token clears 4.5:1 on every surface, in both them
      disabled controls, which WCAG exempts. Dimmed text uses --faint instead. */
   const NON_TEXT = ['button.tpick::after', '.ribtn.disabled', '.step.locked', '.prow:hover .prowact, .prow.on .prowact', '.xdot.ring',
     '.xroot:hover .xsort, .xsect:hover .xsort, .xrow:hover .xsort', '.pcell.has::after', '.phfix:disabled', '.phtrash:disabled',
-    '.wtag::before', '.mgo:disabled', '.pbemoji', '.tab.dragging', '.dirtymark', '.ovmark', '#dragCaffeine', '.tlabicon'];
+    '.wtag::before', '.mgo:disabled', '.pbemoji', '.tab.dragging', '.prow2.rowdragging', '.dirtymark', '.ovmark', '#dragCaffeine', '.tlabicon'];
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*[^}]*\}/g, '');
   for (const m of plain.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     const o = /(?:^|;)\s*opacity:\s*(0?\.\d+)/.exec(m[2]);
