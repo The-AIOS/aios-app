@@ -2067,6 +2067,95 @@ function followRotatedId(id, pane) {
     .finally(() => { rotateInFlight.delete(id); });
 }
 
+/* ── #219: drag a row in the Running card, the way you drag a tab ──
+   The card is a second view of the strip (#60): rows are listed in `tabOrder` and grouped by `tgOf`. So a row drop is a tab
+   drop seen from the panel: it calls `moveTab` WITHOUT keepGroup, and the strip's own rules decide the group (dropped on a row
+   in a group, it joins; on a row in no group, it leaves). A drop on a group heading joins that group at its end. One order,
+   shown twice; no new model. The ↑/↓ arrows and ⌥↑↓ stay as the keyboard path, and they still never regroup.
+   Rules: only a row with a live tab here can be dragged (the arrows' rule), a drop stays in the row's own strip and its own
+   section (a session row onto a session row, a terminal row onto a terminal row), and the 2 s poll does not rebuild the card
+   mid-drag: it would destroy the row being dragged, so the repaint is held and done on dragend. */
+let dragRow = null;           // { id, zone, kind } while a Running-card row is being dragged
+let runRepaintHeld = false;   // a repaint that arrived mid-drag, done when the drag ends
+function clearRowDropHint() {
+  for (const x of document.querySelectorAll('#pRun .drop-before, #pRun .drop-after, #pRun .drop-into')) x.classList.remove('drop-before', 'drop-after', 'drop-into');
+}
+/* Everything a row drag sets, cleared. Like a card drag, the source row can be gone by the time the drag ends, so this also runs
+   from the window and on the first button-less mouse move. */
+function endRowDrag() {
+  if (!dragRow && !runRepaintHeld) return;
+  dragRow = null;
+  for (const x of document.querySelectorAll('#pRun .rowdragging')) x.classList.remove('rowdragging');
+  clearRowDropHint();
+  if (runRepaintHeld) { runRepaintHeld = false; try { renderPulseRunning(); } catch { /* panel not ready */ } }
+}
+window.addEventListener('dragend', endRowDrag, true);
+window.addEventListener('drop', () => setTimeout(endRowDrag, 0), true);   // after the row's own drop handler has used dragRow
+window.addEventListener('mousemove', (e) => { if (dragRow && e.buttons === 0) endRowDrag(); });
+/** Can the row being dragged land on pane `id`? Same strip, same section, not itself, and a live tab. */
+function rowDropOk(id, kind) {
+  if (!dragRow || dragRow.id === id || dragRow.kind !== kind) return false;
+  const p = panes.get(id);
+  return !!p && !p.exited && zoneOf(p) === dragRow.zone;
+}
+/** Make a Running-card row draggable, and a drop target for its siblings. `kind` is 'sess' or 'term'. */
+function attachRowDrag(r, paneId, kind) {
+  r.draggable = true;
+  r.addEventListener('dragstart', (ev) => {
+    const p = panes.get(paneId);
+    if (!p || p.exited) { ev.preventDefault(); return; }
+    dragRow = { id: paneId, zone: zoneOf(p), kind };
+    ev.dataTransfer.effectAllowed = 'move';
+    // A row is not a file: an app-private type, refused by the path drop zones and the panel-card reorder.
+    try { ev.dataTransfer.setData('application/x-aios-session-row', String(paneId)); } catch { /* older engines */ }
+    r.classList.add('rowdragging');
+  });
+  r.addEventListener('dragover', (ev) => {
+    if (!rowDropOk(paneId, kind)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = 'move';
+    const b = r.getBoundingClientRect();
+    clearRowDropHint();
+    r.classList.add(ev.clientY - b.top > b.height / 2 ? 'drop-after' : 'drop-before');
+  });
+  r.addEventListener('dragleave', () => r.classList.remove('drop-before', 'drop-after'));
+  r.addEventListener('drop', (ev) => {
+    if (!rowDropOk(paneId, kind)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const b = r.getBoundingClientRect();
+    const { id, zone } = dragRow;
+    dragRow = null; runRepaintHeld = false;   // moveTab repaints the card itself
+    clearRowDropHint();
+    moveTab(zone, id, paneId, ev.clientY - b.top > b.height / 2);   // no keepGroup: the drop decides the group, as on the strip
+  });
+}
+/** A group heading in the Running card takes a row: it joins the group, at the end of its tabs in that strip. A folded group stays folded. */
+function wireRowDropHead(head, gid, hz) {
+  const lastOf = () => tabOrder[hz].filter((x) => tgOf(x) === gid && dragRow && x !== dragRow.id).pop();
+  const ok = () => !!dragRow && dragRow.zone === hz && tgOf(dragRow.id) !== gid && lastOf() != null;
+  head.addEventListener('dragover', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = 'move';
+    clearRowDropHint();
+    head.classList.add('drop-into');
+  });
+  head.addEventListener('dragleave', () => head.classList.remove('drop-into'));
+  head.addEventListener('drop', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const last = lastOf();
+    const { id, zone } = dragRow;
+    dragRow = null; runRepaintHeld = false;
+    clearRowDropHint();
+    moveTab(zone, id, last, true);   // dropped on a tab of the group: it takes that tab's group
+  });
+}
+
 /* The RUNNING card (Glass's "Running"): quota · Sessions (registry-wide) ·
    Terminals (this window's panes). Re-renders on the 2s poll AND on pane open/close. */
 /* The Running card's mirror of the tab groups (0.14.0 round): rows given in tab order are put under a small heading in their
@@ -2097,6 +2186,7 @@ function pgroupRunner(box) {
         head.appendChild(el('span', 'pgroup-caret'));
         head.title = `${tgLabel(gid)} — ${t(tgFoldedIn(gid, hz) ? 'tg.expand' : 'tg.collapse')}`;
         head.addEventListener('click', () => { tgToggle(gid, hz); renderPulseRunning(); });
+        if (typeof wireRowDropHead === 'function') wireRowDropHead(head, gid, hz);   // #219: a heading takes a dragged row
         head.setAttribute('aria-expanded', String(!folded));
         groupBox.classList.toggle('folded', folded);
         groupBox.appendChild(head);
@@ -2168,6 +2258,8 @@ function renderPulseRunning(m) {
   /* name-ok: a set-membership test ("is this pane's name any live session's?"), not a
      resolution — it never picks one session, so duplicates cannot mislead it. */
   const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name));
+  /* #219: a row is being dragged. Rebuilding the card now would destroy it and cancel the drag, so hold the repaint until dragend. */
+  if (dragRow) { runRepaintHeld = true; return; }
   const R = document.getElementById('pRun');
   R.replaceChildren();
   R.appendChild(pulseTitle(R, 'pRun', t('pulse.running'))); // counts live in the Sessions/Terminals sub-headers
@@ -2506,6 +2598,7 @@ function sessionRow(a) {
     dn.addEventListener('click', (e) => { e.stopPropagation(); moveSessionTab(ownPane.id, 1, r.dataset.sid); });
     mv.append(up, dn);
     r.appendChild(mv);
+    attachRowDrag(r, ownPane.id, 'sess');   // #219: drag it like a tab
   }
   r.appendChild(dot);
   r.appendChild(el('span', 'rname', a.name));
@@ -2640,6 +2733,7 @@ function terminalRow(tid, p) {
   close.addEventListener('click', (e) => { e.stopPropagation(); void requestClosePane(tid); });
   acts.appendChild(close);
   r.appendChild(acts);
+  if (!p.exited) attachRowDrag(r, tid, 'term');   // #219: drag it like a tab
   r.addEventListener('click', () => setActive(tid));
   return r;
 }
@@ -7017,7 +7111,7 @@ const clearDragging = () => { dragDepth = 0; document.body.classList.remove('dra
    The type test has to read `types`, not getData(): during a drag the DataTransfer is in
    PROTECTED MODE and getData() returns '' by spec (see attachDropZone below, where testing
    getData() once broke dropping entirely). */
-const isInternalDrag = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return ty.includes('application/x-aios-tab') || ty.includes('application/x-aios-card'); };   // a panel card is not a file either: no drop-here overlays
+const isInternalDrag = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return ty.includes('application/x-aios-tab') || ty.includes('application/x-aios-card') || ty.includes('application/x-aios-session-row'); };   // a panel card is not a file either: no drop-here overlays
 window.addEventListener('dragenter', (ev) => { if (!isInternalDrag(ev)) setDragging(true); });
 window.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) clearDragging(); });
 /* `dragend` only fires on the element the drag STARTED from, so an external drag never
@@ -7053,6 +7147,7 @@ function attachDropZone(elm, onPath, opts = {}) {
     // even if a future change adds 'text/plain' to a tab's dataTransfer.
     if (types.includes('application/x-aios-tab')) return false;
     if (types.includes('application/x-aios-card')) return false;   // a panel card being reordered, likewise
+    if (types.includes('application/x-aios-session-row')) return false;   // a Running-card row being moved (#219), likewise
     if (opts.accept && !opts.accept()) return false;   // an exited session's tab
     return types.some((tp) => DROP_TYPES.includes(tp));
   };
@@ -7078,7 +7173,7 @@ function attachDropZone(elm, onPath, opts = {}) {
 const TAB_DWELL_MS = 550;
 function isFileDrag(ev) {
   const types = [...(ev.dataTransfer?.types || [])];
-  if (types.includes('application/x-aios-tab') || types.includes('application/x-aios-card')) return false;
+  if (types.includes('application/x-aios-tab') || types.includes('application/x-aios-card') || types.includes('application/x-aios-session-row')) return false;
   return ['application/x-aios-path', 'text/uri-list', 'Files'].some((tp) => types.includes(tp));
 }
 function attachTabDragDwell(tab, id) {
@@ -11434,7 +11529,7 @@ async function chatSkinFilePaths(files) {
 }
 function chatSkinDropBind(cs) {
   const zone = cs.box;
-  const wants = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return !ty.includes('application/x-aios-tab') && ty.some((x) => x === 'Files' || x === 'application/x-aios-path' || x === 'text/uri-list'); };
+  const wants = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return !ty.includes('application/x-aios-tab') && !ty.includes('application/x-aios-session-row') && ty.some((x) => x === 'Files' || x === 'application/x-aios-path' || x === 'text/uri-list'); };
   const lit = (on) => { zone.classList.toggle('dropok', on); if (on) cs.pane.el?.classList.remove('dropok'); };   // the pane's own zone would light its coral ring behind the card
   zone.addEventListener('dragenter', (ev) => { if (wants(ev)) { ev.preventDefault(); ev.stopPropagation(); lit(true); } });
   zone.addEventListener('dragover', (ev) => {
