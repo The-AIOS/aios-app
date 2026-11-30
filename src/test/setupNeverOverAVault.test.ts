@@ -45,6 +45,13 @@ test('fail closed: any non-empty folder that is not a real framework is refused,
   assert.deepEqual(planSetupCwd({ configured: d, home, ...world({ [d]: 0 }) }), { dir: d }, 'an empty folder is fine');
 });
 
+test('a path that exists but is not a folder is refused, never passed on to a failing mkdir', () => {
+  const f = '/Users/op/aios-file';
+  const r = planSetupCwd({ configured: f, home, isDir: () => false, exists: (p: string) => p === f, entries: () => 0 });
+  assert.ok('refused' in r, JSON.stringify(r));
+  assert.match((r as { refused: string }).refused, /aios-file/);
+});
+
 test('a real framework (CLAUDE.md and a framework-only file) is never refused: Setup\'s later steps run there', () => {
   const d = path.join(home, 'aios');
   for (const marker of [path.join(d, 'hooks', 'context', 'whoami'), path.join(d, '.claude-plugin', 'marketplace.json')]) {

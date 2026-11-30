@@ -3558,6 +3558,7 @@ export function planSetupCwd(o: {
 }): SetupCwdPlan {
   const c = (o.configured ?? '').trim();
   const target = c ? (c === '~' ? o.home : c.startsWith('~/') ? path.join(o.home, c.slice(2)) : path.resolve(c)) : path.join(o.home, 'aios');
+  if (o.exists(target) && !o.isDir(target)) return { refused: t('setup.refusedNotFolder', { dir: target }) };   // a file, or a path that will not stat as a folder
   if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
   const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
     && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
