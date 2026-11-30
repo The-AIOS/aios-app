@@ -17,14 +17,35 @@
  * The App never meets this: it starts `claude` directly, with flags the binary takes on every
  * platform. Glass goes through the operator's `spawn` wrapper, so it must speak the wrapper's
  * dialect. The Windows answer is PowerShell, the same assumption bus/wrapperCaps makes when it reads
- * the PowerShell profiles for the wrapper.
+ * the PowerShell profiles for the wrapper, unless the terminal's own shell is a POSIX one: a Windows
+ * editor whose default terminal is Git Bash runs bash, which reads 'don''t' as `dont` (aios-glass#62).
  */
 
 export type TypedShell = 'posix' | 'powershell';
 
-/** Which dialect a Glass terminal on this platform speaks. */
-export function typedShellFor(platform: NodeJS.Platform): TypedShell {
-  return platform === 'win32' ? 'powershell' : 'posix';
+/** The shells that read POSIX quoting, by their program name (Git Bash's bash.exe among them). */
+const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
+
+/**
+ * Which dialect a Glass terminal speaks: POSIX on macOS and Linux; on Windows PowerShell, unless
+ * `shellPath`, the terminal's own shell (the editor's default profile), is a POSIX one such as Git
+ * Bash. With no shell named, the platform decides, as it always has (the App starts its own shell).
+ */
+export function typedShellFor(platform: NodeJS.Platform, shellPath?: string): TypedShell {
+  if (platform !== 'win32') return 'posix';
+  const prog = String(shellPath ?? '').split(/[\\/]/).pop()!.toLowerCase().replace(/\.exe$/, '');
+  return POSIX_SHELLS.has(prog) ? 'posix' : 'powershell';
+}
+
+/**
+ * Would PowerShell hand this word to a NATIVE program (claude.exe, an npm `.cmd` shim) as more than
+ * one argument, or changed? Windows PowerShell 5.1, and pwsh 7.3+ when the target is a `.cmd`, build
+ * the command line by wrapping a word that holds a space in double quotes WITHOUT escaping a `"`
+ * inside it, so the program splits the word there; and a trailing backslash escapes the closing
+ * quote. Such a word is sent by file instead (aios-glass#62). POSIX shells pass any word intact.
+ */
+export function splitsAsNativeArg(s: string, shell: TypedShell): boolean {
+  return shell === 'powershell' && /"|\\$/.test(s);
 }
 
 /** The `spawn` wrapper options Glass may type, and their PowerShell parameter names. */
