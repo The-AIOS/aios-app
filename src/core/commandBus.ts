@@ -19,6 +19,7 @@
  * session lives IN the app grid, never a detached window, and no shell-wrapper
  * marker is involved.
  */
+import { hasControlChar } from './busPayload';
 import { addDirArgs } from './addDir';
 import { quoteFor, type TypedShell } from './spawnShell';
 import { contract4Fields } from './contract4';
@@ -261,7 +262,8 @@ function contract4Of(j: Record<string, unknown>, action: BusAction): Partial<Bus
  */
 export function needsTaskFile(task: string | undefined): boolean {
   if (!task) return false;
-  return task.includes('\n') || task.length > 240;
+  /* A control character (a newline among them) is never typed: see busPayload's CONTROL_CHAR. */
+  return hasControlChar(task) || task.length > 240;
 }
 
 /**

@@ -31,7 +31,7 @@ import {
 import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from './retypeGuard';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '../core/presence';
 import { MY_SURFACE } from './surface';
-import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT } from '../core/busPayload';
+import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '../core/busPayload';
 import { TranscriptSince, readTranscript, SubagentsSince, subagentStates } from './transcriptSince';
 import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '../core/subagentGate';
 import { writeHandoffFile } from './handoffDir';   // aios#231: one private folder per handed-over file
@@ -717,7 +717,7 @@ async function runSend(
       return;
     }
     deliverText = pointerText(spilled);
-    log(`send → '${req.name}' is ${byteLength(req.prompt)} bytes; delivering a pointer to ${spilled}`);
+    log(`send → '${req.name}' ${hasControlChar(req.prompt) ? 'holds a control character, which is never typed' : `is ${byteLength(req.prompt)} bytes`}; delivering a pointer to ${spilled}`);
   }
   let needle = safeNeedle(deliverText);
   /* The delivered text is fixed at the FIRST type — a message that queued gets its age

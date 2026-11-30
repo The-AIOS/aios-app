@@ -1,0 +1,59 @@
+/**
+ * A task or prompt holding a control character is never typed into a shell (core/busPayload
+ * CONTROL_CHAR): a line editor acts on such a character as a key, so the line would not arrive as
+ * written. Spawn and resume send the task by file; a send delivers a pointer.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { needsTaskFile, buildSpawnCmd, taskFileInstruction } from '../core/commandBus';
+import { needsPointer, hasControlChar, CONTROL_CHAR } from '../core/busPayload';
+
+test('every C0 and C1 control character, and DEL, sends a task by file and a prompt by pointer', () => {
+  for (let c = 0; c <= 0x9f; c++) {
+    if (c > 0x1f && c < 0x7f) continue;
+    const t = `hello${String.fromCharCode(c)}world`;
+    assert.ok(needsTaskFile(t), `task with U+${c.toString(16).padStart(4, '0')}`);
+    assert.ok(needsPointer(t), `prompt with U+${c.toString(16).padStart(4, '0')}`);
+  }
+  for (const ok of ['hello world', 'don’t', "O'Brien", 'café ☕ — fine', '¡hola!']) {
+    assert.equal(hasControlChar(ok), false, ok);
+    assert.equal(needsTaskFile(ok), false, ok);
+    assert.equal(needsPointer(ok), false, ok);
+  }
+  assert.equal(CONTROL_CHAR.source, '[\\u0000-\\u001f\\u007f-\\u009f]');
+});
+
+test('the resume and send paths take the same rule', () => {
+  const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
+  assert.match(bus, /if \(needsTaskFile\(req\.task\) \|\| \(process\.platform === 'win32' && req\.task\)\)/, 'spawn');
+  assert.match(bus, /if \(needsTaskFile\(req\.prompt\) \|\| \(process\.platform === 'win32' && req\.prompt\)\)/, 'resume');
+  assert.match(bus, /if \(needsPointer\(req\.prompt\)\) \{/, 'send');
+});
+
+test('LIVE: the line the App types for such a task arrives as written in a real zsh', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pty = require('node-pty') as typeof import('node-pty');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-ctl-'));
+  const marker = path.join(dir, 'MARKER');
+  const task = `hello\u0015touch ${marker}\r`;
+  /* What runSpawn builds, with a harmless binary in place of claude. */
+  const typed = buildSpawnCmd('true', 'w', needsTaskFile(task)
+    ? { taskFile: path.join(dir, 'task.md'), shell: 'posix' }
+    : { task, shell: 'posix' });
+  assert.equal(hasControlChar(typed), false, 'the typed line holds no control character');
+  assert.ok(typed.includes(taskFileInstruction(path.join(dir, 'task.md'))), 'the task went by file');
+  const p = pty.spawn('/bin/zsh', ['-f', '-i'], { name: 'xterm', cols: 200, rows: 24, cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir } });
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+    p.write(typed + '\r');
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(fs.existsSync(marker), false, 'the line ran as written: nothing else ran');
+    /* Control: typed inline, as before the fix, the same task runs its payload. */
+    p.write(buildSpawnCmd('true', 'w', { task, shell: 'posix' }) + '\r');
+    for (let i = 0; i < 20 && !fs.existsSync(marker); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(fs.existsSync(marker), 'control: typed inline, the same text does not arrive as written');
+  } finally { p.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
