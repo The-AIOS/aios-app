@@ -2,7 +2,7 @@ import { freshness, parseLsRemote } from '../core/freshness';
 import { quoteFor } from '../core/spawnShell';
 import { nudgeShort } from '../core/nudgeCommand';
 import { asksToPlan } from '../core/dayPlanned';
-import { hookCandidates } from '../core/hookPaths';
+import { hookCandidates, findHook } from '../core/hookPaths';
 import { lidModeOf, type LidMode } from '../core/lidAwake';
 import { inScope, busNamesFrom, type SessionScope } from '../core/sessionScope';
 import { identityNamesIn } from '../core/sessionName';
@@ -18,6 +18,7 @@ import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { resolveBash } from './resolveBash';
+import { frameworkLadder, modelLabel as coreModelLabel } from '../core/modelLadder';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
 import { readSwapRule, swapOffer, type SwapRule, type SwapOffer } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
@@ -3226,12 +3227,14 @@ const MODEL_LADDER = [
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
      stays at the bottom so an operator pinned to it sees a name, not a raw id. */
-  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
   { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
   { label: 'Opus 5.5', value: 'claude-opus-5-5' },
   { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
   { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
+  /* #211: the current frontier model comes from the framework (frameworkLadder), never from here;
+     Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
+  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
   { label: 'Opus 5', value: 'claude-opus-5' },
   { label: 'Sonnet 5', value: 'claude-sonnet-5' },
@@ -3298,9 +3301,34 @@ export function rankPinnedModel(pinned: string): PinRank {
   return 'unknown';
 }
 
+/* #211: the framework's ladder (resolve-tier), read in the background and cached, so the picker never
+   waits on a script; until the first answer, and with a framework that cannot answer, the App's own
+   list stands alone, as before. */
+const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
+let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
+let fwLadderAsking = false;
+function refreshFrameworkLadder(): void {
+  if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
+  const root = frameworkRoot();
+  const bash = resolveBash();
+  const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
+  if (!root || !bash || !rel) { fwLadder = { models: [], at: Date.now() }; return; }
+  fwLadderAsking = true;
+  const hook = path.join(root, rel);
+  const run = (args: string[]) => new Promise<string | null>((res) =>
+    execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
+  void (async () => {
+    const list = await run(['--list']);
+    const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
+    fwLadder = { models: list === null ? [] : frameworkLadder(list, judgment), at: Date.now() };
+  })().catch(() => { fwLadder = { models: [], at: Date.now() }; }).finally(() => { fwLadderAsking = false; });
+}
+
 export function modelOptions(): { label: string; value: string }[] {
-  const base = MODEL_LADDER;
-  const out = [...base];
+  refreshFrameworkLadder();
+  /* The framework's current models first, then the App's names for what it does not list. */
+  const out = [...fwLadder.models];
+  for (const m of MODEL_LADDER) if (!out.some((o) => o.value === m.value)) out.push(m);
   const cj = readJson(claudeJsonPath()) as { additionalModelOptionsCache?: unknown };
   const extra = Array.isArray(cj.additionalModelOptionsCache) ? cj.additionalModelOptionsCache : [];
   for (const o of extra) {
@@ -3587,7 +3615,9 @@ export function setAutoUpdates(on: boolean): void {
 }
 
 export function modelLabel(value: string): string {
-  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? (value || 'Default');
+  /* A model only the framework names (#211: Fable 5.2 before any App list knew it) is named from its id. */
+  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? fwLadder.models.find((m) => m.value === value)?.label
+    ?? (value ? coreModelLabel(value) : 'Default');
 }
 
 // ── workspace folders (operator-added roots beside the vault) ───────────────
