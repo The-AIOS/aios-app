@@ -91,3 +91,30 @@ test('a refused command says so, and a path holding a control character is never
   assert.match(app, /function dropPathsInto\(id, p, paths\) \{[\s\S]{0,200}if \(untypable\(\.\.\.paths\)\) return;/);
   assert.match(app, /function sendPathToTerminal\(p\) \{[\s\S]{0,200}if \(untypable\(p\)\) return; window\.glassShell\.ptyWrite/);
 });
+
+/* aios-security's re-review: the two App guards must be pinned by tests that RUN them. */
+test('pty:run types a clean or spilled line, and refuses one holding a control character', async () => {
+  const { typedLine } = await import('../main/typedLine');
+  const keep = (c: string) => c;
+  assert.equal(typedLine("claude --name 'w' '/aios:today'", keep), "claude --name 'w' '/aios:today'");
+  assert.equal(typedLine("claude --name 'w\u0015touch x\rz'", keep), null, 'a control character on the typed line');
+  assert.equal(typedLine('x\u001b[2J', keep), null);
+  assert.equal(typedLine("echo 'a\u0015b'".repeat(80), () => "bash '/tmp/step-1.sh'"), "bash '/tmp/step-1.sh'",
+    'spilled to a script, what is typed is the clean call; the script is read by bash, not the line editor');
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  assert.match(main, /const line = typedLine\(String\(cmd\), spillLongCommand\);\s*if \(line === null\) \{[^\n]*return false; \}\s*p\.write\(line \+ '\\r'\);/, 'and pty:run types only what typedLine returns');
+});
+
+test('the renderer\'s untypable() refuses a control character in any argument, and says so', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const cc = /const CONTROL_CHAR = .*;\n/.exec(app)![0];
+  const fn = /function untypable\(\.\.\.texts\) \{[\s\S]*?\n\}\n/.exec(app)![0];
+  const toasts: string[] = [];
+  const untypable = new Function('toast', 't', cc + fn + 'return untypable;')((m: string) => toasts.push(m), (k: string) => k) as (...xs: unknown[]) => boolean;
+  assert.equal(untypable('/aios:today', 'today'), false);
+  assert.equal(untypable('don’t', "O'Brien", undefined, null), false);
+  assert.deepEqual(toasts, []);
+  assert.equal(untypable('/aios:today', 'w\u0015touch x\rz'), true, 'any argument');
+  assert.equal(untypable('a\u009bb'), true, 'C1 too');
+  assert.deepEqual(toasts, ['run.refusedControl', 'run.refusedControl'], 'each refusal is said');
+});

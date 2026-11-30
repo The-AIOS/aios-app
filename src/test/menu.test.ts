@@ -493,7 +493,7 @@ test('a command longer than the tty can accept is written to a file, not typed',
   // glitch). The invariant is unchanged: every opening command still passes through the spill,
   // and it still lives in MAIN so the renderer cannot bypass the 1024-byte protection.
   assert.match(main, /ipcMain\.handle\('pty:run'/, 'a pty:run chokepoint must exist');
-  assert.match(main, /const line = spillLongCommand\(String\(cmd\)\);\s*[\s\S]{0,400}if \(hasControlChar\(line\)\) \{[^\n]*return false; \}\s*p\.write\(line \+ '\\r'\);/,
+  assert.match(main, /const line = typedLine\(String\(cmd\), spillLongCommand\);\s*if \(line === null\) \{[^\n]*return false; \}\s*p\.write\(line \+ '\\r'\);/,
     'pty:run is the one chokepoint every opening command passes through: spilled when long, refused when it holds a control character');
   assert.doesNotMatch(main, /p\.write\(spillLongCommand\(opts\.cmd\)/,
     'pty:spawn must NOT run the command — geometry is not known yet at spawn');
