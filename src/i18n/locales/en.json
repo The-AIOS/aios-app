@@ -1319,7 +1319,7 @@
   "onboarding.githubSkipped": "Skipped for now. To back up your vault later, tell any session: \"connect my vault to GitHub\".",
   "report.alreadyOpen": "A report is already open — finish that one first.",
   "update.explain": "What's in it?",
-  "update.explainTip": "An agent explains what changed in {version}, as one page — before you install.",
+  "update.explainTip": "The release notes on GitHub: what changed in {version}, and in the releases before it.",
   "running.used": "· used: {what}",
   "running.usedTip": "This session used: {names}. Skills and agents load on their own when your request fits; you can also ask for one by name.",
   "tab.readAloudOn": "Read answers aloud",

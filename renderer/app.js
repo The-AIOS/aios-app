@@ -4214,14 +4214,17 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   pill.dataset.version = version || '';
   pill.dataset.state = state;
   /* "What's in it?" sits beside the pill, so understanding a release never requires
-     installing it first. */
+     installing it first. A click opens the release notes on GitHub, the same list the What's New
+     footer opens (#258); it used to start a whole explainer session to answer that question. The
+     LIST, never one tag: it opens on the newest release with the ones before it right below, so an
+     operator several versions behind sees everything the update brings. */
   let ex = document.getElementById('updExplain');
   if (!ex) {
     ex = document.createElement('button');
     ex.id = 'updExplain';
     ex.className = 'updexplain';
     acts.insertBefore(ex, pill);
-    ex.addEventListener('click', () => explainRelease(pill.dataset.version));
+    ex.addEventListener('click', () => void window.glassShell.openExternal('https://github.com/The-AIOS/aios-app/releases'));
   }
   ex.textContent = t('update.explain');
   ex.title = t('update.explainTip', { version: version || '' });
@@ -4251,12 +4254,10 @@ function hideUpdatePill() {
   if (ex) ex.hidden = true;
 }
 
-/* Two doors into canonical's agents, from the two moments an operator needs them.
-   "Report this" (a terminal tab's menu) hands `aios-feedback` the tab's recent lines in a LOCAL
-   file and lets it interview the operator; the agent scrubs private details and shows the issue
-   before creating it. "What's in it?" (beside the update pill) asks `explainer` for a one-page
-   explanation of the release, written into the vault's export folder — which the App already
-   opens in its viewer when it appears. Both open as named sessions; nothing is sent anywhere. */
+/* A door into canonical's agents, from the moment an operator needs it. "Report this" (a terminal
+   tab's menu) hands `aios-feedback` the tab's recent lines in a LOCAL file and lets it interview the
+   operator; the agent scrubs private details and shows the issue before creating it. It opens as a
+   named session; nothing is sent anywhere. */
 /* Review 12: "Report this" is offered only when the framework actually ships `aios-feedback` —
    without it the menu item opened a session that could not do what the row promised. Cached
    briefly; the lists call walks the framework. */
@@ -4302,18 +4303,6 @@ async function reportThis(id) {
     + 'For a pull request, work in a separate contribution clone exactly as CONTRIBUTING.md says, never in my AIOS folder. '
     + 'Before drafting, run hooks/security/issue-scrub.py (hooks/issue-scrub.py on a framework older than v0.8.19) over everything you will include. Show me the exact repository and text (and for a pull request, the diff), '
     + 'and do not run gh issue create, gh pr create, git push or post any comment until I approve.', undefined, 'default', undefined, [file]);
-}
-function explainRelease(version) {
-  const v = String(version || '').replace(/[^0-9a-z.\-]/gi, '');
-  if (!v) return;
-  /* A MINUTE OR TWO, NOT TWENTY-THREE. Measured: the open brief sent the explainer into the
-     source and a page took 23 m 33 s. The release notes already say what changed and why in plain
-     words, so they are the material; the code is only for a claim the notes leave unexplained, and
-     one verification pass keeps that from becoming a tour. */
-  spawnNamed('explainer', `Explain AIOS App ${v} to me as a non-technical operator: what changed and what it means for my day. `
-    + `Work from the release notes: https://github.com/The-AIOS/aios-app/releases/tag/v${v} (they include the What's New text the App shows). `
-    + 'Build the page from them, then do ONE verification pass. Open the source code only for a claim the notes do not explain, and say on the page which claims you checked that way. '
-    + `Aim to finish in a minute or two. Write it as one HTML page at "03 - export/explainers/aios-app-${v}.html" in my vault, then tell me it is there.`);
 }
 
 if (window.glassShell.onUpdater) {

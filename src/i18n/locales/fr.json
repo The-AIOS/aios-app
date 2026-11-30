@@ -1319,7 +1319,7 @@
   "onboarding.githubSkipped": "Ignoré pour l’instant. Pour sauvegarder votre vault plus tard, dites à n’importe quelle session : « connecte mon vault à GitHub ».",
   "report.alreadyOpen": "Un rapport est déjà ouvert : terminez-le d’abord.",
   "update.explain": "Qu’est-ce qui change ?",
-  "update.explainTip": "Un agent explique ce qui a changé dans {version}, en une page, avant que vous installiez.",
+  "update.explainTip": "Les notes de version sur GitHub : ce qui a changé dans la {version} et dans les versions précédentes.",
   "running.used": "· utilisé : {what}",
   "running.usedTip": "Cette session a utilisé : {names}. Les skills et les agents se chargent d’eux-mêmes quand votre demande s’y prête ; vous pouvez aussi en demander un par son nom.",
   "tab.readAloudOn": "Lire les réponses à voix haute",
