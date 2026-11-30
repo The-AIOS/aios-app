@@ -775,21 +775,31 @@ export function processTableNow(): Promise<string | null> {
     try {
       const txt = process.platform === 'win32'
         ? await winScanOnce()
-        : execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], { encoding: 'utf8', timeout: 4000 });
+        : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 });
       return txt.trim() ? txt : null;
     } catch { return null; }
   })().finally(() => { tableNowInFlight = null; });
   return tableNowInFlight;
 }
 
+/** POSIX columns for the busy check: the shell's process group and its terminal's foreground group. */
+const JOB_COLUMNS = 'pid=,ppid=,pgid=,tpgid=';
+
 /**
- * For each of these pids, one of its direct children (the lowest pid), or 0 when it has none; null
- * when the process table cannot be read. For a pane's shell: 0 means the shell is idle at its prompt,
- * a pid means a command is running in it (that pid is the command, or the first of them).
+ * For each of these pids (a pane's shell), the command running in it, or 0 when the shell is idle at
+ * its prompt; null when the process table cannot be read.
+ *
+ * Two table shapes. Windows (`pid ppid rss`) has no job control, so any direct child is the command
+ * (the lowest pid). POSIX (`pid ppid pgid tpgid`): a shell can keep a child while idle (zsh-async
+ * prompts such as Pure, powerlevel10k's gitstatusd: a zpty worker in a process group of its own), so
+ * "has a child" is not "is running something". What decides is who holds the terminal: the shell is
+ * idle when its terminal's foreground group (tpgid) is its own group. Measured with an interactive
+ * zsh in a pty: idle with a zpty worker, shell pgid 7426 = tpgid 7426; running `sleep`, tpgid moved
+ * to sleep's group. A row with no terminal (tpgid ≤ 0) falls back to the child rule.
  */
 export function firstChildOf(
   pids: number[],
-  /** Raw `pid ppid …` table. Injected by tests; read from the OS when absent. */
+  /** Raw process table (either shape). Injected by tests; read from the OS when absent. */
   procTable?: string,
 ): Record<number, number> | null {
   const out: Record<number, number> = {};
@@ -799,17 +809,32 @@ export function firstChildOf(
   try {
     txt = procTable ?? (process.platform === 'win32'
       ? winProcTable()
-      : execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], { encoding: 'utf8', timeout: 4000 }));
+      : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 }));
   } catch { return null; }
-  let rows = 0;
+  type Row = { pid: number; ppid: number; pgid?: number; tpgid?: number };
+  const rows: Row[] = [];
   for (const line of txt.split('\n')) {
+    const job = line.trim().match(/^(\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)$/);
+    if (job) { rows.push({ pid: Number(job[1]), ppid: Number(job[2]), pgid: Number(job[3]), tpgid: Number(job[4]) }); continue; }
     const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+\d+)?$/);
-    if (!m) continue;
-    rows++;
-    const pid = Number(m[1]), ppid = Number(m[2]);
-    if (ppid in out && (out[ppid] === 0 || pid < out[ppid])) out[ppid] = pid;
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]) });
   }
-  return rows ? out : null;   // an empty table is "could not read", never "nothing is running"
+  if (!rows.length) return null;   // an empty table is "could not read", never "nothing is running"
+  const self = new Map(rows.map((r) => [r.pid, r]));
+  for (const p of pids) {
+    const sh = self.get(p);
+    const job = sh && sh.pgid !== undefined && sh.tpgid !== undefined && sh.tpgid > 0;
+    if (job && sh!.tpgid === sh!.pgid) continue;   // the shell holds its terminal: idle, whatever it keeps in the background
+    let first = 0;
+    for (const r of rows) {
+      if (r.ppid !== p || (job && r.pgid !== sh!.tpgid)) continue;
+      if (first === 0 || r.pid < first) first = r.pid;
+    }
+    /* The foreground group belongs to something under the shell that is not its direct child
+       (a pipeline started by a subshell): still busy, named by its group. */
+    out[p] = first || (job ? sh!.tpgid! : 0);
+  }
+  return out;
 }
 
 /**

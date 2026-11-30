@@ -228,3 +228,46 @@ test('the bus settles a kill on what the window reports, and never claims a tab 
   assert.match(branch, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, ask \}\);/);
   assert.match(branch, /void settleKill\(heldPath, req, [\s\S]{0,120}, windowOpen \? ask : undefined\);\s*\n\s*return;/);
 });
+
+/* Review of 0.18.0: zsh-async prompts (Pure, powerlevel10k's gitstatusd) keep a zpty worker under an
+   idle shell. "Has a child" read that as busy, so a kill for an ended session left its tab open and
+   dead-lettered the request. POSIX decides by who holds the terminal. */
+test('firstChildOf (POSIX table): a shell that holds its terminal is idle even with a background worker', () => {
+  const table = [
+    '  100     1   100   100',   // shell at its prompt: tpgid = its own group
+    '  101   100   101   101',   // its zpty worker: a group (and terminal) of its own
+    '  200     1   200   205',   // shell running a command: tpgid moved to the command's group
+    '  201   200   201   201',   // that shell's zpty worker
+    '  205   200   205   205',   // the command
+    '  300     1   300   310',   // foreground group led by a grandchild
+    '  301   300   300   310',
+    '  310   301   310   310',
+    '  400     1   400    -1',   // no terminal: the child rule
+    '  401   400   400    -1',
+  ].join('\n');
+  assert.deepEqual(firstChildOf([100, 200, 300, 400, 999], table), { 100: 0, 200: 205, 300: 310, 400: 401, 999: 0 });
+});
+
+test('LIVE: an interactive zsh with a zpty worker reads idle, and running a command reads busy', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pty = require('node-pty') as typeof import('node-pty');
+  const p = pty.spawn('/bin/zsh', ['-f'], { name: 'xterm', cols: 80, rows: 24, cwd: '/tmp', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp' } });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 40 && !ok(); i++) await wait(100); };
+  try {
+    await wait(400);
+    p.write("zmodload zsh/zpty; zpty w 'sleep 30'\r");
+    await until(() => (firstChildOf([p.pid], undefined) ?? {})[p.pid] === 0 && hasChild(p.pid));
+    assert.ok(hasChild(p.pid), 'control: the zpty worker is a child of the shell (the old rule read this as busy)');
+    assert.equal(firstChildOf([p.pid])![p.pid], 0, 'idle at its prompt');
+    p.write('sleep 20\r');
+    await until(() => ((firstChildOf([p.pid]) ?? {})[p.pid] ?? 0) !== 0);
+    assert.notEqual(firstChildOf([p.pid])![p.pid], 0, 'a foreground command reads busy');
+  } finally { p.kill(); }
+});
+
+function hasChild(pid: number): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const out = (require('node:child_process') as typeof import('node:child_process')).execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' });
+  return out.split('\n').some((l) => { const m = l.trim().split(/\s+/); return Number(m[1]) === pid; });
+}
