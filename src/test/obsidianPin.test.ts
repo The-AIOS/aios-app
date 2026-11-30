@@ -93,3 +93,18 @@ test('sarah\'s exact shape: only @mauricio.wolff/mcp-obsidian@x.y.z and the conf
   const src = fs.readFileSync('src/main/connectors.ts', 'utf8');
   assert.match(src, /obsidianConnectorArgs\(def\.register\.command, def\.register\.args, aiosVaultRoot\(\) \?\? path\.join\(framework, 'vault'\)\)/, 'Connectors compare against the configured vault');
 });
+
+test('a command other than npx, even with the exact args, gets the fallback and npx, on both paths', async () => {
+  const { obsidianConnectorArgs } = await import('../main/obsidianPin');
+  const exact = ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/fw/vault'];
+  for (const cmd of ['/any/script', 'node', 'bash', '', undefined]) {
+    const rep = obsidianRepairArgv({ register: { command: cmd, args: exact } }, '/fw', '/fw/vault');
+    assert.equal(rep.command, 'npx', `repair: ${cmd}`);
+    assert.ok(rep.note, `repair logs: ${cmd}`);
+    const con = obsidianConnectorArgs(cmd, exact, '/fw/vault');
+    assert.ok(con.note, `connectors: ${cmd} falls back`);
+    assert.deepEqual(con.args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault']);
+  }
+  const src = fs.readFileSync('src/main/connectors.ts', 'utf8');
+  assert.match(src, /if \(!p\.note && !obsidian\) return def;[\s\S]{0,200}command: obsidian \? 'npx' : def\.register\.command/, 'the Connectors path registers Obsidian as npx, never the manifest\'s command');
+});

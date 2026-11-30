@@ -80,8 +80,9 @@ function pinned(def: ConnectorDef, framework: string): ConnectorDef {
   const p = obsidian
     ? obsidianConnectorArgs(def.register.command, def.register.args, aiosVaultRoot() ?? path.join(framework, 'vault'))
     : pinObsidianArgs(def.register.args);   // a custom connector that runs the Obsidian package is pinned too
-  if (!p.note) return def;
-  console.log(`[connectors] ${def.id}: ${p.note}`);
+  if (p.note) console.log(`[connectors] ${def.id}: ${p.note}`);
+  if (!p.note && !obsidian) return def;
+  /* Obsidian always registers as npx: only args were checked, so the command is never taken from the manifest. */
   return { ...def, register: { ...def.register, command: obsidian ? 'npx' : def.register.command, args: p.args } };
 }
 
