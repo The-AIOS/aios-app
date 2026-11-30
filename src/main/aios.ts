@@ -782,24 +782,25 @@ export function processTableNow(): Promise<string | null> {
   return tableNowInFlight;
 }
 
-/** POSIX columns for the busy check: the shell's process group and its terminal's foreground group. */
-const JOB_COLUMNS = 'pid=,ppid=,pgid=,tpgid=';
+/** POSIX columns for the busy check: each process's controlling terminal. */
+const JOB_COLUMNS = 'pid=,ppid=,tty=';
 
 /**
- * For each of these pids (a pane's shell), the command running in it, or 0 when the shell is idle at
- * its prompt; null when the process table cannot be read.
+ * For each of these pids (a pane's shell), one of the commands running in it (the lowest pid), or 0
+ * when the shell is idle at its prompt; null when the process table cannot be read.
  *
- * Two table shapes. Windows (`pid ppid rss`) has no job control, so any direct child is the command
- * (the lowest pid). POSIX (`pid ppid pgid tpgid`): a shell can keep a child while idle (zsh-async
- * prompts such as Pure, powerlevel10k's gitstatusd: a zpty worker in a process group of its own), so
- * "has a child" is not "is running something". What decides is who holds the terminal: the shell is
- * idle when its terminal's foreground group (tpgid) is its own group. Measured with an interactive
- * zsh in a pty: idle with a zpty worker, shell pgid 7426 = tpgid 7426; running `sleep`, tpgid moved
- * to sleep's group. A row with no terminal (tpgid ≤ 0) falls back to the child rule.
+ * A command is a direct child of the shell. On POSIX it must also be on the shell's own terminal:
+ * zsh-async prompts (Pure, anything built on zpty) keep a worker under an idle shell, on a pty of its
+ * own, and "has a child" read that as busy, so a kill for an ended session never closed its tab.
+ * Everything the operator runs stays on the shell's terminal and keeps counting: a foreground
+ * command, a command substitution, a job stopped with Ctrl-Z, a job sent to the background with &.
+ * Measured with an interactive zsh in a pty: shell on ttys020, its zpty worker on ttys021, and
+ * `x=$(sleep)`, a stopped `sleep` and `sleep &` all on ttys020. Windows (`pid ppid rss`, no terminal
+ * column) and a shell with no terminal keep the plain child rule.
  */
 export function firstChildOf(
   pids: number[],
-  /** Raw process table (either shape). Injected by tests; read from the OS when absent. */
+  /** Raw process table: `pid ppid rss` (Windows) or `pid ppid tty` (POSIX). Injected by tests; read from the OS when absent. */
   procTable?: string,
 ): Record<number, number> | null {
   const out: Record<number, number> = {};
@@ -811,28 +812,26 @@ export function firstChildOf(
       ? winProcTable()
       : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 }));
   } catch { return null; }
-  type Row = { pid: number; ppid: number; pgid?: number; tpgid?: number };
+  type Row = { pid: number; ppid: number; tty?: string };
   const rows: Row[] = [];
   for (const line of txt.split('\n')) {
-    const job = line.trim().match(/^(\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)$/);
-    if (job) { rows.push({ pid: Number(job[1]), ppid: Number(job[2]), pgid: Number(job[3]), tpgid: Number(job[4]) }); continue; }
-    const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+\d+)?$/);
-    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]) });
+    const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+(\S+))?$/);
+    if (!m) continue;
+    /* A third column of digits is Windows' rss; anything else is a terminal name (ttys020, pts/3, ?). */
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), tty: m[3] && !/^\d+$/.test(m[3]) ? m[3] : undefined });
   }
   if (!rows.length) return null;   // an empty table is "could not read", never "nothing is running"
-  const self = new Map(rows.map((r) => [r.pid, r]));
+  const ttyOf = new Map(rows.map((r) => [r.pid, r.tty]));
+  const onTerminal = (t: string | undefined): t is string => !!t && !/^\?+$/.test(t);
   for (const p of pids) {
-    const sh = self.get(p);
-    const job = sh && sh.pgid !== undefined && sh.tpgid !== undefined && sh.tpgid > 0;
-    if (job && sh!.tpgid === sh!.pgid) continue;   // the shell holds its terminal: idle, whatever it keeps in the background
+    const own = ttyOf.get(p);
     let first = 0;
     for (const r of rows) {
-      if (r.ppid !== p || (job && r.pgid !== sh!.tpgid)) continue;
+      if (r.ppid !== p) continue;
+      if (onTerminal(own) && r.tty !== own) continue;   // not on the shell's terminal: a prompt's worker, not a command
       if (first === 0 || r.pid < first) first = r.pid;
     }
-    /* The foreground group belongs to something under the shell that is not its direct child
-       (a pipeline started by a subshell): still busy, named by its group. */
-    out[p] = first || (job ? sh!.tpgid! : 0);
+    out[p] = first;
   }
   return out;
 }

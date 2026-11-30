@@ -229,40 +229,52 @@ test('the bus settles a kill on what the window reports, and never claims a tab 
   assert.match(branch, /void settleKill\(heldPath, req, [\s\S]{0,120}, windowOpen \? ask : undefined\);\s*\n\s*return;/);
 });
 
-/* Review of 0.18.0: zsh-async prompts (Pure, powerlevel10k's gitstatusd) keep a zpty worker under an
-   idle shell. "Has a child" read that as busy, so a kill for an ended session left its tab open and
-   dead-lettered the request. POSIX decides by who holds the terminal. */
-test('firstChildOf (POSIX table): a shell that holds its terminal is idle even with a background worker', () => {
+/* Review of 0.18.0: zsh-async prompts (Pure, anything built on zpty) keep a worker under an idle shell,
+   on a pty of its own. "Has a child" read that as busy, so a kill for an ended session left its tab
+   open and dead-lettered the request. A child counts only when it is on the shell's own terminal. A
+   first fix judged by the foreground process group, and a review of it measured that it read a
+   command substitution, a Ctrl-Z job and a & job as idle: these stay busy, and are pinned below. */
+test('firstChildOf (POSIX table): a child on another terminal is not a command; any child on the shell\'s terminal is', () => {
   const table = [
-    '  100     1   100   100',   // shell at its prompt: tpgid = its own group
-    '  101   100   101   101',   // its zpty worker: a group (and terminal) of its own
-    '  200     1   200   205',   // shell running a command: tpgid moved to the command's group
-    '  201   200   201   201',   // that shell's zpty worker
-    '  205   200   205   205',   // the command
-    '  300     1   300   310',   // foreground group led by a grandchild
-    '  301   300   300   310',
-    '  310   301   310   310',
-    '  400     1   400    -1',   // no terminal: the child rule
-    '  401   400   400    -1',
+    '  100     1 ttys020',   // shell at its prompt
+    '  101   100 ttys021',   // its zpty worker, on a pty of its own
+    '  200     1 pts/3',     // shell with a stopped job and its prompt worker
+    '  207   200 pts/4',
+    '  205   200 pts/3',
+    '  300     1 ?',         // no terminal: the child rule
+    '  301   300 ?',
   ].join('\n');
-  assert.deepEqual(firstChildOf([100, 200, 300, 400, 999], table), { 100: 0, 200: 205, 300: 310, 400: 401, 999: 0 });
+  assert.deepEqual(firstChildOf([100, 200, 300, 999], table), { 100: 0, 200: 205, 300: 301, 999: 0 });
 });
 
-test('LIVE: an interactive zsh with a zpty worker reads idle, and running a command reads busy', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
+test('LIVE: with a zpty worker an idle zsh reads idle; a command substitution, a Ctrl-Z job and a & job read busy', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pty = require('node-pty') as typeof import('node-pty');
-  const p = pty.spawn('/bin/zsh', ['-f'], { name: 'xterm', cols: 80, rows: 24, cwd: '/tmp', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp' } });
+  const p = pty.spawn('/bin/zsh', ['-f', '-i'], { name: 'xterm', cols: 80, rows: 24, cwd: '/tmp', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/tmp' } });
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const child = (): number => (firstChildOf([p.pid]) ?? {})[p.pid] ?? -1;
   const until = async (ok: () => boolean) => { for (let i = 0; i < 40 && !ok(); i++) await wait(100); };
   try {
     await wait(400);
-    p.write("zmodload zsh/zpty; zpty w 'sleep 30'\r");
-    await until(() => (firstChildOf([p.pid], undefined) ?? {})[p.pid] === 0 && hasChild(p.pid));
+    p.write("zmodload zsh/zpty; zpty w 'sleep 60'\r");
+    await until(() => hasChild(p.pid));
+    await wait(300);
     assert.ok(hasChild(p.pid), 'control: the zpty worker is a child of the shell (the old rule read this as busy)');
-    assert.equal(firstChildOf([p.pid])![p.pid], 0, 'idle at its prompt');
-    p.write('sleep 20\r');
-    await until(() => ((firstChildOf([p.pid]) ?? {})[p.pid] ?? 0) !== 0);
-    assert.notEqual(firstChildOf([p.pid])![p.pid], 0, 'a foreground command reads busy');
+    assert.equal(child(), 0, 'idle at its prompt, with the worker');
+    p.write('x=$(sleep 3)\r');
+    await until(() => child() > 0);
+    assert.ok(child() > 0, 'a command substitution is running');
+    await until(() => child() === 0);
+    p.write('sleep 40\r');
+    await until(() => child() > 0);
+    p.write('\x1a');
+    await wait(600);
+    assert.ok(child() > 0, 'a job stopped with Ctrl-Z is still there: closing the tab would lose it');
+    p.write('kill -9 %1\r');
+    await until(() => child() === 0);
+    p.write('sleep 41 &\r');
+    await wait(600);
+    assert.ok(child() > 0, 'a job sent to the background still counts');
   } finally { p.kill(); }
 });
 
