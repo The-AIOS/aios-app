@@ -787,8 +787,9 @@ export function processTableNow(): Promise<string | null> {
 const JOB_COLUMNS = 'pid=,ppid=,tty=';
 
 /**
- * For each of these pids (a pane's shell), one of the commands running in it (the lowest pid), or 0
- * when the shell is idle at its prompt; null when the process table cannot be read.
+ * For each of these pids (a pane's shell), one of the commands running in it (the lowest pid), 0 when
+ * the shell is idle at its prompt, or -1 when the table does not list the shell; null when the process
+ * table cannot be read.
  *
  * A command is a direct child of the shell. On POSIX it must also be on the shell's own terminal:
  * zsh-async prompts (Pure, anything built on zpty) keep a worker under an idle shell, on a pty of its
@@ -825,6 +826,8 @@ export function firstChildOf(
   const ttyOf = new Map(rows.map((r) => [r.pid, r.tty]));
   const onTerminal = (t: string | undefined): t is string => !!t && !/^\?+$/.test(t);
   for (const p of pids) {
+    /* A shell the table does not list cannot be called idle: -1, "unknown", and the caller keeps the tab. */
+    if (!ttyOf.has(p)) { out[p] = -1; continue; }
     const own = ttyOf.get(p);
     let first = 0;
     for (const r of rows) {

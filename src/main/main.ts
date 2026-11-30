@@ -2394,7 +2394,7 @@ ipcMain.handle('pty:busy', async (_e, paneIds: number[]) => {
   const out: Record<number, { shell: number; child: number } | null> = {};
   for (const id of ids) {
     const pid = pidOf.get(id);
-    out[id] = pid === undefined || first === null ? null : { shell: pid, child: first[pid] };
+    out[id] = pid === undefined || first === null || first[pid] < 0 ? null : { shell: pid, child: first[pid] };   // -1: not in the table, unknown
   }
   return out;
 });

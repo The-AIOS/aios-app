@@ -150,7 +150,7 @@ test('the renderer records whose tab it was at the moment it renames it "(ended)
 
 test('firstChildOf: a shell with nothing under it is idle (0); one with children names the lowest; an unreadable table is unknown', () => {
   const table = ['  100     1   10', '  205   100   10', '  200   100   10', '  201   200   10', '  300     1   10', 'junk'].join('\n');
-  assert.deepEqual(firstChildOf([100, 200, 300, 999], table), { 100: 200, 200: 201, 300: 0, 999: 0 });
+  assert.deepEqual(firstChildOf([100, 200, 300, 999], table), { 100: 200, 200: 201, 300: 0, 999: -1 });
   assert.deepEqual(firstChildOf([], table), {});
   assert.equal(firstChildOf([100], ''), null, 'an empty table is "could not read", never "nothing is running"');
   assert.equal(firstChildOf([100], 'garbage\nmore garbage'), null);
@@ -244,7 +244,7 @@ test('firstChildOf (POSIX table): a child on another terminal is not a command; 
     '  300     1 ?',         // no terminal: the child rule
     '  301   300 ?',
   ].join('\n');
-  assert.deepEqual(firstChildOf([100, 200, 300, 999], table), { 100: 0, 200: 205, 300: 301, 999: 0 });
+  assert.deepEqual(firstChildOf([100, 200, 300, 999], table), { 100: 0, 200: 205, 300: 301, 999: -1 });
 });
 
 test('LIVE: with a zpty worker an idle zsh reads idle; a command substitution, a Ctrl-Z job and a & job read busy', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
