@@ -84,3 +84,10 @@ test('nothing the App types into a pane carries a control character (pty:run, ru
     assert.ok(JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'))['run.refusedControl'], l);
   }
 });
+
+test('a refused command says so, and a path holding a control character is never typed', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  assert.match(app, /ptyRun\(id, cmd\)\.then\(\(ok\) => \{ if \(ok === false && CONTROL_CHAR\.test\(String\(cmd\)\)\) toast\(t\('run\.refusedControl'\)\); \}\)/);
+  assert.match(app, /function dropPathsInto\(id, p, paths\) \{[\s\S]{0,200}if \(untypable\(\.\.\.paths\)\) return;/);
+  assert.match(app, /function sendPathToTerminal\(p\) \{[\s\S]{0,200}if \(untypable\(p\)\) return; window\.glassShell\.ptyWrite/);
+});

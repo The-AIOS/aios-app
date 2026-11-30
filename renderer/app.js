@@ -4661,6 +4661,7 @@ function focusPane(id) {
    because "the terminal has text typed in it" (operator-reported with a screenshot dragged onto the chat, 0.14.0). */
 function dropPathsInto(id, p, paths) {
   if (p && p.view === 'chat' && p.chatSkin && p.chatSkin.input) { chatSkinInsertPaths(p.chatSkin, paths); return; }
+  if (untypable(...paths)) return;   // a file name can hold a control character; quoting does not stop it
   noteOperatorKeys(p, 'drop');   // #81: a dropped path is a draft
   window.glassShell.ptyWrite(id, paths.map(xQuote).join(' ') + ' ');
 }
@@ -4915,7 +4916,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd);
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -7060,7 +7061,7 @@ function openTerminalHere(p, isDir) {
 }
 function sendPathToTerminal(p) {
   const id = active.term != null ? active.term : (active.main != null && panes.get(active.main)?.kind === 'term' ? active.main : null);
-  if (id != null) { window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
+  if (id != null) { if (untypable(p)) return; window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
   else toast(t('ctx.openTerminalFirst'));
 }
 

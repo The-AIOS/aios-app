@@ -3935,15 +3935,18 @@ test('a file dropped on a pane in chat view lands in the chat box, never in the 
   const at = app.indexOf('function dropPathsInto(');
   const fn = app.slice(at, app.indexOf('\n}\n', at) + 2);
   const inserted: string[][] = []; const typed: string[] = []; const drafts: string[] = [];
-  const drop = new Function('chatSkinInsertPaths', 'noteOperatorKeys', 'window', 'xQuote', fn + '; return dropPathsInto;')(
+  const drop = new Function('chatSkinInsertPaths', 'noteOperatorKeys', 'window', 'xQuote', 'untypable', fn + '; return dropPathsInto;')(
     (_cs: unknown, paths: string[]) => inserted.push(paths), (_p: unknown, k: string) => drafts.push(k),
-    { glassShell: { ptyWrite: (_id: string, s: string) => typed.push(s) } }, (x: string) => `'${x}'`) as (id: string, p: unknown, paths: string[]) => void;
+    { glassShell: { ptyWrite: (_id: string, s: string) => typed.push(s) } }, (x: string) => `'${x}'`,
+    (...xs: string[]) => xs.some((x) => /[\u0000-\u001f\u007f-\u009f]/.test(x))) as (id: string, p: unknown, paths: string[]) => void;
   drop('a', { view: 'chat', chatSkin: { input: {} } }, ['/tmp/shot.png']);
   assert.deepEqual(inserted, [['/tmp/shot.png']], 'chat view: into the composer');
   assert.deepEqual(typed, [], 'and nothing typed into the hidden terminal');
   drop('a', { view: 'term', chatSkin: { input: {} } }, ['/tmp/shot.png']);
   assert.deepEqual(typed, ["'/tmp/shot.png' "], 'control: terminal view still types the quoted path');
   assert.deepEqual(drafts, ['drop'], 'and marks it as a draft (#81)');
+  drop('a', { view: 'term', chatSkin: { input: {} } }, ['/tmp/a\rb.png']);
+  assert.deepEqual(typed, ["'/tmp/shot.png' "], 'a path holding a control character is never typed, quoted or not');
   assert.equal((app.match(/dropPathsInto\(/g) || []).length, 4, 'every terminal drop zone goes through it: the pane, the Running zone, a session tab (0.17), plus its definition');
   assert.doesNotMatch(app, /attachDropZone\([^\n]*ptyWrite/, 'no drop zone writes to a pty directly any more');
 });
