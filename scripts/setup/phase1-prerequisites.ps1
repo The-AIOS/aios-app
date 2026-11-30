@@ -212,7 +212,10 @@ function Invoke-Installer {
   $dir = Join-Path $HOME '.aios\run\setup-installers'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
-  $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -ErrorAction Stop
+  # A time limit, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
+  # with no message at all, which reads as setup being stuck.
+  try { $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop }
+  catch { throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $_.Exception.Message + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.") }
   $final = $null
   try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
   if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7

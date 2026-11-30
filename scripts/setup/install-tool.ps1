@@ -118,7 +118,17 @@ function Is-Elevated {
   try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
 }
 
-function Fetch { param([string]$Url, [string]$Out) Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Out -Headers @{ 'User-Agent' = 'aios-app-setup' } }
+# Every download has a time limit, and one that does not finish names the file and the likely cause
+# (#257): McAfee held the Node download with no message, and setup looked stuck.
+function Fetch {
+  param([string]$Url, [string]$Out)
+  try { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Out -Headers @{ 'User-Agent' = 'aios-app-setup' } -TimeoutSec 600 -ErrorAction Stop }
+  catch {
+    Warn ("the download of " + (Split-Path -Leaf $Out) + " from " + ([uri]$Url).Host + " did not finish (" + $_.Exception.Message + ").")
+    Warn "Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again."
+    throw
+  }
+}
 
 # A download is used only if its SHA-256 matches the publisher's. No match, or nothing to compare
 # against, and the rung fails: the next rung or the download page beats running an unverified binary.
@@ -134,7 +144,7 @@ function Verify {
 # only the Android package). GitHub records a sha256 digest per uploaded asset - that is the checksum.
 function Get-GitHubAsset {
   param([string]$Repo, [string]$Pattern)
-  $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers @{ 'User-Agent' = 'aios-app-setup' }
+  $rels = Invoke-RestMethod -TimeoutSec 60 -Uri "https://api.github.com/repos/$Repo/releases?per_page=15" -Headers @{ 'User-Agent' = 'aios-app-setup' }
   foreach ($r in $rels) {
     if ($r.prerelease -or $r.draft) { continue }
     foreach ($a in $r.assets) {
@@ -214,7 +224,10 @@ function Invoke-Installer {
   $dir = Join-Path $HOME '.aios\run\setup-installers'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
-  $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -ErrorAction Stop
+  # A time limit, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
+  # with no message at all, which reads as setup being stuck.
+  try { $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop }
+  catch { throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $_.Exception.Message + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.") }
   $final = $null
   try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
   if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7
@@ -312,11 +325,11 @@ function Run-Release {
     }
     'node' {
       $na = if ($Arch -eq 'arm64') { 'arm64' } else { 'x64' }
-      $idx = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -Headers @{ 'User-Agent' = 'aios-app-setup' }
+      $idx = Invoke-RestMethod -TimeoutSec 60 -Uri 'https://nodejs.org/dist/index.json' -Headers @{ 'User-Agent' = 'aios-app-setup' }
       $lts = $idx | Where-Object { $_.lts } | Select-Object -First 1
       if (-not $lts) { Warn 'could not read the current Node.js LTS version'; return $false }
       $ver = $lts.version; $name = "node-$ver-win-$na.zip"
-      $sums = (Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$ver/SHASUMS256.txt").Content
+      $sums = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri "https://nodejs.org/dist/$ver/SHASUMS256.txt").Content
       $sha = ($sums -split "`n" | Where-Object { $_ -match "\s$([regex]::Escape($name))\s*$" } | ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
       $f = Join-Path $Tmp $name; Fetch "https://nodejs.org/dist/$ver/$name" $f
       if (-not (Verify $f $sha)) { return $false }

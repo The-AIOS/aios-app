@@ -23,7 +23,7 @@ test('the remote installers are saved, then run as a file in a child PowerShell 
   for (const f of ps1) {
     const src = fs.readFileSync(f, 'utf8');
     assert.match(src, /function Invoke-Installer \{/, `${f} has the helper`);
-    assert.match(src, /Invoke-WebRequest -Uri \$Url -OutFile \$file -UseBasicParsing -PassThru -ErrorAction Stop/);
+    assert.match(src, /Invoke-WebRequest -Uri \$Url -OutFile \$file -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop/);
     assert.match(src, /powershell -NoProfile -ExecutionPolicy Bypass -File \$file \| Out-Host\s*\n\s*if \(\$LASTEXITCODE -ne 0\) \{ throw/, 'an exit inside the installer ends only it, and a failure is seen');
     assert.match(src, /Join-Path \$HOME '\.aios\\run\\setup-installers'/, 'saved in the private run folder, not %TEMP%');
   }
