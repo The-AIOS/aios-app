@@ -159,3 +159,19 @@ test('the beta goes public as a pre-release, never latest; a release as latest; 
      it on by itself only on an install that IS a pre-release, the hand-installed beta). */
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'src', 'main', 'updater.ts'), 'utf8'), /allowPrerelease/);
 });
+
+test('a beta build names its update feed latest*.yml, the names the gate requires (measured, then pinned)', () => {
+  /* MEASURED 30 Nov on this branch: `electron-builder --mac zip:arm64 --publish never -c.mac.identity=null
+     -c.mac.notarize=false -c.extraMetadata.version=0.18.2-beta.1` with electron-builder 26.15.2 wrote
+     latest-mac.yml (version: 0.18.2-beta.1), not beta-mac.yml. For the github provider electron-builder
+     never takes a channel from the version (it does for generic and the providers that resolve one), so
+     the feed keeps the gate's names (core/releaseGate REQUIRED_MANIFESTS) and the beta does not stay a
+     draft. That holds under three conditions, pinned here; when one changes, re-measure (RELEASING.md,
+     the beta dry run) before moving the pin. */
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { build: Record<string, unknown> & { publish: Array<Record<string, unknown>> } };
+  assert.deepEqual(pkg.build.publish.map((p) => p.provider), ['github'], 'the github provider, alone');
+  assert.ok(pkg.build.publish.every((p) => p.channel === undefined), 'no channel set on the publish config');
+  for (const k of ['detectUpdateChannel', 'generateUpdatesFilesForAllChannels', 'channel']) assert.equal(pkg.build[k], undefined, `build.${k} unset`);
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8')) as { packages: Record<string, { version: string }> };
+  assert.equal(lock.packages['node_modules/app-builder-lib'].version, '26.15.2', 'the builder the measurement was made with (npm ci installs exactly this)');
+});

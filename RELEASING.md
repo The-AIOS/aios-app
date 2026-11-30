@@ -141,6 +141,12 @@ What the App does with it, on each framework check:
   the App says so once per required version and points to *Check for AIOS App Updates*. The grammar is
   the framework's (The-AIOS/aios#438); both repos test against one fixture,
   `src/test/fixtures/changelog-pairs.cases.json` here, hash-pinned. Change it in one PR per repo.
+- **A beta (`vX.Y.Z-beta.N`) goes public as a pre-release, never latest** (`scripts/release-gate.mjs`, its
+  arguments in `src/core/releaseGate.ts` `publishArgs`), so the stable feed (`releases/latest`) never
+  offers it; any other tag shape is refused. Before cutting one, dry-run its feed names:
+  `npx electron-builder --mac zip:arm64 --publish never -c.mac.identity=null -c.mac.notarize=false -c.extraMetadata.version=X.Y.Z-beta.N -c.directories.output=/tmp/beta-dry`
+  must write `latest-mac.yml`, the name the gate requires (measured with electron-builder 26.15.2; a test
+  pins the conditions).
 - **Already on the pair, a framework that cannot be read, nothing to bring yet** (the framework
   release is not out, or the vault is on a testing branch): nothing new is shown.
 
