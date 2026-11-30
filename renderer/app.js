@@ -6434,7 +6434,7 @@ function holdSnapshotImage(img, s, dir, holds) {
 
 /* `o` comes from the bus's `open` verb (contract 5) and is empty for everything the operator does:
    { bus: true, by: '<session>', background, mode: 'source' | 'auto', line, content, asset }.
-   A file a SESSION asked for is a snapshot (decision of 27/11): main read and checked the content and
+   A file a SESSION asked for is a snapshot: main read and checked the content and
    sends it here; this pane never reads the path, never reloads from disk, cannot be edited, and says
    so on screen. "Open to edit" reopens it as the operator's own file. It opens in front unless main
    saw the operator typing (background), never hands a file to the desktop, and puts the cursor on

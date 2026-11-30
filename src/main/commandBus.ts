@@ -1211,11 +1211,11 @@ function contract4Args(req: BusRequest): { args: string[] } | { error: string } 
 
 /* Contract 5: show a file in the viewer for a session that asked (@the-aios/core/openRequest holds
    the checks; inbox-contract-5.md in the framework is the rule).
-   THE ROOT is the framework root only (decision of 27/11, 18:17): the workspace-folder list lives in a
+   THE ROOT is the framework root only: the workspace-folder list lives in a
    file any session can write, so it does not count for a session's request. It is resolved ONCE, when
    the bus starts (openRoots), never inside a hidden home folder, and it must look like a framework
    root, or `open` stays off and says so.
-   What the operator gets (decision of 27/11, 18:01): a SNAPSHOT, read only, never reloaded from disk.
+   What the operator gets: a SNAPSHOT, read only, never reloaded from disk.
    Main reads the content here, from the file it checked (readChecked: same file, one link, still
    inside the root), and sends the text itself; the renderer never reads that path for this pane. A
    button reopens the file as the operator's own, and from then on it is the operator's path, not the
