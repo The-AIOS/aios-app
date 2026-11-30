@@ -798,7 +798,11 @@ async function runSend(
         archiveSuperseded(path.join(path.dirname(heldPath), old.key), me.key);
         log(`retired ${old.key} — superseded by ${me.key}`);
       }
-      deliverText = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+      /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
+         message past the limit is left off (and said), so what is typed is what was measured. */
+      const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+      if (needsPointer(stamped) && !needsPointer(rawDeliver)) log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`);
+      deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
       needle = safeNeedle(deliverText);
     }
     // idle → deliver, then prove it in the target's own transcript
