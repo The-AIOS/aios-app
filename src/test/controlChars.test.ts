@@ -69,3 +69,18 @@ test('a name the App did not make itself is quoted on the line it types', () => 
   assert.equal([...app.matchAll(/ritual\('([^']*)'/g)].every((m) => /^[a-z0-9-]+$/.test(m[1])), true, 'every ritual() name is a literal');
   for (const m of app.matchAll(/const handle = ([^;]+);/g)) assert.match(m[1], /replace\(\/\[\^a-z0-9-\]\+\/g, '-'\)/, 'handle is cut to [a-z0-9-]');
 });
+
+test('nothing the App types into a pane carries a control character (pty:run, runWhere, runInPrimary)', () => {
+  /* Quoting does not help against a control character: the line editor acts on it as a key. Measured
+     in zsh and bash with a daily-note link [[w\u0015…\rz]] quoted with shq: it still ran. */
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const m = /const CONTROL_CHAR = (\/.*\/);/.exec(app);
+  assert.ok(m);
+  assert.equal(m![1], String(CONTROL_CHAR), 'the renderer uses the same rule as core/busPayload');
+  assert.match(app, /async function runWhere\(slash, name\) \{\n  if \(untypable\(slash, name\)\) return false;/);
+  assert.match(app, /async function runInPrimary\(slash\) \{[\s\S]{0,160}const primary = cfg\.primary \|\| 'aios';\n  if \(untypable\(slash, primary\)\) return;/);
+  assert.match(app, /cmd: CLAUDE \+ ' plugin update ' \+ shq\(p\.id\) \}/, 'a plugin id from a third-party marketplace is quoted');
+  for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
+    assert.ok(JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'))['run.refusedControl'], l);
+  }
+});

@@ -723,6 +723,7 @@ async function runSend(
   /* The delivered text is fixed at the FIRST type — a message that queued gets its age
      stamped on, so the needle and baseline are taken from that text, then. */
   const rawDeliver = deliverText;
+  let stampDropLogged = false;   // said once per send, not on every pass of a hold
   /* When this request FIRST queued (not when this surface claimed it) — the queue order,
      the age stamp and the 24 h ceiling all read it, so an adopted hold keeps its place. */
   let queuedAt = claimedAt;
@@ -801,7 +802,7 @@ async function runSend(
       /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
          message past the limit is left off (and said), so what is typed is what was measured. */
       const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
-      if (needsPointer(stamped) && !needsPointer(rawDeliver)) log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`);
+      if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
       deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
       needle = safeNeedle(deliverText);
     }

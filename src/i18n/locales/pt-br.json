@@ -1683,5 +1683,6 @@
   "term.recordCapped": "A gravação parou ao chegar a 100 MB e foi salva: {name}",
   "term.recordBroken": "A gravação parou: não foi possível gravar ({name}). O que foi gravado antes é mantido.",
   "update.readyTitle": "Há uma atualização pronta para instalar",
-  "update.readyBody": "{name} {version} foi baixado e será instalado quando você sair."
+  "update.readyBody": "{name} {version} foi baixado e será instalado quando você sair.",
+  "run.refusedControl": "Não executado: contém um caractere de controle, que nunca é digitado em um terminal."
 }

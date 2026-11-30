@@ -15128,7 +15128,7 @@ function openPluginsTab() {
         meta.textContent = '@' + p.marketplace + (p.version && p.version !== 'unknown' ? ' · v' + p.version : '');
         main.append(nm, meta);
         const upd = document.createElement('button'); upd.className = 'vbtn'; upd.textContent = t('plugins.update');
-        upd.addEventListener('click', () => void createPane({ name: 'update-' + p.name, cmd: CLAUDE + ' plugin update ' + p.id }));
+        upd.addEventListener('click', () => void createPane({ name: 'update-' + p.name, cmd: CLAUDE + ' plugin update ' + shq(p.id) }));
         r.append(main, upd);
         installedList.appendChild(r);
       }
@@ -15857,6 +15857,7 @@ function launchPrimary(primary) {
 async function runInPrimary(slash) {
   const cfg = await window.glassShell.shellConfig();
   const primary = cfg.primary || 'aios';
+  if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
     submitToPty(hit[0], slash);
@@ -15870,7 +15871,18 @@ async function runInPrimary(slash) {
 // choose among, offer a picker (each live session + New terminal); otherwise fall
 // to runInPrimary (primary if live, else a new named pane). Only asks when there's
 // a real choice, so a wrong guess is never forced (Glass terminalMode parity).
+/* Nothing typed into a pane carries a control character: the line editor acts on it as a key,
+   whatever the quoting (main's pty:run refuses such a command line too). Names and commands here can
+   come from a daily note, the registry or USER.md. */
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+function untypable(...texts) {
+  if (!texts.some((x) => CONTROL_CHAR.test(String(x ?? '')))) return false;
+  toast(t('run.refusedControl'));
+  return true;
+}
+
 async function runWhere(slash, name) {
+  if (untypable(slash, name)) return false;
   const cfg = await window.glassShell.shellConfig();
   const live = (pulse.lastRunning && pulse.lastRunning.running) || [];
   if ((cfg.terminalMode || 'ask') !== 'ask' || !live.length) { await runInPrimary(slash); return true; }

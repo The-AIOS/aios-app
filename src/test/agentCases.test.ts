@@ -193,7 +193,7 @@ function runWhereHarness(mode: string, live: string[], choice: string | null, op
   const panes = new Map<string, { exited: boolean }>();
   if (openPane) panes.set('p1', { exited: false });
   const run = new Function(
-    'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive',
+    'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable',
     m[0] + '\nreturn runWhere;',
   )(
     { glassShell: { shellConfig: async () => ({ terminalMode: mode }) } },
@@ -202,7 +202,7 @@ function runWhereHarness(mode: string, live: string[], choice: string | null, op
     (k: string) => k, () => ({ label: '' }), async () => choice,
     () => { did.push('pane'); }, 'claude', (x: string) => x,
     (n: string) => (openPane === n ? ['p1'] : null), panes,
-    () => { did.push('typed'); }, () => undefined,
+    () => { did.push('typed'); }, () => undefined, () => false,
   ) as (slash: string, name: string) => Promise<unknown>;
   return { run, did };
 }

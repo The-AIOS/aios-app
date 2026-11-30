@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
+import { hasControlChar } from '../core/busPayload';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
@@ -426,7 +427,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
 ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
   const p = ptys.get(id);
   if (!p || !cmd) return false;
-  p.write(spillLongCommand(String(cmd)) + '\r');
+  const line = spillLongCommand(String(cmd));
+  /* Nothing typed into a pane carries a control character (core/busPayload CONTROL_CHAR): the line
+     editor acts on it as a key, whatever the quoting. A name or command read from a note, the
+     registry or USER.md is refused here, the one place every command line passes. */
+  if (hasControlChar(line)) { console.warn('[pty:run] refused a command line holding a control character'); return false; }
+  p.write(line + '\r');
   return true;
 });
 ipcMain.on('pty:write', (_e, { id, data }: { id: number; data: string }) => ptys.get(id)?.write(data));

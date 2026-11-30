@@ -1683,5 +1683,6 @@
   "term.recordCapped": "Enregistrement arrêté à 100 Mo et sauvegardé : {name}",
   "term.recordBroken": "L’enregistrement s’est arrêté : impossible de l’écrire ({name}). Ce qui avait déjà été écrit est conservé.",
   "update.readyTitle": "Une nouvelle mise à jour est prête à être installée",
-  "update.readyBody": "{name} {version} a été téléchargé et sera installé quand vous quitterez l’app."
+  "update.readyBody": "{name} {version} a été téléchargé et sera installé quand vous quitterez l’app.",
+  "run.refusedControl": "Non exécuté : il contient un caractère de contrôle, qui n’est jamais saisi dans un terminal."
 }
