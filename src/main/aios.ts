@@ -3538,13 +3538,42 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export function prepareSetupCwd(): string {
-  const existing = frameworkRoot();
-  if (existing) { trustDirForClaude(existing); return existing; }
-  const target = path.join(os.homedir(), 'aios');
-  try { fs.mkdirSync(target, { recursive: true }); } catch { /* fall through — trust it regardless */ }
-  let real = target;
-  try { real = fs.realpathSync(target); } catch { /* the literal path is the best we have */ }
+export type SetupCwdPlan = { dir: string } | { refused: string };
+
+/**
+ * Where Setup runs, decided before anything is created (#208). Two guards:
+ *  - A framework path set on purpose (Settings, or GLASS_FRAMEWORK_PATH) is where Setup goes, created
+ *    if missing. It never falls back to ~/aios: a copy of the App pointed at a missing framework, on a
+ *    machine that already has a vault, would otherwise "set up" the operator's real vault.
+ *  - A folder that is not a framework (no CLAUDE.md) but already holds a vault (an .obsidian folder,
+ *    or a non-empty vault/) is refused, with one plain sentence. A folder that IS the framework is
+ *    fine: Setup's later steps (GitHub help, the handover) run there.
+ * Pure: the file system is passed in, so both guards are tested without touching a disk.
+ */
+export function planSetupCwd(o: {
+  configured: string | undefined; home: string;
+  isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
+}): SetupCwdPlan {
+  const c = (o.configured ?? '').trim();
+  const target = c ? (c === '~' ? o.home : c.startsWith('~/') ? path.join(o.home, c.slice(2)) : path.resolve(c)) : path.join(o.home, 'aios');
+  const isFramework = o.exists(path.join(target, 'CLAUDE.md'));
+  const holdsVault = o.isDir(path.join(target, '.obsidian')) || o.isDir(path.join(target, 'vault', '.obsidian'))
+    || (o.isDir(path.join(target, 'vault')) && o.entries(path.join(target, 'vault')) > 0);
+  if (o.isDir(target) && !isFramework && holdsVault) return { refused: t('setup.refusedVault', { dir: target }) };
+  return { dir: target };
+}
+
+export function prepareSetupCwd(): string | { refused: string } {
+  const plan = planSetupCwd({
+    configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
+    isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+    exists: (p) => fs.existsSync(p),
+    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 0; } },
+  });
+  if ('refused' in plan) return plan;
+  try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
+  let real = plan.dir;
+  try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
   return real;
 }

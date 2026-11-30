@@ -8550,6 +8550,14 @@ function shq(s) {
 // the Session Start Ritual (CLAUDE.md), exactly like the `spawn` wrapper's bootstrap.
 const RITUAL_BOOTSTRAP = 'Start session';
 
+/* Where Setup runs (main/aios planSetupCwd, #208): the folder, or a refusal in one plain sentence
+   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts. */
+async function setupCwdOrSay() {
+  const r = await window.glassShell.prepareSetupCwd().catch(() => null);
+  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null }; }
+  return { refused: false, cwd: typeof r === 'string' ? r : null };
+}
+
 /* Spawn a session whose NAME carries its identity. Everything that wants an agent to BE
    something (rather than to be asked about it) goes through here: --name sets
    CLAUDE_AGENT_NAME, which is what makes the session match agents/<bundle>/{name}.md on turn one.
@@ -14506,7 +14514,9 @@ function openSetupTab() {
          yet, i.e. exactly the first install. The pty then fell back to $HOME and Claude Code asked
          the operator to trust their entire home directory, with "No, exit" pre-selected: one
          reflexive Enter and the setup session they just asked for is gone. */
-      const cwd = await window.glassShell.prepareSetupCwd().catch(() => null);
+      const sc = await setupCwdOrSay();
+      if (sc.refused) return;   // #208: never set up over a folder that already holds a vault
+      const cwd = sc.cwd;
       /* Auto, UNCONDITIONALLY — not `claudeConfig().mode`, which was this line's first form and
          produced the exact opposite of what it intended. `readValue` returns a key's SEED when
          nothing is on disk (src/core/claudeConfig.ts), and nothing-on-disk is the normal state of
@@ -14716,7 +14726,9 @@ function openSetupTab() {
              before every command (`default` mode), and never creates a repo or pushes. Exempt from the
              setup gate (needsSetup) — it IS a remedy. */
           if (s.state === 'active') mkBtn(acts, t('onboarding.githubHelp'), async () => {
-            const cwd = await window.glassShell.prepareSetupCwd().catch(() => null);
+            const sc = await setupCwdOrSay();
+            if (sc.refused) return;   // #208: never set up over a folder that already holds a vault
+            const cwd = sc.cwd;
             spawnNamed('github-help', 'Help me connect GitHub for my AIOS. I am at the "Log in to GitHub" step of the AIOS App setup and it is not working. '
               + 'First check whether the GitHub CLI runs (`gh --version`). If it does not, install it for this computer, explaining in plain words and asking before you install anything. '
               + 'Then sign me in with `gh auth login --web --git-protocol https` and confirm with `gh auth status`. '

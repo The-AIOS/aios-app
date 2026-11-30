@@ -1684,5 +1684,6 @@
   "term.recordBroken": "The recording stopped: it could not be written ({name}). What was written before is kept.",
   "update.readyTitle": "A new update is ready to install",
   "update.readyBody": "{name} {version} has been downloaded and will be installed when you quit.",
-  "run.refusedControl": "Not run: it holds a control character, which is never typed into a terminal."
+  "run.refusedControl": "Not run: it holds a control character, which is never typed into a terminal.",
+  "setup.refusedVault": "{dir} already holds a vault, so Setup will not set up a framework over it. Choose an empty folder in Settings → Vault, or move the vault first."
 }
