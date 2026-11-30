@@ -194,6 +194,27 @@ function Claude-PathFix {
   else { Warn "a new terminal still cannot run claude - the app's Setup will show this and offer the fix" }
 }
 
+# -- Remote installers: saved, then run as a file (#216) ------------------------
+# Never "download | Invoke-Expression": antivirus engines (AVG, Avast) read that as a dropper, and
+# what ran cannot be looked at afterwards. Neither claude.ai/install.ps1 nor astral.sh/uv/install.ps1
+# carries an Authenticode signature (measured), so there is no signature to check; TLS to the
+# vendor stays the trust root, and Claude's installer verifies its binary's SHA-256 itself. The
+# installers call `exit`, so each runs in a child PowerShell: an exit ends it, never this script,
+# and a non-zero exit is a failure the caller sees.
+function Invoke-Installer {
+  param([string]$Url, [string]$Name)
+  $dir = Join-Path $HOME '.aios\run\setup-installers'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $file = Join-Path $dir $Name
+  Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -ErrorAction Stop
+  $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
+  if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
+  try {
+    powershell -NoProfile -ExecutionPolicy Bypass -File $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "the installer from $Url exited with $LASTEXITCODE" }
+  } finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+}
+
 $onDisk = @("$HOME\.local\bin\claude.exe", "$HOME\.local\bin\claude.cmd", "$env:APPDATA\npm\claude.cmd", "$HOME\.claude\local\claude.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1
 
@@ -207,7 +228,7 @@ if (Have 'claude') {
   # 3. the official Windows installer, preferred: it needs neither node nor npm.
   Write-Host "  installing via the official installer..."
   try {
-    Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+    Invoke-Installer -Url 'https://claude.ai/install.ps1' -Name 'claude-install.ps1'
   } catch {
     Warn "the official installer failed - falling back to npm"
     if (Have 'npm') { npm install -g @anthropic-ai/claude-code | Out-Null }
