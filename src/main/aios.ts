@@ -2733,7 +2733,9 @@ function doctorChecks(): DoctorCheck[] {
           try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'mcps', 'obsidian-mcp', 'connector.json'), 'utf8')); } catch { manifest = undefined; }
           const reg = obsidianRepairArgv(manifest, root, v);
           if (reg.note) console.log(`[setup] obsidian repair: ${reg.note}`);
-          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map((a) => /^[A-Za-z0-9@._/:=-]+$/.test(a) ? a : shq(a)).join(' ')}`;
+          /* Every token quoted in the pane's dialect: on PowerShell a bare word starting with @ is the splat
+             operator, and the vault path holds the user name (#253). */
+          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map(process.platform === 'win32' ? psq : shq).join(' ')}`;
         }
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },

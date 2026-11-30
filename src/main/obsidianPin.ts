@@ -33,17 +33,35 @@ export function pinObsidianArgs(args: readonly string[]): { args: string[]; note
 }
 
 /**
+ * The registration the framework's Obsidian manifest is allowed to describe: `npx -y <package>[@v] <vault>`.
+ * Anything else (another command, extra or missing args) is not trusted to be typed and gets the pinned
+ * fallback instead. The framework is trusted, but the check is cheap and the line is typed into a shell.
+ */
+function knownShape(command: unknown, args: readonly string[] | null): args is string[] {
+  return command === 'npx' && !!args && args.length === 3 && args[0] === '-y' && PKG.test(args[1]) && args[2].length > 0;
+}
+
+/**
  * What the setup check's repair registers: the framework manifest's command and args with the vault
  * substituted and the package pinned, or, with no usable manifest, `npx -y <package>@<fallback> <vault>`.
  */
 export function obsidianRepairArgv(manifest: unknown, framework: string, vault: string): { command: string; args: string[]; note?: string } {
   const r = (manifest && typeof manifest === 'object' ? (manifest as { register?: { command?: unknown; args?: unknown } }).register : undefined);
   const args = Array.isArray(r?.args) && r!.args.every((a) => typeof a === 'string') ? (r!.args as string[]) : null;
-  if (typeof r?.command !== 'string' || !args || !args.some((a) => PKG.test(a))) {
+  if (!knownShape(r?.command, args)) {
     return { command: 'npx', args: ['-y', `${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}`, vault],
-      note: `no usable Obsidian connector manifest in the framework; registering ${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}` };
+      note: `no usable Obsidian connector manifest in the framework (missing, or not "npx -y <package> <vault>"); registering ${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}` };
   }
   const subst = args.map((a) => a.split('{framework}/vault').join(vault).split('{framework}').join(framework));
   const pinned = pinObsidianArgs(subst);
-  return { command: r!.command as string, args: pinned.args, note: pinned.note };
+  return { command: 'npx', args: pinned.args, note: pinned.note };
+}
+
+/** The Connectors surface's Obsidian args, held to the same shape: an unknown shape gets the fallback. */
+export function obsidianConnectorArgs(command: unknown, args: readonly string[], vault: string): { args: string[]; note?: string } {
+  if (!knownShape(command, args)) {
+    return { args: ['-y', `${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}`, vault],
+      note: `the framework's Obsidian connector is not "npx -y <package> <vault>"; registering ${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}` };
+  }
+  return pinObsidianArgs(args);
 }

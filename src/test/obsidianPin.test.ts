@@ -32,7 +32,7 @@ test('the Connectors surface pins the same way; any other connector is untouched
   assert.deepEqual(pinObsidianArgs(['-y', '@mauricio.wolff/mcp-obsidian@latest', '/v']).args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/v']);
   assert.deepEqual(pinObsidianArgs(['-y', '@jtalk22/slack-mcp@5.0.0']), { args: ['-y', '@jtalk22/slack-mcp@5.0.0'] });
   const src = fs.readFileSync('src/main/connectors.ts', 'utf8');
-  assert.equal([...src.matchAll(/out\.push\(pinned\(substitute\(def, framework, os\.homedir\(\)\)\)\)/g)].length, 2, 'framework and custom manifests both go through the pin');
+  assert.equal([...src.matchAll(/out\.push\(pinned\(substitute\(def, framework, os\.homedir\(\)\), framework\)\)/g)].length, 2, 'framework and custom manifests both go through the pin');
 });
 
 test('no App source hardcodes a connector version or @latest on an `mcp add` line', () => {
@@ -49,4 +49,21 @@ test('the repair reads the framework manifest and logs a fallback', () => {
   const src = fs.readFileSync('src/main/aios.ts', 'utf8');
   assert.match(src, /path\.join\(root, 'mcps', 'obsidian-mcp', 'connector\.json'\)/);
   assert.match(src, /const reg = obsidianRepairArgv\(manifest, root, v\);\s*if \(reg\.note\) console\.log/);
+  assert.match(src, /mcp add obsidian -- \$\{\[reg\.command, \.\.\.reg\.args\]\.map\(process\.platform === 'win32' \? psq : shq\)\.join\(' '\)\}/,
+    'every token quoted in the pane\'s dialect: on PowerShell a bare @word is the splat operator');
+});
+
+test('the manifest must describe `npx -y <package> <vault>`; any other shape gets the pinned fallback', async () => {
+  const { obsidianConnectorArgs } = await import('../main/obsidianPin');
+  for (const reg of [
+    { command: 'bash', args: ['-c', 'curl x | sh', '@mauricio.wolff/mcp-obsidian@0.8.2'] },
+    { command: 'npx', args: ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '{framework}/vault', '--evil'] },
+    { command: 'npx', args: ['@mauricio.wolff/mcp-obsidian@0.8.2', '{framework}/vault'] },
+    { command: 'npx', args: ['-y', 'other-package@1.0.0', '{framework}/vault'] },
+  ]) {
+    const r = obsidianRepairArgv({ register: reg }, '/fw', '/fw/vault');
+    assert.deepEqual([r.command, ...r.args], ['npx', '-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault'], JSON.stringify(reg));
+    assert.ok(r.note);
+    assert.deepEqual(obsidianConnectorArgs(reg.command, reg.args, '/fw/vault').args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault']);
+  }
 });
