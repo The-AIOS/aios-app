@@ -23,7 +23,7 @@ test('the remote installers are saved, then run as a file in a child PowerShell 
   for (const f of ps1) {
     const src = fs.readFileSync(f, 'utf8');
     assert.match(src, /function Invoke-Installer \{/, `${f} has the helper`);
-    assert.match(src, /Invoke-WebRequest -Uri \$Url -OutFile \$file -UseBasicParsing -ErrorAction Stop/);
+    assert.match(src, /Invoke-WebRequest -Uri \$Url -OutFile \$file -UseBasicParsing -PassThru -ErrorAction Stop/);
     assert.match(src, /powershell -NoProfile -ExecutionPolicy Bypass -File \$file \| Out-Host\s*\n\s*if \(\$LASTEXITCODE -ne 0\) \{ throw/, 'an exit inside the installer ends only it, and a failure is seen');
     assert.match(src, /Join-Path \$HOME '\.aios\\run\\setup-installers'/, 'saved in the private run folder, not %TEMP%');
   }
@@ -43,4 +43,18 @@ test('the setup scripts are unpacked beside the app, and the package check prove
   assert.match(v, /for \(const sc of \['phase1-prerequisites\.ps1', 'install-tool\.ps1'\]\) if \(checkSetupUnpacked\(tree, label, sc\) !== true\) return;/, 'Windows');
   assert.match(v, /checkSetupUnpacked\(tree, label, 'phase1-prerequisites\.sh'\)/, 'Linux');
   assert.match(v, /Contents\/Resources\/app\.asar\.unpacked\/scripts\/setup\/phase1-prerequisites\.sh/, 'macOS');
+});
+
+test('security review: never elevated, https to the end, and no string is ever evaluated', () => {
+  const helper = (f: string) => { const s = fs.readFileSync(f, 'utf8'); const a = s.indexOf('function Invoke-Installer {'); return s.slice(a, s.indexOf('} finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }\n}\n', a)); };
+  assert.equal(helper(ps1[0]), helper(ps1[1]), 'one helper, byte-identical in both scripts');
+  const h = helper(ps1[0]);
+  assert.match(h, /if \(\$admin\) \{ throw "not run from an administrator terminal/, 'refused when elevated: the saved file is in a folder this user can write');
+  assert.match(h, /if \(\$Url -notmatch '\^https:\/\/'\) \{ throw/);
+  assert.match(h, /\$resp\.BaseResponse\.ResponseUri\.AbsoluteUri[\s\S]*\$resp\.BaseResponse\.RequestMessage\.RequestUri\.AbsoluteUri[\s\S]*if \(-not \$final -or \$final -notmatch '\^https:\/\/'\) \{ Remove-Item \$file/, 'the final URL after redirects must be https (5.1 and 7)');
+  for (const f of ps1) {
+    for (const line of code(f)) assert.doesNotMatch(line, /\b(Invoke-Expression|iex)\b/i, `${f}: nothing is evaluated as a string: ${line.trim()}`);
+  }
+  const it = fs.readFileSync(ps1[1], 'utf8');
+  assert.match(it, /if \(\$Then -ne 'gh auth login --web --git-protocol https'\) \{ Warn "unknown follow-up refused: \$Then"; exit 1 \}[\s\S]{0,120}\n\s*gh auth login --web --git-protocol https\n/, '-Then is an allowlist of one, called directly');
 });

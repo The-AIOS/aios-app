@@ -200,15 +200,25 @@ function Describe {
 # Never "download | Invoke-Expression": antivirus engines (AVG, Avast) read that as a dropper, and
 # what ran cannot be looked at afterwards. Neither claude.ai/install.ps1 nor astral.sh/uv/install.ps1
 # carries an Authenticode signature (measured), so there is no signature to check; TLS to the
-# vendor stays the trust root, and Claude's installer verifies its binary's SHA-256 itself. The
-# installers call `exit`, so each runs in a child PowerShell: an exit ends it, never this script,
-# and a non-zero exit is a failure the caller sees.
+# vendor stays the trust root, so the download must end on https after redirects. Claude's installer
+# verifies its binary's SHA-256 itself. The installers call `exit`, so each runs in a child
+# PowerShell: an exit ends it, never this script, and a non-zero exit is a failure the caller sees.
+# Never elevated: the saved file sits in a folder this user can write, so another process of the
+# same user could swap it before an administrator runs it (both install per-user anyway).
 function Invoke-Installer {
   param([string]$Url, [string]$Name)
+  $admin = $false
+  try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $admin = $false }
+  if ($admin) { throw "not run from an administrator terminal: open a normal terminal and run setup again ($Name installs for your user only)" }
+  if ($Url -notmatch '^https://') { throw "refusing a non-https installer URL: $Url" }
   $dir = Join-Path $HOME '.aios\run\setup-installers'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
-  Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -ErrorAction Stop
+  $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -ErrorAction Stop
+  $final = $null
+  try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
+  if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7
+  if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
   $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
   if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
   try {
@@ -378,9 +388,11 @@ try {
   }
 
   if ($Then) {
+    # Only the one follow-up the App sends, called directly: nothing here evaluates a string (#216).
+    if ($Then -ne 'gh auth login --web --git-protocol https') { Warn "unknown follow-up refused: $Then"; exit 1 }
     Say "Next: $Then"
     Refresh-Path
-    Invoke-Expression $Then
+    gh auth login --web --git-protocol https
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
   }
   exit 0
