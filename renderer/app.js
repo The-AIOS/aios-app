@@ -2028,6 +2028,7 @@ function adoptUnidentified(m) {
     if (a.pane == null || !a.id) continue;
     const p = panes.get(a.pane);
     if (!p || p.kind !== 'term' || p.exited || p.sessionId) continue;
+    if (!p.isSession) p.adoptedShell = true;   // #261: the operator's own shell, which a kill must not close while it is in use
     p.sessionId = a.id;
     p.isSession = true;
     /* (no chat-skin call here: sessionRestore.test.ts runs this function in isolation, and chatSkinTick
@@ -8296,7 +8297,21 @@ async function closeTabsByName(m) {
       return;
     }
     const hit = byName(m.name, m.id);
-    if (hit) { closePane(hit[0]); closed++; }
+    if (hit && panes.get(hit[0]).adoptedShell) {
+      /* #261: a session typed by hand into a plain terminal tab, adopted by the App. The tab is the
+         operator's shell, so it takes the same idle check as a tab an ended session left: wait (up to
+         ~5 s) for the killed claude to leave it, then close it only when nothing runs there. */
+      const id = hit[0];
+      let s = null;
+      for (let i = 0; i < 20; i++) {
+        try { s = (await window.glassShell.ptyBusy([id]))[id]; } catch { s = null; }
+        if (!s || s.child === 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const p = panes.get(id);
+      if (p && (p.exited || (s && s.child === 0))) { closePane(id); closed++; }
+      else if (p) busy.push(s ? { shell: s.shell, child: s.child } : { shell: 0, child: 0 });   // running, or unknown: leave it
+    } else if (hit) { closePane(hit[0]); closed++; }
     const left = tabsLeftBy(m.name);
     if (left.length) {
       const live = left.filter((id) => !panes.get(id).exited);   // a tab whose shell already exited has nothing running
