@@ -141,4 +141,20 @@ try {
   fail(`microphone check: ${e.stderr || e.message}\n   (no NSMicrophoneUsageDescription in Info.plist — the first recording would kill the process.)`);
 }
 
+/* 6 — the SIGNED artifact can ask for the Photos library (#215). A tool in a pane that reads Photos
+   through PhotoKit is charged to this app, so it needs the photos-library entitlement (without it the
+   request is refused silently) and NSPhotoLibraryUsageDescription in Info.plist (without it macOS
+   refuses before any prompt). Read from the artifact, as the microphone check is. */
+try {
+  const ents = runBoth('codesign', ['-d', '--entitlements', ':-', appPath]);
+  if (!/<key>com\.apple\.security\.personal-information\.photos-library<\/key>\s*<true\s*\/>/.test(ents)) {
+    fail('signed app lacks com.apple.security.personal-information.photos-library — a Photos read from a pane is refused without a prompt');
+  }
+  const usage = run('defaults', ['read', resolve(appPath, 'Contents', 'Info.plist'), 'NSPhotoLibraryUsageDescription']).trim();
+  if (!usage) fail('Info.plist has an empty NSPhotoLibraryUsageDescription');
+  console.log('✓ photos: photos-library entitlement + usage description');
+} catch (e) {
+  fail(`photos check: ${e.stderr || e.message}\n   (no NSPhotoLibraryUsageDescription in Info.plist — macOS refuses a Photos read before any prompt.)`);
+}
+
 console.log('\n✅ verify-signing PASSED — safe to publish.\n');
