@@ -504,10 +504,10 @@ test('TESTING has its own colour: violet, distinct from up-to-date green, update
 test('release gate (review blocker): every feed must be USABLE before publishing, and a live release is never overwritten', () => {
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'release-gate.mjs'), 'utf8');
   const i = gate.indexOf("for (const platform of ['darwin', 'win32', 'linux'])");
-  const j = gate.indexOf("'--draft=false'");
+  const j = gate.indexOf("execFileSync('gh', publish,");   // the publish (#259: its arguments are core/releaseGate publishArgs)
   assert.ok(i > 0 && j > i, 'all three feeds are asserted BEFORE the draft is flipped');
   assert.match(gate, /execFileSync\('node', \['scripts\/assert-release-assets\.mjs', '--tag', tag, '--platform', platform\]/);
-  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', \['release', 'edit'/, 'a failing feed exits before publishing');
+  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
   /* #194: that exit first looks again, in case the other lane just published; it always ends the process (0 only for a release
      already public with every manifest, which is the other lane's publish, never this lane's). */
   const fn = gate.slice(gate.indexOf('async function failUnlessPublishedElsewhere'), gate.indexOf('let rel;'));

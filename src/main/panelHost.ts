@@ -6,10 +6,12 @@ import { noteProgramStatus, forgetEndedSessions, effectiveSessions } from './ses
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { BrowserWindow, WebContents, nativeImage } from 'electron';
+import { app, BrowserWindow, WebContents, nativeImage } from 'electron';
 import * as aios from './aios';
 import { execFile } from 'child_process';
 import { cameFromGit, type GitRun } from './exportOpen';
+import { pairDecision, updateFrameworkCommand, versionBelow } from '../core/frameworkPair';
+import * as fwPair from './frameworkPair';
 /* git, run from the VAULT ROOT, answering stdout or null — never throwing, never longer than 3s.
    Never from the export's own folder: 03 - export can hold a repo a session cloned there, and a
    repo's own config can name a command git runs on `status` (core.fsmonitor). From the vault root
@@ -431,7 +433,16 @@ export class PanelHost {
          armed, and a header that says "retrying…" must be true — the rule for which unknowns are
          retried lives here, and a second copy in the renderer is how the two would drift. */
       const retrying = state === 'unknown' && aios.frameworkCheckable(framework);
-      this.post({ type: 'updateStatus', state, framework, retrying, branch: state === 'testing' ? aios.testingBranch() : '' });
+      const pair = this.framePair(state);
+      this.post({ type: 'updateStatus', state, framework, retrying, branch: state === 'testing' ? aios.testingBranch() : '', pair });
+      /* THE APP BRINGS THE FRAMEWORK ALONG (#259). With Automatic updates on, a framework older than
+         the release this App pairs with, and an update there to bring, the App runs /aios:update ONCE
+         for this version, through the pill's own path: a named, visible session whose first prompt
+         is the command. It types the command and stops. It never answers a question the update asks
+         (The-AIOS/aios#347's hold: "Automatic updates: yes" is not consent to replace a script that
+         runs by itself), so the hold's question waits in the pane for the operator. Marked before it
+         runs, so a second window or a quick restart cannot run it twice. */
+      if (pair.action === 'run') { fwPair.markRan(pair.app); this.routeCommand('aios.updateFramework', []); }
       /* A FAILED CHECK RETRIES ITSELF. Operator-reported 2026-09-22: Wi-Fi off showed "offline",
          Wi-Fi back on showed "can't check" — and it stayed that way until the App was restarted.
          The reconnect DID trigger a check, at the one moment it is least likely to succeed: the
@@ -454,6 +465,29 @@ export class PanelHost {
         this.updFailures = 0;
       }
     });
+  }
+
+  /** The pair, both directions (#259): what this App needs of the framework, and what the
+   *  framework's `pairs:` line needs of this App. Read per status post: /aios:update rewrites both
+   *  files, and the tracker watch that triggers this post is how the pill learns it landed. */
+  private framePair(state: string): { action: 'run' | 'offer' | 'none'; app: string; required: string; installed: string; appNeeds: string } {
+    /* Never in the way of the status post: a pair that cannot be read is no pair, said in the log. */
+    try { return this.readPair(state); } catch (e) {
+      console.warn(`[aios] framework pair: not read (${String((e as Error)?.message ?? e)})`);
+      return { action: 'none', app: '', required: '', installed: '', appNeeds: '' };
+    }
+  }
+
+  private readPair(state: string): { action: 'run' | 'offer' | 'none'; app: string; required: string; installed: string; appNeeds: string } {
+    const appVersion = app.getVersion();
+    const required = fwPair.requiredFramework();
+    const installed = fwPair.installedFramework();
+    const action = required ? pairDecision({
+      requiredFramework: required, installedFramework: installed, state,
+      autoUpdates: aios.claudeConfig().autoUpdates, alreadyRan: fwPair.ranFor(appVersion),
+    }) : 'none';
+    const want = fwPair.appRequirement()['aios-app'] ?? '';
+    return { action, app: appVersion, required, installed: installed ?? '', appNeeds: want && versionBelow(appVersion, want) === true ? want : '' };
   }
 
   /** Messages FROM the panel — same protocol the extension speaks. */
@@ -522,7 +556,7 @@ export class PanelHost {
       /* --name, so this is a SESSION. Without it termEnv() cannot set CLAUDE_AGENT_NAME, the
          identity ritual never runs, and it never registers in ~/.claude/sessions — the operator
          gets an unnamed terminal they cannot resume and cannot find in Running. */
-      case 'aios.updateFramework': term('update', `${aios.shellSettings().claudeCmd} --name update '/aios:update'`); return;
+      case 'aios.updateFramework': term('update', updateFrameworkCommand(aios.shellSettings().claudeCmd)); return;
       case 'aios.frequentMenu': this.intent('pickFrequent'); return;
       case 'aios.spawnAgent': this.intent('pickAgent'); return;
       case 'aios.skillsPicker': this.intent('pickSkill'); return;

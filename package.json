@@ -183,5 +183,10 @@
     "terminal",
     "obsidian",
     "second-brain"
-  ]
+  ],
+  "aios": {
+    "requires": {
+      "framework": "v0.8.22"
+    }
+  }
 }
