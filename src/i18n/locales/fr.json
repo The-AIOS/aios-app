@@ -1685,5 +1685,5 @@
   "update.readyTitle": "Une nouvelle mise à jour est prête à être installée",
   "update.readyBody": "{name} {version} a été téléchargé et sera installé quand vous quitterez l’app.",
   "run.refusedControl": "Non exécuté : il contient un caractère de contrôle, qui n’est jamais saisi dans un terminal.",
-  "setup.refusedVault": "{dir} contient déjà un coffre, donc la configuration n’installera pas de framework par-dessus. Choisissez un dossier vide dans Réglages → Vault, ou déplacez d’abord le coffre."
+  "setup.refusedVault": "{dir} n’est pas vide et n’est pas un framework AIOS, donc la configuration ne s’installera pas par-dessus. Choisissez un dossier vide dans Réglages → Vault, ou déplacez d’abord son contenu."
 }

@@ -25,29 +25,34 @@ test('no framework path set: Setup goes to ~/aios, as for every newcomer', () =>
 
 test('a framework path set on purpose is where Setup goes, even when it does not exist; never ~/aios', () => {
   const real = path.join(home, 'aios');
-  const w = world({ [real]: 3, [path.join(real, 'vault')]: 12, [path.join(real, '.obsidian')]: 2 }, [path.join(real, 'CLAUDE.md')]);
+  const w = world({ [real]: 3 }, [path.join(real, 'CLAUDE.md'), path.join(real, 'hooks', 'context', 'whoami')]);
   assert.deepEqual(planSetupCwd({ configured: '/tmp/aios-test-copy', home, ...w }), { dir: '/tmp/aios-test-copy' });
   assert.deepEqual(planSetupCwd({ configured: '~/dev/aios-scratch', home, ...w }), { dir: path.join(home, 'dev/aios-scratch') }, '~ is the home folder');
 });
 
-test('a folder that holds a vault but is not a framework is refused, in one sentence naming it', () => {
+test('fail closed: any non-empty folder that is not a real framework is refused, in one sentence naming it', () => {
   const d = '/Users/op/Notes';
-  for (const w of [
-    world({ [d]: 4, [path.join(d, '.obsidian')]: 3 }),
-    world({ [d]: 4, [path.join(d, 'vault')]: 7 }),
-    world({ [d]: 4, [path.join(d, 'vault')]: 1, [path.join(d, 'vault', '.obsidian')]: 1 }),
-  ]) {
+  for (const [what, w] of [
+    ['an Obsidian vault', world({ [d]: 4, [path.join(d, '.obsidian')]: 3 })],
+    ['a vault with its own CLAUDE.md (CLAUDE.md alone is not a framework)', world({ [d]: 5, [path.join(d, '.obsidian')]: 3 }, [path.join(d, 'CLAUDE.md')])],
+    ['a plain notes folder with no .obsidian (200 entries)', world({ [d]: 200 })],
+    ['a folder holding only vault/', world({ [d]: 1, [path.join(d, 'vault')]: 7 })],
+  ] as const) {
     const r = planSetupCwd({ configured: d, home, ...w });
-    assert.ok('refused' in r, JSON.stringify(r));
+    assert.ok('refused' in r, `${what}: ${JSON.stringify(r)}`);
     assert.match((r as { refused: string }).refused, /\/Users\/op\/Notes/);
   }
-  assert.deepEqual(planSetupCwd({ configured: d, home, ...world({ [d]: 1, [path.join(d, 'vault')]: 0 }) }), { dir: d }, 'an empty vault/ is not a vault');
+  assert.deepEqual(planSetupCwd({ configured: d, home, ...world({ [d]: 0 }) }), { dir: d }, 'an empty folder is fine');
 });
 
-test('the framework itself (CLAUDE.md) is never refused: Setup\'s later steps run there', () => {
+test('a real framework (CLAUDE.md and a framework-only file) is never refused: Setup\'s later steps run there', () => {
   const d = path.join(home, 'aios');
-  const w = world({ [d]: 9, [path.join(d, 'vault')]: 40, [path.join(d, '.obsidian')]: 2 }, [path.join(d, 'CLAUDE.md')]);
-  assert.deepEqual(planSetupCwd({ configured: undefined, home, ...w }), { dir: d });
+  for (const marker of [path.join(d, 'hooks', 'context', 'whoami'), path.join(d, '.claude-plugin', 'marketplace.json')]) {
+    const w = world({ [d]: 9, [path.join(d, 'vault')]: 40, [path.join(d, '.obsidian')]: 2 }, [path.join(d, 'CLAUDE.md'), marker]);
+    assert.deepEqual(planSetupCwd({ configured: undefined, home, ...w }), { dir: d }, marker);
+  }
+  assert.ok('refused' in planSetupCwd({ configured: undefined, home, ...world({ [d]: 2 }, [path.join(d, 'hooks', 'context', 'whoami')]) }),
+    'a framework-only file without CLAUDE.md is not a framework either');
 });
 
 test('the wiring: main refuses before it creates or trusts anything, and both Setup buttons say it and stop', () => {
@@ -55,6 +60,7 @@ test('the wiring: main refuses before it creates or trusts anything, and both Se
   const f = src.slice(src.indexOf('export function prepareSetupCwd('));
   assert.match(f, /if \('refused' in plan\) return plan;\s*try \{ fs\.mkdirSync\(plan\.dir/, 'refused before mkdir and trust');
   assert.match(f, /configured: storedFrameworkPath\(\) \|\| process\.env\.GLASS_FRAMEWORK_PATH, home: os\.homedir\(\)/);
+  assert.match(f, /entries: \(p\) => \{ try \{ return fs\.readdirSync\(p\)[^\n]*\} catch \{ return 1; \}/, 'an unreadable folder counts as not empty');
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   assert.equal([...app.matchAll(/const sc = await setupCwdOrSay\(\);\n\s*if \(sc\.refused\) return;/g)].length, 2);
   assert.match(app, /if \(r && typeof r === 'object' && typeof r\.refused === 'string'\) \{ toast\(r\.refused\);/);

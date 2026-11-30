@@ -1685,5 +1685,5 @@
   "update.readyTitle": "Há uma atualização pronta para instalar",
   "update.readyBody": "{name} {version} foi baixado e será instalado quando você sair.",
   "run.refusedControl": "Não executado: contém um caractere de controle, que nunca é digitado em um terminal.",
-  "setup.refusedVault": "{dir} já contém um cofre, então a configuração não vai instalar um framework por cima. Escolha uma pasta vazia em Configurações → Cofre, ou mova o cofre antes."
+  "setup.refusedVault": "{dir} não está vazia e não é um framework AIOS, então a configuração não vai instalar por cima. Escolha uma pasta vazia em Configurações → Cofre, ou mova antes o que há nela."
 }

@@ -1685,5 +1685,5 @@
   "update.readyTitle": "A new update is ready to install",
   "update.readyBody": "{name} {version} has been downloaded and will be installed when you quit.",
   "run.refusedControl": "Not run: it holds a control character, which is never typed into a terminal.",
-  "setup.refusedVault": "{dir} already holds a vault, so Setup will not set up a framework over it. Choose an empty folder in Settings → Vault, or move the vault first."
+  "setup.refusedVault": "{dir} is not empty and is not an AIOS framework, so Setup will not set up over it. Choose an empty folder in Settings → Vault, or move what is in it first."
 }

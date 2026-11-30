@@ -1685,5 +1685,5 @@
   "update.readyTitle": "Hay una actualización lista para instalar",
   "update.readyBody": "{name} {version} ya se descargó y se instalará cuando salgas.",
   "run.refusedControl": "No se ejecutó: contiene un carácter de control, que nunca se escribe en una terminal.",
-  "setup.refusedVault": "{dir} ya contiene una bóveda, así que la configuración no instalará un framework encima. Elige una carpeta vacía en Ajustes → Bóveda, o mueve la bóveda primero."
+  "setup.refusedVault": "{dir} no está vacía y no es un framework AIOS, así que la configuración no se instalará encima. Elige una carpeta vacía en Ajustes → Bóveda, o mueve primero lo que contiene."
 }

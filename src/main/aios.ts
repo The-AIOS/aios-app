@@ -3545,9 +3545,11 @@ export type SetupCwdPlan = { dir: string } | { refused: string };
  *  - A framework path set on purpose (Settings, or GLASS_FRAMEWORK_PATH) is where Setup goes, created
  *    if missing. It never falls back to ~/aios: a copy of the App pointed at a missing framework, on a
  *    machine that already has a vault, would otherwise "set up" the operator's real vault.
- *  - A folder that is not a framework (no CLAUDE.md) but already holds a vault (an .obsidian folder,
- *    or a non-empty vault/) is refused, with one plain sentence. A folder that IS the framework is
- *    fine: Setup's later steps (GitHub help, the handover) run there.
+ *  - Fail closed: Setup runs only in a folder that is missing, empty, or a real AIOS framework (its
+ *    CLAUDE.md AND a file only the framework has: hooks/context/whoami or .claude-plugin/marketplace.json;
+ *    many Obsidian vaults keep a CLAUDE.md of their own). Any other non-empty folder is refused, with one
+ *    plain sentence: a notes folder needs no .obsidian to be someone's vault. The framework is never
+ *    refused: Setup's later steps (GitHub help, the handover) run there.
  * Pure: the file system is passed in, so both guards are tested without touching a disk.
  */
 export function planSetupCwd(o: {
@@ -3556,11 +3558,10 @@ export function planSetupCwd(o: {
 }): SetupCwdPlan {
   const c = (o.configured ?? '').trim();
   const target = c ? (c === '~' ? o.home : c.startsWith('~/') ? path.join(o.home, c.slice(2)) : path.resolve(c)) : path.join(o.home, 'aios');
-  const isFramework = o.exists(path.join(target, 'CLAUDE.md'));
-  const holdsVault = o.isDir(path.join(target, '.obsidian')) || o.isDir(path.join(target, 'vault', '.obsidian'))
-    || (o.isDir(path.join(target, 'vault')) && o.entries(path.join(target, 'vault')) > 0);
-  if (o.isDir(target) && !isFramework && holdsVault) return { refused: t('setup.refusedVault', { dir: target }) };
-  return { dir: target };
+  if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
+  const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
+    && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
+  return isFramework ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
 }
 
 export function prepareSetupCwd(): string | { refused: string } {
@@ -3568,7 +3569,7 @@ export function prepareSetupCwd(): string | { refused: string } {
     configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
     isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
     exists: (p) => fs.existsSync(p),
-    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 0; } },
+    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 1; } },   // unreadable is not empty: fail closed
   });
   if ('refused' in plan) return plan;
   try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
