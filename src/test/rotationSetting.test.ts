@@ -2,7 +2,8 @@
  * #430: where the watcher rotates (5-hour and weekly limits) and whether it rotates on its own are ONE setting,
  * owned by the framework, which Settings shows and edits. The App reads it from `--availability`
  * (`rotation_setting`) and changes it only through `claude-identity.sh rotation --set`: it writes no file and
- * keeps no number. A framework that does not send the setting has no such command, so nothing is drawn.
+ * keeps no number. A framework that does not send the setting has no such command: the rows are drawn disabled, with a
+ * line saying the framework needs updating (a setting never hides), and come alive once a later read returns it.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -85,6 +86,7 @@ class Node_ {
   all(): Node_[] { return this.children.flatMap((c) => [c, ...c.all()]); }
   querySelector(sel: string): Node_ | null { const cls = sel.replace(/^\./, ''); return this.all().find((n) => n.className.split(' ').includes(cls)) || null; }
 }
+/* `setting`: what rotationGet answers; a function is asked each time, so a test can change the answer between reads. */
 async function mount(setting: unknown, setAnswer: (c: unknown) => unknown = () => ({ ok: true, setting })) {
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   const grab = (name: string): string => app.slice(app.indexOf('function ' + name + '('), app.indexOf('\n}\n', app.indexOf('function ' + name + '(')) + 2);
@@ -92,25 +94,42 @@ async function mount(setting: unknown, setAnswer: (c: unknown) => unknown = () =
   const document: { createElement: (tag: string) => Node_; activeElement: Node_ | null } = { createElement: (tag: string) => new Node_(tag), activeElement: null };
   const el = (tag: string, cls?: string, text?: string) => { const n = new Node_(tag); n.className = cls || ''; n.textContent = text || ''; return n; };
   const t = (k: string, p?: Record<string, unknown>) => (p ? `${k} ${JSON.stringify(p)}` : k);
-  const window = { glassShell: { rotationGet: async () => setting, rotationSet: async (c: unknown) => { sent.push(c); return setAnswer(c); } } };
+  const read = async () => (typeof setting === 'function' ? (setting as () => unknown)() : setting);
+  const window = { glassShell: { rotationGet: read, rotationSet: async (c: unknown) => { sent.push(c); return setAnswer(c); } } };
   const fn = new Function('document', 'el', 't', 'toast', 'window', grab('row') + '\n' + grab('settingsRotationRows') + '; return settingsRotationRows;')(
     document, el, t, (m: string) => toasts.push(m), window);
   const wrap = new Node_('div');
-  fn(wrap);
+  const ask: () => Promise<void> = fn(wrap);
   await new Promise((r) => setTimeout(r, 0));
   const box = wrap.children[0];
   const inputs = box.all().filter((n) => n.tag === 'input');
-  return { box, inputs, sent, toasts, document, flush: () => new Promise((r) => setTimeout(r, 0)) };
+  return { box, inputs, sent, toasts, document, ask, flush: () => new Promise((r) => setTimeout(r, 0)) };
 }
 const UI = (over: Record<string, unknown> = {}) => ({
   fiveHour: { value: 90, source: 'file' }, sevenDay: { value: 98, source: 'default' },
   enabled: { value: true, source: 'default' }, min: 50, max: 98, ignored: [], ...over,
 });
 
-test('Settings: an older framework draws nothing', async () => {
-  const m = await mount(null);
-  assert.equal(m.box.hidden, true);
-  assert.equal(m.box.children.length, 0);
+test('Settings: an older framework draws the rows disabled, with the hint; they come alive once the setting arrives', async () => {
+  let setting: unknown = null;
+  const m = await mount(() => setting);
+  assert.equal(m.box.hidden, false, 'a setting never hides');
+  assert.equal(m.inputs.length, 3, 'the switch and both limits are drawn');
+  const [tog, five, seven] = m.inputs;
+  for (const n of [tog, five, seven]) assert.equal(n.disabled, true, 'disabled: ' + n.type);
+  const need = m.box.children.find((n) => n.textContent === 'settings.rotationNeedsUpdate');
+  assert.ok(need, 'one line under the rows says the framework needs updating');
+  assert.equal(need.hidden, false);
+  assert.equal(m.box.children.find((n) => n.textContent === 'settings.rotationIgnored')?.hidden, true, 'nothing was ignored: no warning');
+  assert.deepEqual(m.sent, [], 'nothing is sent');
+  /* The framework was updated: the next read returns the setting, and the same rows come alive. */
+  setting = UI();
+  await m.ask();
+  const after = m.box.all().filter((n) => n.tag === 'input');
+  assert.ok(after[0] === tog && after[1] === five && after[2] === seven, 'the same rows, not rebuilt');
+  for (const n of after) assert.equal(n.disabled, false, 'live: ' + n.type);
+  assert.equal(tog.checked, true); assert.equal(five.value, '90'); assert.equal(seven.value, '98');
+  assert.equal(need.hidden, true, 'and the line goes');
 });
 
 test('Settings: the switch and both limits, saved through the framework', async () => {
@@ -189,7 +208,7 @@ test('Settings: the rows sit in the Account section, and their words exist in ev
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   const acct = app.slice(app.indexOf("h3.textContent = t('settings.account')"), app.indexOf("h4.type = 'button';"));
   assert.match(acct, /settingsRotationRows\(wrap\);/);
-  const keys = ['rotationAuto', 'rotationAutoHint', 'rotationFiveHour', 'rotationSevenDay', 'rotationAtHint', 'rotationElsewhere', 'rotationIgnored', 'rotationSaved', 'rotationFailed', 'rotationRange'];
+  const keys = ['rotationAuto', 'rotationAutoHint', 'rotationFiveHour', 'rotationSevenDay', 'rotationAtHint', 'rotationElsewhere', 'rotationIgnored', 'rotationSaved', 'rotationFailed', 'rotationRange', 'rotationNeedsUpdate'];
   for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const m = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'i18n', 'locales', `${loc}.json`), 'utf8'));
     for (const k of keys) {

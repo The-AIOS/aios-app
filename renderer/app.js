@@ -13381,12 +13381,12 @@ function row(parent, label, control, hint) {
 }
 
 /* #430 account rotation: where the watcher rotates (5-hour and weekly limits) and whether it rotates on its own. One setting,
-   owned by the framework: read through rotationGet (null = this framework has none, so nothing is drawn) and changed only
-   through rotationSet, which runs the framework's own command. Nothing here is stored by the App. A value set on the computer
-   outside the App wins over the stored one; it is shown, not editable. */
+   owned by the framework: read through rotationGet (null = this framework does not send it: the rows are drawn disabled, with
+   a line saying the framework needs updating, since a setting never hides) and changed only through rotationSet, which runs
+   the framework's own command. Nothing here is stored by the App. A value set on the computer outside the App wins over the
+   stored one; it is shown, not editable. */
 function settingsRotationRows(wrap) {
   const box = el('div', 'trotation');
-  box.hidden = true;
   wrap.appendChild(box);
   /* Built once, then updated in place: rebuilding on every save took the field the operator had just tabbed into out of
      the page, and what they typed next went nowhere (review). */
@@ -13421,14 +13421,25 @@ function settingsRotationRows(wrap) {
     }
     const warn = el('div', 'thint twarn', t('settings.rotationIgnored'));
     box.appendChild(warn);
-    return { tog, fields, warn };
+    const need = el('div', 'thint', t('settings.rotationNeedsUpdate'));   // an older framework: why the rows take no edit
+    box.appendChild(need);
+    return { tog, fields, warn, need };
   };
   /* `saved`: the field this repaint answers. A field that has focus and is not that one keeps what the operator is typing
      (its own change event saves it next); every other field shows the value in force. */
   const paint = (s, saved) => {
-    if (!s) { if (!ui) box.hidden = true; return; }   // a failed read keeps what is shown; only "never sent" hides it
     if (!ui) ui = build(s);
-    box.hidden = false;
+    if (!s) {
+      /* Not sent (an older framework): the rows stay in the page, disabled, and the line under them says why; a disabled
+         row sends nothing. A failed read after a setting painted keeps what is shown. */
+      if (last) return;
+      ui.tog.disabled = true;
+      for (const key of ['fiveHour', 'sevenDay']) ui.fields[key].inp.disabled = true;
+      ui.warn.hidden = true;
+      ui.need.hidden = false;
+      return;
+    }
+    ui.need.hidden = true;
     ui.tog.checked = !!s.enabled.value;
     ui.tog.disabled = s.enabled.source === 'environment';
     for (const key of ['fiveHour', 'sevenDay']) {
@@ -13456,7 +13467,9 @@ function settingsRotationRows(wrap) {
     }).catch((e) => console.warn('[rotation]', e));   // one failure must not stop every later save
     return queue;
   };
-  void Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
+  const ask = () => Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
+  void ask();
+  return ask;   // asked again, rows drawn disabled come alive once the framework sends the setting
 }
 
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in

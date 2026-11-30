@@ -301,6 +301,7 @@
   "settings.rotationSaved": "Rotation des comptes enregistrée",
   "settings.rotationFailed": "Impossible d’enregistrer la rotation des comptes",
   "settings.rotationRange": "Utilisez un nombre entier de {min} à {max}",
+  "settings.rotationNeedsUpdate": "Mettez le framework à jour pour modifier ce réglage.",
   "settings.openNotesIn": "Ouvrir les fichiers en",
   "settings.openNotesInHint": "Comment une note s’ouvre par défaut : rendue, ou en markdown brut",
   "openNotesIn.rendered": "Aperçu rendu",
