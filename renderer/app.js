@@ -15849,7 +15849,7 @@ function pulseTab(id) {
 function launchPrimary(primary) {
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); pulseTab(hit[0]); return; }
-  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + primary + ' ' + shq(RITUAL_BOOTSTRAP) });
+  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP) });   // USER.md's name: quoted
 }
 
 /* Rituals + nudges run in the PRIMARY session (Glass parity) — reuse it when it
@@ -15862,7 +15862,7 @@ async function runInPrimary(slash) {
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
-    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + primary + ' ' + shq(slash) });
+    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash) });
   }
 }
 
@@ -15881,10 +15881,12 @@ async function runWhere(slash, name) {
   ];
   const choice = await listModal(t('run.where'), choices, t('run.wherePlaceholder'));
   if (!choice) return false;
-  if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + (name || 'run') + ' ' + shq(slash) }); return true; }
+  /* The name is QUOTED: it can be an agent's or skill's name, a nudge's command, or a live session's
+     name, and a session can rename itself to anything. */
+  if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
   if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
-  else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + (name || choice) + ' ' + shq(slash) });
+  else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }
 

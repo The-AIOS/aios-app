@@ -57,3 +57,15 @@ test('LIVE: the line the App types for such a task arrives as written in a real 
     assert.ok(fs.existsSync(marker), 'control: typed inline, the same text does not arrive as written');
   } finally { p.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a name the App did not make itself is quoted on the line it types', () => {
+  /* runWhere's name can be an agent's or skill's, a nudge's command or a live session's (a session can
+     rename itself to anything); the primary's comes from USER.md. Only `handle`, cut to [a-z0-9-]
+     where it is made, and the literal ritual names go bare. */
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const bare = [...app.matchAll(/' --name ' \+ (?!shq\()(\(?[A-Za-z_]+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(bare)].sort(), ['handle', 'name'], 'only the sanitized handle and the literal ritual() names');
+  assert.match(app, /const ritual = \(name, slash\) => \(\{ name, cmd: CLAUDE \+ ' --name ' \+ name \+ ' ' \+ shq\(slash\) \}\);/);
+  assert.equal([...app.matchAll(/ritual\('([^']*)'/g)].every((m) => /^[a-z0-9-]+$/.test(m[1])), true, 'every ritual() name is a literal');
+  for (const m of app.matchAll(/const handle = ([^;]+);/g)) assert.match(m[1], /replace\(\/\[\^a-z0-9-\]\+\/g, '-'\)/, 'handle is cut to [a-z0-9-]');
+});
