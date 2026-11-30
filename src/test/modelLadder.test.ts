@@ -43,3 +43,9 @@ test('the wiring: modelOptions puts the framework ladder first; the App list hol
   const ladder = src.slice(src.indexOf('const MODEL_LADDER = ['), src.indexOf('];', src.indexOf('const MODEL_LADDER = [')));
   assert.ok(ladder.indexOf("'claude-fable-5-1'") > ladder.indexOf("'claude-haiku-5-5'"), 'Fable 5.1 is listed only as a previous generation');
 });
+
+test('core/modelLadder.ts is byte-identical with AIOS Glass\'s copy (until the shared package carries it)', async () => {
+  const crypto = await import('node:crypto');
+  const sha = crypto.createHash('sha256').update(fs.readFileSync('src/core/modelLadder.ts')).digest('hex').slice(0, 16);
+  assert.equal(sha, '889354b5b6f2e214', 'core/modelLadder.ts changed: make the same edit in AIOS Glass and update the pin in both');
+});
