@@ -1,5 +1,6 @@
 import { freshness, parseLsRemote } from '../core/freshness';
 import { quoteFor } from '../core/spawnShell';
+import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '../core/nudgeCommand';
 import { asksToPlan } from '../core/dayPlanned';
 import { hookCandidates } from '../core/hookPaths';
@@ -2722,10 +2723,18 @@ function doctorChecks(): DoctorCheck[] {
            Quoted in the dialect of the pane it is typed into: the vault path holds the user name,
            and on Windows `C:\Users\O'Brien\aios` quoted the POSIX way left PowerShell waiting at
            `>>` for a string that never closed (aios-app#253). */
+        /* #255: the version comes from the framework's connector.json (its pin), never a literal here;
+           an unpinned or missing manifest gets the pinned fallback, and the log says why. */
         const v = vaultRoot();
-        const cmd = v
-          ? `${claudeCmd} mcp add obsidian -- npx -y @mauricio.wolff/mcp-obsidian@latest ${process.platform === 'win32' ? psq(v) : shq(v)}`
-          : undefined;
+        const root = frameworkRoot();
+        let cmd: string | undefined;
+        if (v && root) {
+          let manifest: unknown;
+          try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'mcps', 'obsidian-mcp', 'connector.json'), 'utf8')); } catch { manifest = undefined; }
+          const reg = obsidianRepairArgv(manifest, root, v);
+          if (reg.note) console.log(`[setup] obsidian repair: ${reg.note}`);
+          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map((a) => /^[A-Za-z0-9@._/:=-]+$/.test(a) ? a : shq(a)).join(' ')}`;
+        }
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },
     },

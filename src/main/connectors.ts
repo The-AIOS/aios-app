@@ -14,6 +14,7 @@
  * one the sessions actually load, which is the defect described in
  * `mcps/google-workspace-mcp/README.md:32`.
  */
+import { pinObsidianArgs } from './obsidianPin';
 import { execFile, execFileSync } from 'child_process';
 import { claudeLocation as aiosClaudeLocation , gitBin, claudeJsonDefault } from './aios';
 import * as fs from 'fs';
@@ -72,6 +73,15 @@ function readJson(p: string): unknown {
   try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; }
 }
 
+/** The Obsidian connector registers a pinned version, never a floating one (#255, obsidianPin). */
+function pinned(def: ConnectorDef): ConnectorDef {
+  if (!def.register || def.register.transport === 'http' || !def.register.args) return def;
+  const p = pinObsidianArgs(def.register.args);
+  if (!p.note) return def;
+  console.log(`[connectors] ${def.id}: ${p.note}`);
+  return { ...def, register: { ...def.register, args: p.args } };
+}
+
 /** Every manifest under `<framework>/mcps/`, parsed and `{framework}`-substituted. */
 export function manifests(framework: string | undefined): ConnectorDef[] {
   if (!framework) return [];
@@ -85,7 +95,7 @@ export function manifests(framework: string | undefined): ConnectorDef[] {
     if (!fs.existsSync(file)) continue;
     const def = parseManifest(readJson(file), normaliseId(name));
     // A manifest that does not parse drops its connector rather than half-rendering it.
-    if (def) out.push(substitute(def, framework, os.homedir()));
+    if (def) out.push(pinned(substitute(def, framework, os.homedir())));
   }
   // Also read operator-added connectors, which live one level deeper.
   const customDir = path.join(dir, 'custom');
@@ -95,7 +105,7 @@ export function manifests(framework: string | undefined): ConnectorDef[] {
     const file = path.join(customDir, name, 'connector.json');
     if (!fs.existsSync(file)) continue;
     const def = parseManifest(readJson(file), normaliseId(name));
-    if (def) out.push(substitute(def, framework, os.homedir()));
+    if (def) out.push(pinned(substitute(def, framework, os.homedir())));
   }
   return out;
 }

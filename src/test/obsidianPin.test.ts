@@ -1,0 +1,52 @@
+/**
+ * #255: the Obsidian connector registers the framework's pinned version, read from its connector.json,
+ * never `@latest`; a missing or unpinned manifest gets the pinned fallback and says why.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { obsidianRepairArgv, pinObsidianArgs, OBSIDIAN_FALLBACK_VERSION } from '../main/obsidianPin';
+
+const manifest = (pkgArg: string) => ({ id: 'obsidian', register: { transport: 'stdio', command: 'npx', args: ['-y', pkgArg, '{framework}/vault'], env: {} } });
+
+test('a manifest pinned to 0.8.2 yields `npx -y @mauricio.wolff/mcp-obsidian@0.8.2 <vault>`', () => {
+  const r = obsidianRepairArgv(manifest('@mauricio.wolff/mcp-obsidian@0.8.2'), '/fw', '/fw/vault');
+  assert.deepEqual([r.command, ...r.args], ['npx', '-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/fw/vault']);
+  assert.equal(r.note, undefined, 'a pinned manifest is used as is, silently');
+  const bumped = obsidianRepairArgv(manifest('@mauricio.wolff/mcp-obsidian@0.9.0'), '/fw', '/v');
+  assert.equal(bumped.args[1], '@mauricio.wolff/mcp-obsidian@0.9.0', 'a framework bump reaches the App with no App release');
+});
+
+test('a missing, @latest, unversioned or ranged manifest yields the pinned fallback, and says why', () => {
+  for (const m of [undefined, {}, { register: {} }, manifest('@mauricio.wolff/mcp-obsidian@latest'), manifest('@mauricio.wolff/mcp-obsidian'), manifest('@mauricio.wolff/mcp-obsidian@^0.8.0')]) {
+    const r = obsidianRepairArgv(m, '/fw', '/fw/vault');
+    assert.ok(r.args.includes(`@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`), JSON.stringify(m));
+    assert.ok(!r.args.some((a) => /@latest$/.test(a)), 'never @latest');
+    assert.ok(r.note, 'the fallback is said');
+  }
+  assert.match(OBSIDIAN_FALLBACK_VERSION, /^\d+\.\d+\.\d+$/);
+});
+
+test('the Connectors surface pins the same way; any other connector is untouched', () => {
+  assert.deepEqual(pinObsidianArgs(['-y', '@mauricio.wolff/mcp-obsidian@latest', '/v']).args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/v']);
+  assert.deepEqual(pinObsidianArgs(['-y', '@jtalk22/slack-mcp@5.0.0']), { args: ['-y', '@jtalk22/slack-mcp@5.0.0'] });
+  const src = fs.readFileSync('src/main/connectors.ts', 'utf8');
+  assert.equal([...src.matchAll(/out\.push\(pinned\(substitute\(def, framework, os\.homedir\(\)\)\)\)/g)].length, 2, 'framework and custom manifests both go through the pin');
+});
+
+test('no App source hardcodes a connector version or @latest on an `mcp add` line', () => {
+  const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? (e.name === 'test' ? [] : walk(path.join(d, e.name))) : /\.(ts|js|mjs)$/.test(e.name) ? [path.join(d, e.name)] : []);
+  for (const f of [...walk('src'), 'renderer/app.js']) {
+    for (const line of fs.readFileSync(f, 'utf8').split('\n')) {
+      if (/mcp add/.test(line)) assert.doesNotMatch(line, /@latest\b|mcp-obsidian@\d/, `${f}: ${line.trim().slice(0, 120)}`);
+    }
+  }
+});
+
+test('the repair reads the framework manifest and logs a fallback', () => {
+  const src = fs.readFileSync('src/main/aios.ts', 'utf8');
+  assert.match(src, /path\.join\(root, 'mcps', 'obsidian-mcp', 'connector\.json'\)/);
+  assert.match(src, /const reg = obsidianRepairArgv\(manifest, root, v\);\s*if \(reg\.note\) console\.log/);
+});
