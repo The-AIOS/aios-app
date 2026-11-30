@@ -8296,7 +8296,12 @@ async function closeTabsByName(m) {
       refused = true;
       return;
     }
-    const hit = byName(m.name, m.id);
+    /* #261: with a session id, the id alone decides: no pane holds it means nothing here to close. A
+       name fallback could return an operator's own terminal that merely shares the name. Without an id,
+       only a real session pane is closed at once; any other name match is left alone. */
+    const hit = m.id
+      ? [...panes.entries()].find(([, q]) => q.kind === 'term' && q.sessionId === m.id)
+      : (() => { const h = byName(m.name); return h && panes.get(h[0]).isSession ? h : undefined; })();
     if (hit && panes.get(hit[0]).adoptedShell) {
       /* #261: a session typed by hand into a plain terminal tab, adopted by the App. The tab is the
          operator's shell, so it takes the same idle check as a tab an ended session left: wait (up to

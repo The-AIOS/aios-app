@@ -63,3 +63,20 @@ test('the wiring: main sends the session id with the kill; adoption marks a plai
   assert.match(bus, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, id: t \? t\.sessionId : undefined, ask \}\);/);
   assert.match(app, /if \(!p\.isSession\) p\.adoptedShell = true;[^\n]*\n\s*p\.sessionId = a\.id;\n\s*p\.isSession = true;/);
 });
+
+test('a kill whose id matches no pane here never falls back to a same-named terminal', async () => {
+  const w = world({ 1: { kind: 'term', name: 'ingest', isSession: false } }, [0]);
+  await w.closeTabsByName({ name: 'ingest', id: 'lives-elsewhere', ask: 'a5' });
+  assert.deepEqual(w.closedIds, [], 'the operator\'s plain terminal named ingest is not the session');
+  assert.equal(w.asked, 0);
+  assert.deepEqual(w.reports, [['a5', 0, [], false]], 'reported as nothing closed here');
+});
+
+test('without an id, only a real session pane closes at once; a plain same-named terminal is left', async () => {
+  const w = world({ 1: { kind: 'term', name: 'ingest', isSession: false } }, [0]);
+  await w.closeTabsByName({ name: 'ingest', ask: 'a6' });
+  assert.deepEqual(w.closedIds, []);
+  const v = world({ 1: { kind: 'term', name: 'ingest', isSession: true } }, [0]);
+  await v.closeTabsByName({ name: 'ingest', ask: 'a7' });
+  assert.deepEqual(v.closedIds, [1]);
+});
