@@ -283,3 +283,11 @@ function hasChild(pid: number): boolean {
   const out = (require('node:child_process') as typeof import('node:child_process')).execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' });
   return out.split('\n').some((l) => { const m = l.trim().split(/\s+/); return Number(m[1]) === pid; });
 }
+
+test('pty:busy answers unknown (null) for a shell the table does not list, so the tab is kept', () => {
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  const i = main.indexOf("ipcMain.handle('pty:busy', async");
+  const h = main.slice(i, main.indexOf('\n});', i));
+  assert.match(h, /out\[id\] = pid === undefined \|\| first === null \|\| first\[pid\] < 0 \? null : \{ shell: pid, child: first\[pid\] \};/);
+  assert.equal(firstChildOf([4242], '  1     0 ttys000\n')![4242], -1, 'not in a readable table → -1');
+});
