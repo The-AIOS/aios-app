@@ -20,13 +20,19 @@ test('every download in the Windows setup scripts has a time limit', () => {
   }
 });
 
-test('a download that does not finish names the file, the host and the likely cause', () => {
+test('a download that does not finish within its deadline is stopped, its partial file removed, and named with the likely cause', () => {
+  /* -TimeoutSec bounds only the response headers (5.1 and 7): a body held mid-stream, #257's own case, still
+     stalled. Each download runs in a job that is stopped after 10 minutes (from the security review). */
   const it = fs.readFileSync(ps1[1], 'utf8');
-  assert.match(it, /function Fetch \{[\s\S]{0,400}-TimeoutSec 600 -ErrorAction Stop \}\s*\n\s*catch \{\s*\n\s*Warn \("the download of " \+ \(Split-Path -Leaf \$Out\) \+ " from " \+ \(\[uri\]\$Url\)\.Host/);
-  assert.match(it, /Security software such as McAfee or AVG\/Avast may be holding it/);
-  for (const f of ps1) {
-    assert.match(fs.readFileSync(f, 'utf8'), /catch \{ throw \("the download of \$Name from " \+ \(\[uri\]\$Url\)\.Host \+ " did not finish \(" \+ \$_\.Exception\.Message \+ "\)\. Security software such as McAfee or AVG\/Avast may be holding it/, `${f}: Invoke-Installer`);
+  const fetch = it.slice(it.indexOf('function Fetch {'), it.indexOf('\n}\n', it.indexOf('function Fetch {')));
+  for (const [what, src] of [['Fetch', fetch], ...ps1.map((f) => { const s = fs.readFileSync(f, 'utf8'); const i = s.indexOf('function Invoke-Installer {'); return [f, s.slice(i, s.indexOf('try {\n    powershell', i))]; })]) {
+    assert.match(src, /\$job = Start-Job -ScriptBlock \{/, `${what}: the download runs in a job`);
+    assert.match(src, /if \(-not \(Wait-Job \$job -Timeout 600\)\) \{ Stop-Job \$job; \$why = 'it did not finish within 10 minutes' \}/, `${what}: a real deadline`);
+    assert.match(src, /Remove-Job \$job -Force/, `${what}: the job is removed`);
+    assert.match(src, /if \(\$why\) \{\s*\n\s*Remove-Item \$(Out|file) -Force/, `${what}: the partial file goes`);
+    assert.match(src, /Security software such as McAfee or AVG\/Avast may be holding it/, `${what}: the likely cause, named`);
   }
+  assert.match(fetch, /Warn \("the download of " \+ \(Split-Path -Leaf \$Out\) \+ " from " \+ \(\[uri\]\$Url\)\.Host/);
   assert.match(fs.readFileSync(ps1[0], 'utf8'), /Warn \("the official installer failed: " \+ \$_\.Exception\.Message \+ " - falling back to npm"\)/, 'the npm fallback says why');
   assert.match(fs.readFileSync(ps1[0], 'utf8'), /^[\x00-\x7f]*$/, 'phase1 stays ASCII');
 });

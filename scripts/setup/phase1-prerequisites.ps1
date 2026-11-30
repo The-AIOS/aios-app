@@ -212,13 +212,27 @@ function Invoke-Installer {
   $dir = Join-Path $HOME '.aios\run\setup-installers'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
-  # A time limit, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
-  # with no message at all, which reads as setup being stuck.
-  try { $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop }
-  catch { throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $_.Exception.Message + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.") }
+  # A real deadline, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
+  # with no message at all, and -TimeoutSec bounds only the response headers, not a body held
+  # mid-stream. So the download runs in a job, and after 10 minutes it is stopped and named.
+  $job = Start-Job -ScriptBlock {
+    param($u, $o)
+    $ProgressPreference = 'SilentlyContinue'
+    $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop
+    $f = $null
+    try { $f = $r.BaseResponse.ResponseUri.AbsoluteUri } catch { $f = $null }                       # Windows PowerShell 5.1
+    if (-not $f) { try { $f = $r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $f = $null } }   # PowerShell 7
+    $f
+  } -ArgumentList $Url, $file
+  $why = $null
+  if (-not (Wait-Job $job -Timeout 600)) { Stop-Job $job; $why = 'it did not finish within 10 minutes' }
   $final = $null
-  try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
-  if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7
+  if (-not $why) { try { $final = Receive-Job $job -ErrorAction Stop | Select-Object -Last 1 } catch { $why = $_.Exception.Message } }
+  Remove-Job $job -Force -ErrorAction SilentlyContinue
+  if ($why) {
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
+    throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $why + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.")
+  }
   if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
   $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
   if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }

@@ -23,7 +23,8 @@ test('the remote installers are saved, then run as a file in a child PowerShell 
   for (const f of ps1) {
     const src = fs.readFileSync(f, 'utf8');
     assert.match(src, /function Invoke-Installer \{/, `${f} has the helper`);
-    assert.match(src, /Invoke-WebRequest -Uri \$Url -OutFile \$file -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop/);
+    assert.match(src, /Invoke-WebRequest -Uri \$u -OutFile \$o -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop/);
+    assert.match(src, /\} -ArgumentList \$Url, \$file/);
     assert.match(src, /powershell -NoProfile -ExecutionPolicy Bypass -File \$file \| Out-Host\s*\n\s*if \(\$LASTEXITCODE -ne 0\) \{ throw/, 'an exit inside the installer ends only it, and a failure is seen');
     assert.match(src, /Join-Path \$HOME '\.aios\\run\\setup-installers'/, 'saved in the private run folder, not %TEMP%');
   }
@@ -51,7 +52,7 @@ test('security review: never elevated, https to the end, and no string is ever e
   const h = helper(ps1[0]);
   assert.match(h, /if \(\$admin\) \{ throw "not run from an administrator terminal/, 'refused when elevated: the saved file is in a folder this user can write');
   assert.match(h, /if \(\$Url -notmatch '\^https:\/\/'\) \{ throw/);
-  assert.match(h, /\$resp\.BaseResponse\.ResponseUri\.AbsoluteUri[\s\S]*\$resp\.BaseResponse\.RequestMessage\.RequestUri\.AbsoluteUri[\s\S]*if \(-not \$final -or \$final -notmatch '\^https:\/\/'\) \{ Remove-Item \$file/, 'the final URL after redirects must be https (5.1 and 7)');
+  assert.match(h, /\$r\.BaseResponse\.ResponseUri\.AbsoluteUri[\s\S]*\$r\.BaseResponse\.RequestMessage\.RequestUri\.AbsoluteUri[\s\S]*\$final = Receive-Job \$job[\s\S]*if \(-not \$final -or \$final -notmatch '\^https:\/\/'\) \{ Remove-Item \$file/, 'the final URL after redirects must be https (5.1 and 7)');
   for (const f of ps1) {
     for (const line of code(f)) assert.doesNotMatch(line, /\b(Invoke-Expression|iex)\b/i, `${f}: nothing is evaluated as a string: ${line.trim()}`);
   }
