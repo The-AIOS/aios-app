@@ -1,5 +1,7 @@
 import { freshness, parseLsRemote } from '../core/freshness';
+import { quoteFor } from '../core/spawnShell';
 import { nudgeShort } from '../core/nudgeCommand';
+import { asksToPlan } from '../core/dayPlanned';
 import { hookCandidates } from '../core/hookPaths';
 import { lidModeOf, type LidMode } from '../core/lidAwake';
 import { inScope, busNamesFrom, type SessionScope } from '../core/sessionScope';
@@ -583,19 +585,64 @@ export function inAppSessionIds(all: RunningAgent[]): Set<string> {
 /* The App's pty pids, registered by main.ts (which owns the `ptys` map). */
 let ptyPidSource: () => number[] = () => [];
 export function setPtyPidSource(fn: () => number[]): void { ptyPidSource = fn; }
-let treeCache: { at: number; key: string; ids: Set<string> } | undefined;
-/** Session ids whose process descends from one of this App's ptys. Memoized briefly: one `ps`. */
-export function paneSessionIdsFromTree(running: RunningAgent[], procTable?: string): Set<string> {
+/* pty pid → the pane handle the renderer knows that pty by. Registered by main.ts, which owns `ptys`. */
+let ptyPaneLookup: (ptyPid: number) => number | undefined = () => undefined;
+export function setPtyPaneLookup(fn: (ptyPid: number) => number | undefined): void { ptyPaneLookup = fn; }
+type TreeWalk = { ids: Set<string>; ptyOf: Map<string, number>; pidUnder: Map<number, number> };
+let treeCache: { at: number; key: string; walk: TreeWalk } | undefined;
+/* ONE walk answers both questions: is this session in a pane (the side panel's membership), and in WHICH pane (the tab's
+   binding, #223). They used to be answered separately, and a session typed by hand into a plain terminal tab was in the
+   panel but in no tab. Memoized briefly: one `ps`. */
+function walkTree(running: RunningAgent[], procTable?: string): TreeWalk {
   const ptyPids = ptyPidSource().filter((n) => Number.isInteger(n) && n > 0);
-  if (!ptyPids.length || !running.length) return new Set();
-  const key = `${ptyPids.join(',')}|${running.map((a) => a.pid).join(',')}`;
-  if (!procTable && treeCache && treeCache.key === key && Date.now() - treeCache.at < 1500) return treeCache.ids;
+  if (!ptyPids.length || !running.length) return { ids: new Set(), ptyOf: new Map(), pidUnder: new Map() };
+  /* Keyed by pid AND session id: `/clear` and `/resume` put a new session id on the same pid, and a walk remembered by pid
+     alone kept answering the id that no longer exists until it expired. */
+  const key = `${ptyPids.join(',')}|${running.map((a) => `${a.pid}:${a.sessionId}`).join(',')}`;
+  /* Not on Windows: the table there is already a background read held in memory (winProcTable), so there is no `ps` to save,
+     and a walk remembered from the table before it would outlive the fresher one. */
+  const memo = !procTable && process.platform !== 'win32';
+  if (memo && treeCache && treeCache.key === key && Date.now() - treeCache.at < 1500) return treeCache.walk;
   const map = sessionPidsUnder(ptyPids, running.map((a) => a.pid), procTable);
   const byPid = new Map(running.map((a) => [a.pid, a.sessionId]));
-  const ids = new Set<string>();
-  for (const pid of Object.values(map)) { const id = byPid.get(pid); if (id) ids.add(id); }
-  if (!procTable) treeCache = { at: Date.now(), key, ids };
-  return ids;
+  const walk: TreeWalk = { ids: new Set(), ptyOf: new Map(), pidUnder: new Map() };
+  for (const [pty, pid] of Object.entries(map)) {
+    const id = byPid.get(pid);
+    if (id) { walk.ids.add(id); walk.ptyOf.set(id, Number(pty)); walk.pidUnder.set(Number(pty), pid); }
+  }
+  if (memo) treeCache = { at: Date.now(), key, walk };
+  return walk;
+}
+/** Session ids whose process descends from one of this App's ptys. */
+export function paneSessionIdsFromTree(running: RunningAgent[], procTable?: string): Set<string> {
+  return walkTree(running, procTable).ids;
+}
+/** Session id → the pane it runs under, from the same walk as paneSessionIdsFromTree(). */
+export function paneOfSessions(running: RunningAgent[], procTable?: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, pty] of walkTree(running, procTable).ptyOf) {
+    const pane = ptyPaneLookup(pty);
+    if (pane !== undefined) out.set(id, pane);
+  }
+  return out;
+}
+
+/** Pane handle → the operator session running under it: `session:under`'s answer, read from the SAME walk as the panel's rows.
+ *  It used to be a second method (its own `ps`, over every registered session), so a session that started a headless
+ *  `claude -p` had two registered pids under its pty: the panel's walk, which counts operator sessions only, said "this pane",
+ *  and this said nothing, which the tab reads as "the session ended". Same input as the panel, so the memoized walk is reused. */
+export function sessionsUnderPanes(paneIds: number[], running: RunningAgent[] = listRunningAgents(), procTable?: string): Record<number, { name: string; id: string; pid: number }> {
+  const wanted = new Set(paneIds);
+  const ops = running.filter(isOperatorSession);
+  const byPid = new Map(ops.map((a) => [a.pid, a]));
+  const out: Record<number, { name: string; id: string; pid: number }> = {};
+  /* By PID, as the registry is keyed: two processes can carry one session id (a resume of a session still live in another
+     pane), and each pane must get the process under ITS pty. */
+  for (const [pty, pid] of walkTree(ops, procTable).pidUnder) {
+    const pane = ptyPaneLookup(pty), a = byPid.get(pid);
+    if (a && pane !== undefined && wanted.has(pane)) out[pane] = { name: a.name, id: a.sessionId, pid: a.pid };
+  }
+  return out;
 }
 
 /* The sessions open in this App's panes, reported by the renderer every pulse. */
@@ -661,13 +708,14 @@ function isAlive(pid: number): boolean {
  * between scans grows with how long a scan took, and the console stays hidden. The first
  * read returns '' (no table yet), which every caller already treats as "nothing known".
  */
+const winScanOnce = (): Promise<string> => new Promise<string>((res, rej) => {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
+  { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
+  (err, out) => (err ? rej(err) : res(String(out))));
+});
 const winScan = backgroundScan({
-  run: () => new Promise<string>((res, rej) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
-    (err, out) => (err ? rej(err) : res(String(out))));
-  }),
+  run: winScanOnce,
   minIntervalMs: 4_000,
   maxIntervalMs: 60_000,
   slowFactor: 5,
@@ -711,6 +759,84 @@ export function sessionMemoryMB(pids: number[]): Record<number, number> {
       if (total > 0) out[root] = Math.round(total / 1024); // KB → MB
     }
   } catch { /* ps unavailable */ }
+  return out;
+}
+
+/**
+ * The process table read NOW, for a decision that cannot rest on an old one: null when it cannot be
+ * read. On Windows that is one PowerShell scan started for this question, not the background reading
+ * (which may be a minute old, and keeps its previous table when a scan fails). Asked rarely: before
+ * closing a tab a finished session left.
+ */
+let tableNowInFlight: Promise<string | null> | null = null;
+export function processTableNow(): Promise<string | null> {
+  /* Shared while one is running: a burst of kills starts one PowerShell, not one each (issue #131). */
+  if (tableNowInFlight) return tableNowInFlight;
+  tableNowInFlight = (async () => {
+    try {
+      const txt = process.platform === 'win32'
+        ? await winScanOnce()
+        : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 });
+      return txt.trim() ? txt : null;
+    } catch { return null; }
+  })().finally(() => { tableNowInFlight = null; });
+  return tableNowInFlight;
+}
+
+/** POSIX columns for the busy check: each process's controlling terminal. */
+const JOB_COLUMNS = 'pid=,ppid=,tty=';
+
+/**
+ * For each of these pids (a pane's shell), one of the commands running in it (the lowest pid), 0 when
+ * the shell is idle at its prompt, or -1 when the table does not list the shell; null when the process
+ * table cannot be read.
+ *
+ * A command is a direct child of the shell. On POSIX it must also be on the shell's own terminal:
+ * zsh-async prompts (Pure, anything built on zpty) keep a worker under an idle shell, on a pty of its
+ * own, and "has a child" read that as busy, so a kill for an ended session never closed its tab.
+ * Everything the operator runs stays on the shell's terminal and keeps counting: a foreground
+ * command, a command substitution, a job stopped with Ctrl-Z, a job sent to the background with &.
+ * Measured with an interactive zsh in a pty: shell on ttys020, its zpty worker on ttys021, and
+ * `x=$(sleep)`, a stopped `sleep` and `sleep &` all on ttys020. Windows (`pid ppid rss`, no terminal
+ * column) and a shell with no terminal keep the plain child rule.
+ */
+export function firstChildOf(
+  pids: number[],
+  /** Raw process table: `pid ppid rss` (Windows) or `pid ppid tty` (POSIX). Injected by tests; read from the OS when absent. */
+  procTable?: string,
+): Record<number, number> | null {
+  const out: Record<number, number> = {};
+  for (const p of pids) out[p] = 0;
+  if (!pids.length) return out;
+  let txt: string;
+  try {
+    txt = procTable ?? (process.platform === 'win32'
+      ? winProcTable()
+      : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 }));
+  } catch { return null; }
+  type Row = { pid: number; ppid: number; tty?: string };
+  const rows: Row[] = [];
+  for (const line of txt.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+(\S+))?$/);
+    if (!m) continue;
+    /* A third column of digits is Windows' rss; anything else is a terminal name (ttys020, pts/3, ?). */
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), tty: m[3] && !/^\d+$/.test(m[3]) ? m[3] : undefined });
+  }
+  if (!rows.length) return null;   // an empty table is "could not read", never "nothing is running"
+  const ttyOf = new Map(rows.map((r) => [r.pid, r.tty]));
+  const onTerminal = (t: string | undefined): t is string => !!t && !/^\?+$/.test(t);
+  for (const p of pids) {
+    /* A shell the table does not list cannot be called idle: -1, "unknown", and the caller keeps the tab. */
+    if (!ttyOf.has(p)) { out[p] = -1; continue; }
+    const own = ttyOf.get(p);
+    let first = 0;
+    for (const r of rows) {
+      if (r.ppid !== p) continue;
+      if (onTerminal(own) && r.tty !== own) continue;   // not on the shell's terminal: a prompt's worker, not a command
+      if (first === 0 || r.pid < first) first = r.pid;
+    }
+    out[p] = first;
+  }
   return out;
 }
 
@@ -816,6 +942,15 @@ function latestDailyNote(): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether a daily note is closed: it carries the `## Close of Day` heading /aios:close-day writes. The same
+ * line /aios:today's precondition greps for (`^## Close of Day`), so the nudge and the morning guard cannot
+ * disagree about one note. Only the heading counts: a task or a tip that mentions closing the day is not it.
+ */
+export function isDayClosed(md: string): boolean {
+  return /(?:^|\n)## Close of Day/.test(md);   // a line starts after \n only, as it does for grep
+}
+
 export interface Nudge { kind: string; icon: string; label: string; command?: string; cmdLabel?: string; }
 
 function suggestedRitual(md: string): { command: string; short: string; desc: string } | null {
@@ -864,10 +999,14 @@ function weeklyPlanExists(): boolean {
 export function nudgeState(hour: number, weekday: number, runningCount: number): Nudge | null {
   const note = latestDailyNote();
   const isToday = !!note && path.basename(note, '.md') === todayLocalIso();
-  if (!isToday) return { kind: 'plan', icon: '☀️', label: t('nudge.plan'), command: '/aios:today' };
+  const plan: Nudge = { kind: 'plan', icon: '☀️', label: t('nudge.plan'), command: '/aios:today' };
+  if (!isToday) return plan;
   let md = '';
   try { md = fs.readFileSync(note as string, 'utf8'); } catch { return null; }
-  const isClosed = /close[\s-]?of[\s-]?day|^#{1,4}.*\bclose\b.*\bday\b/im.test(md);
+  const isClosed = isDayClosed(md);
+  /* A note that exists is not a planned day: a /close-session block, a close-day or Glass's
+     harvested post-its each create it. core/asksToPlan decides, the same rule as Glass's. */
+  if (asksToPlan(md, hour, isClosed)) return plan;
   if (hour >= 17 && !isClosed) {
     /* NOT ALWAYS CLOSE-DAY. This branch owned every evening hour, so from 17:00 until the day
        was closed the whisper said the same sentence — and a nudge that never varies stops being
@@ -987,8 +1126,9 @@ export function recentReports(limit = 5): ReportFile[] {
 
 // ── go-with-agents parsing (Glass-parity: pure, list-item guarded) ──────────
 //
-// Ported verbatim from aios-glass `src/tasks/agentParse.ts` so the desktop badge
-// count and the picker match the extension exactly (zero-drift). Both the bubble
+// Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
+// rule by its shared cases file (see parseAgentSection); Glass still carries the older text
+// until the parser moves into the surfaces' shared package. Both the bubble
 // (countAgentSuggestions) and the picker (listAgentSuggestions) derive from this
 // ONE parser, so they can no longer disagree, and both inherit the two guards the
 // desktop was missing: the list-item guard (a routed task is always a `- `/`* `
@@ -1015,18 +1155,57 @@ export function taskIdentity(s: string): string {
     .toLowerCase();
 }
 
-/** Identities of every task the note marks done anywhere (`[x]` or ~~struck~~). */
+/**
+ * Whether a strike makes this line done: ✅ is on the line, or no live text is left beside the strike. Live text is any
+ * letter or digit that remains once the bullet, the checkbox, emojis, time slots, the struck spans and the `_(…)_`
+ * annotations (the route is one) are taken away. A strike with live text beside it and no ✅ is an edit or a
+ * reschedule (`~~Call Bob Tue~~ → Thu`): that task is still open. The framework's rule, held by its cases file.
+ */
+function struckDone(line: string): boolean {
+  if (!/~~[^~]+~~/.test(line)) return false;
+  if (line.includes('\u2705')) return true;
+  return !/[\p{L}\p{N}]/u.test(taskIdentity(line.replace(/~~[^~]+~~/g, '').replace(/_\([\s\S]*?\)_/g, '')));
+}
+
+/** Identities of every task the note marks done anywhere (`[x]`, or struck as struckDone says). */
 export function doneIdentities(md: string): string[] {
   const out: string[] = [];
   for (const line of md.split(/\r?\n/)) {
-    if (!(/^\s*[-*]\s*\[[xX]\]/.test(line) || /~~[^~]+~~/.test(line))) continue;
+    if (!(/^\s*[-*]\s*\[[xX]\]/.test(line) || struckDone(line))) continue;
     const id = taskIdentity(line);
-    if (id.length >= 4) out.push(id);
+    if ([...id].length >= 4) out.push(id);
   }
   return out;
 }
 
-/** Extract the "Agents can handle" section's open, routed suggestions. */
+const ROUTE_MARK = ' _(\u2192';
+
+/**
+ * True when a done line IS this task: the same identity, or one that contains it as whole words.
+ * `Draft the deck` is done by `[x] Draft the deck for Ana`; `Review PR` is not done by
+ * `[x] Review PRD`.
+ */
+function doneCovers(done: string, id: string): boolean {
+  const word = /[\p{L}\p{N}]/u;
+  for (let at = done.indexOf(id); at >= 0; at = done.indexOf(id, at + 1)) {
+    const before = [...done.slice(0, at)].pop();
+    const after = [...done.slice(at + id.length)][0];
+    if (!(before && word.test(before)) && !(after && word.test(after))) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the "Agents can handle" section's open, routed suggestions.
+ *
+ * The rule is the framework's, and `src/test/fixtures/agents-can-handle.cases.json` (a copy of
+ * the framework's cases file) is what holds this to it. A line's ROUTE is what follows its first
+ * ` _(→`. When it has one, the agent and the command are read from the route and nowhere else:
+ * the agent is the wikilink after `agent:`, never a project wikilink in the task text (that
+ * dispatched a project note as if it were an agent), and a backticked command in the task text
+ * never beats the one after `command:`. A line with no route is read whole, and it too needs
+ * `agent:` before a wikilink: the short `→ [[name]]` form some older notes used no longer binds.
+ */
 export function parseAgentSection(md: string): ParsedSuggestion[] {
   const lines = md.split(/\r?\n/);
   const done = doneIdentities(md);
@@ -1042,25 +1221,69 @@ export function parseAgentSection(md: string): ParsedSuggestion[] {
     // `/command` in passing (the over-count bug behind the bubble).
     if (!/^\s*[-*]\s/.test(line)) continue;
     if (/^\s*[-*]\s*\[[xX]\]/.test(line)) continue;             // done: checkbox form
-    if (/^\s*[-*]\s*(?:\u{1F916}\s*)*~~/u.test(line)) continue; // done: struck-title form
+    if (struckDone(line)) continue;                             // done: struck with ✅, or struck whole (a strike beside live text is an edit)
     if (line.includes('\u{1F680}')) continue;                  // 🚀 already spawned (in flight)
-    const agents = [...line.matchAll(/\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim());
-    const cmd = line.match(/`(\/[a-z][\w:-]*)`/i);             // backticked `/aios:ingest` etc.
+    const cut = line.indexOf(ROUTE_MARK);
+    const route = cut >= 0 ? line.slice(cut + ROUTE_MARK.length) : line;
+    const at = /\bagent:/i.exec(route);
+    const agents = at
+      ? [...route.slice(at.index + at[0].length).matchAll(/\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim())
+      : [];
+    // backticked `/aios:ingest`, optionally with its argument inside the backticks
+    const cmd = route.match(/`(\/[a-z][\w:-]*)(?:[ \t]+([^`]*?))?[ \t]*`/i);
     if (!agents.length && !cmd) continue;                      // not a routed task
-    const bold = line.match(/\*\*(.+?)\*\*/);
-    const task = (bold ? bold[1] : line.replace(/[-*\u{1F916}_]/gu, '')).trim();
+    // The task is the text before the route. A label that OPENS with a bold span is that span
+    // (older notes: `**Task** — detail`); bold further in is part of the text.
+    const label = (cut >= 0 ? line.slice(0, cut) : line).replace(/^\s*[-*]\s*(?:\u{1F916}\s*)*/u, '').trim();
+    const bold = label.match(/^\*\*(.+?)\*\*/);
+    const task = bold ? bold[1].trim() : label;
     // Done elsewhere? Canonical task checked/struck in another section → skip.
     const sId = taskIdentity(task);
-    if (sId.length >= 6 && done.some((d) => d === sId || d.includes(sId))) continue;
+    if ([...sId].length >= 6 && done.some((d) => doneCovers(d, sId))) continue;
     const sug: ParsedSuggestion = { task, agents, raw: line.trim() };
     if (!agents.length && cmd) {
       sug.command = cmd[1];
+      const inside = (cmd[2] ?? '').trim();
       const mdLink = line.match(/\]\((https?:\/\/[^)]+)\)/);
-      sug.arg = mdLink ? mdLink[1] : line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)*_.,]+$/, '');
+      const arg = inside || (mdLink ? mdLink[1] : line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)*_.,]+$/, ''));
+      if (arg) sug.arg = arg;
     }
     out.push(sug);
   }
   return out;
+}
+
+/**
+ * Stamp 🚀 on a suggestion's line: an agent has it now. `raw` is the line as the parser returned
+ * it. Only a line the parser still lists is stamped, and only inside the section, so the same
+ * text in another section is never touched and a line cannot be stamped twice. Returns the new
+ * note, or null when there is nothing to stamp.
+ */
+export function stampAgentLine(md: string, raw: string): string | null {
+  if (!raw || !parseAgentSection(md).some((s) => s.raw === raw)) return null;
+  const parts = md.split(/(\r?\n)/);                            // lines at even indexes, their endings between
+  let inSection = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    if (/^##\s+.*Agents can handle/i.test(line)) { inSection = true; continue; }
+    if (inSection && /^##\s/.test(line)) break;
+    if (!inSection || line.trim() !== raw) continue;
+    parts[i] = line.replace(/\s*$/, '') + ' \u{1F680}';
+    return parts.join('');
+  }
+  return null;
+}
+
+/** Stamp a dispatched suggestion in the latest daily note. False when its line is not open there. */
+export function stampAgentSuggestion(raw: string): boolean {
+  const note = latestDailyNote();
+  if (!note) return false;
+  try {
+    const next = stampAgentLine(fs.readFileSync(note, 'utf8'), String(raw ?? ''));
+    if (next === null) return false;
+    fs.writeFileSync(note, next);
+    return true;
+  } catch { return false; }
 }
 
 export function countAgentSuggestions(): number {
@@ -1320,25 +1543,12 @@ export function setMasterSortPref(mode: unknown): { master: SortMode; overrides:
   return { master: masterSort(), overrides: folderSorts() };
 }
 
-// ── frequent tasks count (.glass/state.json + defaults) ────────────────────
+// ── frequent tasks count ────────────────────────────────────────────────────
 
-const DEFAULT_TASK_IDS = ['email', 'post', 'deck', 'research', 'meeting', 'clarity', 'ingest', 'infographic', 'bio-event', 'infographic-me', 'infographic-become', 'who-for-audience', 'elevator-pitch', 'whats-changed', 'podcast-intro', 'values'];
-
+/** The Home badge: how many tasks the picker shows. One list, frequentTasks(): the badge once
+ *  counted a list of 16 (Glass's defaults) above a picker of 8, so a fresh vault said 16. */
 export function frequentTaskCount(): number {
-  const r = frameworkRoot();
-  let saved: { id: string }[] | undefined;
-  let removed: string[] = [];
-  if (r) {
-    try {
-      const st = JSON.parse(fs.readFileSync(path.join(r, '.glass', 'state.json'), 'utf8'));
-      saved = st['aios.frequentTasks.v1'];
-      removed = st['aios.frequentTasks.removed.v1'] || [];
-    } catch { /* no state yet */ }
-  }
-  const rm = new Set(removed);
-  if (!saved) return DEFAULT_TASK_IDS.filter((id) => !rm.has(id)).length;
-  const have = new Set(saved.map((t) => t.id));
-  return saved.length + DEFAULT_TASK_IDS.filter((id) => !have.has(id) && !rm.has(id)).length;
+  return frequentTasks().length;
 }
 
 // ── companies / collab / framework status ───────────────────────────────────
@@ -1769,7 +1979,7 @@ interface DoctorCheck {
  * the shell rather than read.
  */
 function shq(p: string): string {
-  return `'${String(p).replace(/'/g, `'\\''`)}'`;
+  return quoteFor(String(p), 'posix');
 }
 
 /**
@@ -1785,9 +1995,14 @@ function shq(p: string): string {
  * a variable (usually to empty) before the operator ever saw it.
  *
  * Single-quoted and doubled is the only form that is inert in both dimensions.
+ *
+ * DOUBLED FOR FIVE CHARACTERS, not one: PowerShell also ends a single-quoted string at the
+ * typographic quotes U+2018 to U+201B. The French verdict reads "QUELQUE CHOSE N’A PAS ABOUTI",
+ * and with `'` alone doubled done.ps1 stopped at that ’ with a ParserError (aios-app#253). The
+ * rule is core/spawnShell's quoteFor, the one Glass types with too.
  */
 function psq(s: string): string {
-  return `'${String(s).replace(/'/g, "''")}'`;
+  return quoteFor(String(s), 'powershell');
 }
 
 /**
@@ -2532,10 +2747,13 @@ function doctorChecks(): DoctorCheck[] {
            the Obsidian check stayed red at the end of it. Pointing a repair at the wrong
            script is worse than having no repair, because the operator concludes the product
            is broken rather than that the button was wrong.
-           This is the actual one-line registration, and it needs the vault path. */
+           This is the actual one-line registration, and it needs the vault path.
+           Quoted in the dialect of the pane it is typed into: the vault path holds the user name,
+           and on Windows `C:\Users\O'Brien\aios` quoted the POSIX way left PowerShell waiting at
+           `>>` for a string that never closed (aios-app#253). */
         const v = vaultRoot();
         const cmd = v
-          ? `${claudeCmd} mcp add obsidian -- npx -y @mauricio.wolff/mcp-obsidian@latest ${shq(v)}`
+          ? `${claudeCmd} mcp add obsidian -- npx -y @mauricio.wolff/mcp-obsidian@latest ${process.platform === 'win32' ? psq(v) : shq(v)}`
           : undefined;
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },
@@ -3959,6 +4177,9 @@ const DEFAULT_TASK_SPECS: { id: string; kind: string; target: string }[] = [
   { id: 'ingest', kind: 'command', target: 'ingest' },
   { id: 'infographic', kind: 'skill', target: 'infographic-builder' },
 ];
+/* The defaults Glass ships that the App does not (its "about me" prompts). The App never offers
+   them; they are named only so a persona can record them as removed in the shared state file. */
+const GLASS_ONLY_TASK_IDS = ['bio-event', 'infographic-me', 'infographic-become', 'who-for-audience', 'elevator-pitch', 'whats-changed', 'podcast-intro', 'values'];
 function defaultTasks(): FreqTaskLite[] {
   return DEFAULT_TASK_SPECS.map((s) => ({ ...s, label: t('freq.' + s.id), hint: t('freq.' + s.id + 'Hint') }));
 }
@@ -4081,10 +4302,9 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
   const byId = new Map(defaultTasks().map((d) => [d.id, d]));
   const tasks = pack.tasks.map((tid) => byId.get(tid)).filter((x): x is FreqTaskLite => !!x);
   setGlassState('aios.frequentTasks.v1', tasks);
-  // remove every non-pack default — across BOTH default lists (the merge list
-  // in frequentTasks and the wider badge list in frequentTaskCount), so the
-  // Home badge and the picker agree on the persona's set
-  const allDefaults = [...new Set([...DEFAULT_TASK_IDS, ...DEFAULT_TASK_SPECS.map((s) => s.id)])];
+  // remove every non-pack default, Glass's too: the two surfaces share this file, and a
+  // default Glass ships that is not recorded as removed comes back there on its next read
+  const allDefaults = [...new Set([...DEFAULT_TASK_SPECS.map((s) => s.id), ...GLASS_ONLY_TASK_IDS])];
   setGlassState('aios.frequentTasks.removed.v1', allDefaults.filter((tid) => !pack.tasks.includes(tid)));
   setGlassState(STARTER_KEY, { id: pack.id, at: iso, agents: [...pack.agents] });
   return { id: pack.id, tasks: tasks.length, agents: [...pack.agents] };

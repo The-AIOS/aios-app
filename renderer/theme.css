@@ -1311,6 +1311,11 @@ body.no-hints .xsectsub { display: none; }
 .prow2 .rowmove button { background: transparent; border: 0; color: var(--subtle); cursor: pointer; font-size: 9px;
   line-height: 1; padding: 1px 4px; border-radius: 3px; }
 .prow2 .rowmove button:hover { color: var(--accent-ink); background: var(--surface); }
+/* #219: dragging a row in the Running card, like a tab. The line shows where it will land; a heading shows it will join. */
+.prow2.rowdragging { opacity: .45; }
+.prow2.drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
+.prow2.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
+.pgroup-head.drop-into { box-shadow: inset 0 0 0 1px var(--tg, var(--accent)); border-radius: 4px; }
 .pmove button { background: transparent; border: 0; color: var(--subtle); cursor: pointer; font-size: 11px;
                 line-height: 1; padding: 1px 3px; border-radius: 4px; font-family: var(--font); }
 .pmove button:hover { color: var(--accent-ink); background: var(--surface-2); }
@@ -2532,3 +2537,4 @@ body.light .chatskin .cs-sticky { background: color-mix(in srgb, var(--chat-user
 .pcard.pdrop-before { box-shadow: 0 -2px 0 0 var(--ink); }
 .pcard.pdrop-after { box-shadow: 0 2px 0 0 var(--ink); }
 body.pcard-dragging #panel iframe { pointer-events: none; }
+

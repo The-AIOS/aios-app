@@ -12,6 +12,11 @@
    quoting (shq/xQuote) and Windows-path handling (drive letters, backslashes, file:// URLs)
    branch on this. A plain boolean, resolved once. */
 const IS_WIN = !!(window.glassShell && window.glassShell.platform === 'win32');
+/* PowerShell ends a single-quoted string at ' AND at the typographic quotes U+2018 to U+201B, and
+   reads two in a row as one. Every quoter below that types into a Windows pane doubles all five.
+   Mirrors core/spawnShell's quoteFor (index.html loads plain scripts, so src/core cannot be
+   imported here); powershellQuoting.test.ts holds the two to the same output (aios-app#253). */
+const PS_SINGLE_QUOTES = /['\u2018\u2019\u201a\u201b]/g;
 const IS_LINUX = !!(window.glassShell && window.glassShell.platform === 'linux');
 /* macOS specifically, not "not Windows" — Linux is neither, and the one place this decides is
    whether a ⌘ can stand for "shortcuts". It cannot anywhere else. */
@@ -2012,34 +2017,27 @@ function feedPrime(...colls) { for (const c of colls) FEED.primed.add(c); }
    Resumed four more with the picker, quit again — same.
    So on each poll, any Claude pane still without an id is resolved through the PROCESS TREE: the
    pty's descendant `claude` is keyed in the registry by pid, which is exact and does not care when
-   the title arrived. Bounded: it only asks about unidentified Claude panes, one request at a time,
-   and once every pane has an id it does nothing at all — no new work on an idle window. */
-let adoptInFlight = false;
-function adoptUnidentified() {
-  if (adoptInFlight) return;
-  const want = [...panes.entries()]
-    .filter(([, p]) => p.kind === 'term' && !p.exited && !p.sessionId && (p.isSession || paneIsClaude(p.cmd)))
-    .map(([id]) => id);
-  if (!want.length) return;
-  adoptInFlight = true;
-  void window.glassShell.sessionUnder(want).then((map) => {
-    let changed = false;
-    for (const id of want) {
-      const real = map && map[id];
-      const p = panes.get(id);
-      if (!real || !real.id || !p || p.sessionId) continue;
-      p.sessionId = real.id;
-      p.isSession = true;
-      /* (no chat-skin call here: sessionRestore.test.ts runs this function in isolation, and chatSkinTick
-         reconciles every pane's session within a tick anyway) */
-      /* confirmedName is what the liveness pass above keys on to notice a session ENDING, so an
-         adopted pane needs it too — taken from the registry, the same authority as the id. */
-      if (!p.confirmedName && real.name) p.confirmedName = real.name;
-      changed = true;
-    }
-    if (changed) persistSessions();
-  }).catch(() => { /* ps unavailable — the title path still works, and we retry next poll */ })
-    .finally(() => { adoptInFlight = false; });
+   the title arrived.
+   ONE METHOD FOR TAB AND PANEL (#223). This used to ask main separately (`session:under`), and only about panes launched as
+   `claude`, so a session typed by hand into a plain terminal tab was never asked about: the panel, filled from main's own
+   tree walk, showed it working while the tab stayed a grey terminal. Main now sends, on every running row, the pane that
+   walk found it under (`pane`), and the tab binds from exactly that. No request, no `ps` of its own, nothing to bound. */
+function adoptUnidentified(m) {
+  let changed = false;
+  for (const a of (m && m.running) || []) {
+    if (a.pane == null || !a.id) continue;
+    const p = panes.get(a.pane);
+    if (!p || p.kind !== 'term' || p.exited || p.sessionId) continue;
+    p.sessionId = a.id;
+    p.isSession = true;
+    /* (no chat-skin call here: sessionRestore.test.ts runs this function in isolation, and chatSkinTick
+       reconciles every pane's session within a tick anyway) */
+    /* confirmedName is what the liveness pass above keys on to notice a session ENDING, so an
+       adopted pane needs it too — taken from the registry, the same authority as the id. */
+    if (!p.confirmedName && a.name) p.confirmedName = a.name;
+    changed = true;
+  }
+  if (changed) persistSessions();
 }
 
 /* A session's id is not for life. `/clear` and `/resume` replace the session INSIDE the running claude process: the pty, the pid and
@@ -2067,6 +2065,95 @@ function followRotatedId(id, pane) {
     chatSkinSessionChanged(id, pane);   // the chat view follows: unwatch the old transcript, watch the new one
   }).catch(() => { pane.idLostChecked = true; })   // ps unavailable: fall back to the old behaviour rather than never ending
     .finally(() => { rotateInFlight.delete(id); });
+}
+
+/* ── #219: drag a row in the Running card, the way you drag a tab ──
+   The card is a second view of the strip (#60): rows are listed in `tabOrder` and grouped by `tgOf`. So a row drop is a tab
+   drop seen from the panel: it calls `moveTab` WITHOUT keepGroup, and the strip's own rules decide the group (dropped on a row
+   in a group, it joins; on a row in no group, it leaves). A drop on a group heading joins that group at its end. One order,
+   shown twice; no new model. The ↑/↓ arrows and ⌥↑↓ stay as the keyboard path, and they still never regroup.
+   Rules: only a row with a live tab here can be dragged (the arrows' rule), a drop stays in the row's own strip and its own
+   section (a session row onto a session row, a terminal row onto a terminal row), and the 2 s poll does not rebuild the card
+   mid-drag: it would destroy the row being dragged, so the repaint is held and done on dragend. */
+let dragRow = null;           // { id, zone, kind } while a Running-card row is being dragged
+let runRepaintHeld = false;   // a repaint that arrived mid-drag, done when the drag ends
+function clearRowDropHint() {
+  for (const x of document.querySelectorAll('#pRun .drop-before, #pRun .drop-after, #pRun .drop-into')) x.classList.remove('drop-before', 'drop-after', 'drop-into');
+}
+/* Everything a row drag sets, cleared. Like a card drag, the source row can be gone by the time the drag ends, so this also runs
+   from the window and on the first button-less mouse move. */
+function endRowDrag() {
+  if (!dragRow && !runRepaintHeld) return;
+  dragRow = null;
+  for (const x of document.querySelectorAll('#pRun .rowdragging')) x.classList.remove('rowdragging');
+  clearRowDropHint();
+  if (runRepaintHeld) { runRepaintHeld = false; try { renderPulseRunning(); } catch { /* panel not ready */ } }
+}
+window.addEventListener('dragend', endRowDrag, true);
+window.addEventListener('drop', () => setTimeout(endRowDrag, 0), true);   // after the row's own drop handler has used dragRow
+window.addEventListener('mousemove', (e) => { if (dragRow && e.buttons === 0) endRowDrag(); });
+/** Can the row being dragged land on pane `id`? Same strip, same section, not itself, and a live tab. */
+function rowDropOk(id, kind) {
+  if (!dragRow || dragRow.id === id || dragRow.kind !== kind) return false;
+  const p = panes.get(id);
+  return !!p && !p.exited && zoneOf(p) === dragRow.zone;
+}
+/** Make a Running-card row draggable, and a drop target for its siblings. `kind` is 'sess' or 'term'. */
+function attachRowDrag(r, paneId, kind) {
+  r.draggable = true;
+  r.addEventListener('dragstart', (ev) => {
+    const p = panes.get(paneId);
+    if (!p || p.exited) { ev.preventDefault(); return; }
+    dragRow = { id: paneId, zone: zoneOf(p), kind };
+    ev.dataTransfer.effectAllowed = 'move';
+    // A row is not a file: an app-private type, refused by the path drop zones and the panel-card reorder.
+    try { ev.dataTransfer.setData('application/x-aios-session-row', String(paneId)); } catch { /* older engines */ }
+    r.classList.add('rowdragging');
+  });
+  r.addEventListener('dragover', (ev) => {
+    if (!rowDropOk(paneId, kind)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = 'move';
+    const b = r.getBoundingClientRect();
+    clearRowDropHint();
+    r.classList.add(ev.clientY - b.top > b.height / 2 ? 'drop-after' : 'drop-before');
+  });
+  r.addEventListener('dragleave', () => r.classList.remove('drop-before', 'drop-after'));
+  r.addEventListener('drop', (ev) => {
+    if (!rowDropOk(paneId, kind)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const b = r.getBoundingClientRect();
+    const { id, zone } = dragRow;
+    dragRow = null; runRepaintHeld = false;   // moveTab repaints the card itself
+    clearRowDropHint();
+    moveTab(zone, id, paneId, ev.clientY - b.top > b.height / 2);   // no keepGroup: the drop decides the group, as on the strip
+  });
+}
+/** A group heading in the Running card takes a row: it joins the group, at the end of its tabs in that strip. A folded group stays folded. */
+function wireRowDropHead(head, gid, hz) {
+  const lastOf = () => tabOrder[hz].filter((x) => tgOf(x) === gid && dragRow && x !== dragRow.id).pop();
+  const ok = () => !!dragRow && dragRow.zone === hz && tgOf(dragRow.id) !== gid && lastOf() != null;
+  head.addEventListener('dragover', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = 'move';
+    clearRowDropHint();
+    head.classList.add('drop-into');
+  });
+  head.addEventListener('dragleave', () => head.classList.remove('drop-into'));
+  head.addEventListener('drop', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const last = lastOf();
+    const { id, zone } = dragRow;
+    dragRow = null; runRepaintHeld = false;
+    clearRowDropHint();
+    moveTab(zone, id, last, true);   // dropped on a tab of the group: it takes that tab's group
+  });
 }
 
 /* The RUNNING card (Glass's "Running"): quota · Sessions (registry-wide) ·
@@ -2099,6 +2186,7 @@ function pgroupRunner(box) {
         head.appendChild(el('span', 'pgroup-caret'));
         head.title = `${tgLabel(gid)} — ${t(tgFoldedIn(gid, hz) ? 'tg.expand' : 'tg.collapse')}`;
         head.addEventListener('click', () => { tgToggle(gid, hz); renderPulseRunning(); });
+        if (typeof wireRowDropHead === 'function') wireRowDropHead(head, gid, hz);   // #219: a heading takes a dragged row
         head.setAttribute('aria-expanded', String(!folded));
         groupBox.classList.toggle('folded', folded);
         groupBox.appendChild(head);
@@ -2150,6 +2238,9 @@ function renderPulseRunning(m) {
       }
       pane.isSession = false;
       const was = pane.confirmedName;
+      /* Whose tab this was. The tab is renamed "<name> (ended)" below, so a later `kill` for that
+         session could not find it by name and left it open; closeTabsByName looks here. */
+      pane.endedName = was;
       pane.confirmedName = null;
       pane.sessionId = null;
       pane.chatEnded = true;   // Claude is gone and a shell is left: the chat view has nothing to show
@@ -2157,7 +2248,7 @@ function renderPulseRunning(m) {
       renamePane(pid, t('tab.endedSession', { name: was }));
     }
   }
-  adoptUnidentified();
+  adoptUnidentified(pulse.lastRunning);
   const data = pulse.lastRunning || {};
   const sessions = data.running || [];
   trackTheater(sessions);
@@ -2167,6 +2258,8 @@ function renderPulseRunning(m) {
   /* name-ok: a set-membership test ("is this pane's name any live session's?"), not a
      resolution — it never picks one session, so duplicates cannot mislead it. */
   const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name));
+  /* #219: a row is being dragged. Rebuilding the card now would destroy it and cancel the drag, so hold the repaint until dragend. */
+  if (dragRow) { runRepaintHeld = true; return; }
   const R = document.getElementById('pRun');
   R.replaceChildren();
   R.appendChild(pulseTitle(R, 'pRun', t('pulse.running'))); // counts live in the Sessions/Terminals sub-headers
@@ -2532,6 +2625,7 @@ function sessionRow(a) {
     dn.addEventListener('click', (e) => { e.stopPropagation(); moveSessionTab(ownPane.id, 1, r.dataset.sid); });
     mv.append(up, dn);
     r.appendChild(mv);
+    attachRowDrag(r, ownPane.id, 'sess');   // #219: drag it like a tab
   }
   r.appendChild(dot);
   r.appendChild(el('span', 'rname', a.name));
@@ -2666,6 +2760,7 @@ function terminalRow(tid, p) {
   close.addEventListener('click', (e) => { e.stopPropagation(); void requestClosePane(tid); });
   acts.appendChild(close);
   r.appendChild(acts);
+  if (!p.exited) attachRowDrag(r, tid, 'term');   // #219: drag it like a tab
   r.addEventListener('click', () => setActive(tid));
   return r;
 }
@@ -4267,6 +4362,10 @@ if (window.glassShell.onUpdater) {
 function renamePane(id, name) {
   const p = panes.get(id);
   if (!p || !name || name === p.name) return;
+  /* A tab a finished session left is matched by that session's name (closeTabsByName) only while it
+     still carries the "(ended)" label. Renamed to anything else (by the operator, or adopted by a new
+     session), it is somebody's tab now, and a kill for the old session must not close it. */
+  if (p.endedName && name !== t('tab.endedSession', { name: p.endedName })) p.endedName = null;
   p.name = name;
   persistSessions();
   const nm = p.tab.querySelector('.tname');
@@ -4562,6 +4661,7 @@ function focusPane(id) {
    because "the terminal has text typed in it" (operator-reported with a screenshot dragged onto the chat, 0.14.0). */
 function dropPathsInto(id, p, paths) {
   if (p && p.view === 'chat' && p.chatSkin && p.chatSkin.input) { chatSkinInsertPaths(p.chatSkin, paths); return; }
+  if (untypable(...paths)) return;   // a file name can hold a control character; quoting does not stop it
   noteOperatorKeys(p, 'drop');   // #81: a dropped path is a draft
   window.glassShell.ptyWrite(id, paths.map(xQuote).join(' ') + ' ');
 }
@@ -4816,7 +4916,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd);
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -6915,7 +7015,7 @@ const xQuote = (p) => {
   const s = String(p);
   // Windows: the pane is PowerShell (double the quote to escape); allow \ and : unquoted so a
   // bare drive path (C:\Users\x) is typed clean, and quote only when other specials appear.
-  if (IS_WIN) return /[^A-Za-z0-9._/\\:-]/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
+  if (IS_WIN) return /[^A-Za-z0-9._/\\:-]/.test(s) ? "'" + s.replace(PS_SINGLE_QUOTES, (q) => q + q) + "'" : s;
   return /[^A-Za-z0-9._/\-]/.test(s) ? "'" + s.replace(/'/g, "'\\''") + "'" : s;
 };
 
@@ -6961,7 +7061,7 @@ function openTerminalHere(p, isDir) {
 }
 function sendPathToTerminal(p) {
   const id = active.term != null ? active.term : (active.main != null && panes.get(active.main)?.kind === 'term' ? active.main : null);
-  if (id != null) { window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
+  if (id != null) { if (untypable(p)) return; window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
   else toast(t('ctx.openTerminalFirst'));
 }
 
@@ -7039,7 +7139,7 @@ const clearDragging = () => { dragDepth = 0; document.body.classList.remove('dra
    The type test has to read `types`, not getData(): during a drag the DataTransfer is in
    PROTECTED MODE and getData() returns '' by spec (see attachDropZone below, where testing
    getData() once broke dropping entirely). */
-const isInternalDrag = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return ty.includes('application/x-aios-tab') || ty.includes('application/x-aios-card'); };   // a panel card is not a file either: no drop-here overlays
+const isInternalDrag = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return ty.includes('application/x-aios-tab') || ty.includes('application/x-aios-card') || ty.includes('application/x-aios-session-row'); };   // a panel card is not a file either: no drop-here overlays
 window.addEventListener('dragenter', (ev) => { if (!isInternalDrag(ev)) setDragging(true); });
 window.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) clearDragging(); });
 /* `dragend` only fires on the element the drag STARTED from, so an external drag never
@@ -7075,6 +7175,7 @@ function attachDropZone(elm, onPath, opts = {}) {
     // even if a future change adds 'text/plain' to a tab's dataTransfer.
     if (types.includes('application/x-aios-tab')) return false;
     if (types.includes('application/x-aios-card')) return false;   // a panel card being reordered, likewise
+    if (types.includes('application/x-aios-session-row')) return false;   // a Running-card row being moved (#219), likewise
     if (opts.accept && !opts.accept()) return false;   // an exited session's tab
     return types.some((tp) => DROP_TYPES.includes(tp));
   };
@@ -7100,7 +7201,7 @@ function attachDropZone(elm, onPath, opts = {}) {
 const TAB_DWELL_MS = 550;
 function isFileDrag(ev) {
   const types = [...(ev.dataTransfer?.types || [])];
-  if (types.includes('application/x-aios-tab') || types.includes('application/x-aios-card')) return false;
+  if (types.includes('application/x-aios-tab') || types.includes('application/x-aios-card') || types.includes('application/x-aios-session-row')) return false;
   return ['application/x-aios-path', 'text/uri-list', 'Files'].some((tp) => types.includes(tp));
 }
 function attachTabDragDwell(tab, id) {
@@ -8170,6 +8271,53 @@ const paneOf = (name, id) => {
   return name && !ambiguous(name) ? byName(name) : undefined;
 };
 
+/* The tabs a finished session of that name left behind: its Claude is gone, a shell remains, and the
+   tab is now called "<name> (ended)". A tab that became a session again is not one of them. */
+function tabsLeftBy(name) {
+  const want = String(name || '').trim().toLowerCase();
+  return [...panes.entries()].filter(([, p]) => p.kind === 'term' && !p.isSession && p.endedName && String(p.endedName).toLowerCase() === want).map(([id]) => id);
+}
+
+/* `closeByName`, from a bus kill: close the session's tab, AND the tabs a finished session of that
+   name left. The second half is what was missing: a kill for a session that had already ended found
+   no tab called "<name>" (it is "<name> (ended)" by then) and closed nothing.
+   A left-behind tab is closed only when its shell is idle. If a command is running in it, someone is
+   using that shell: it stays, and the bus is told which shell and which process, so the kill says so
+   instead of claiming it closed. When that cannot be told, the tab stays too (shell and child 0).
+   Reports what it did: tabs closed, and the tabs left with what was running in each. */
+async function closeTabsByName(m) {
+  let closed = 0, refused = false;
+  const busy = [];
+  try {
+    // Closing the wrong session is not recoverable by a keystroke. Refuse rather than guess.
+    if (!m.id && ambiguous(m.name)) {
+      toast(t('pane.ambiguous', { name: m.name }));
+      refused = true;
+      return;
+    }
+    const hit = byName(m.name, m.id);
+    if (hit) { closePane(hit[0]); closed++; }
+    const left = tabsLeftBy(m.name);
+    if (left.length) {
+      const live = left.filter((id) => !panes.get(id).exited);   // a tab whose shell already exited has nothing running
+      let state = {};
+      try { state = live.length ? await window.glassShell.ptyBusy(live) : {}; } catch { state = {}; }
+      for (const id of left) {
+        const p = panes.get(id);
+        /* Looked at again after the wait: closed, renamed (endedName cleared), or adopted by a new
+           session meanwhile, it is not the tab that session left any more. */
+        if (!p || p.isSession || !tabsLeftBy(m.name).includes(id)) continue;
+        const s = state[id];
+        if (p.exited || (s && s.child === 0)) { closePane(id); closed++; }
+        else busy.push(s ? { shell: s.shell, child: s.child } : { shell: 0, child: 0 });   // running, or unknown: leave it
+      }
+    }
+  } finally {
+    // Always answer, even if a close threw: the bus settles the request on this.
+    window.glassShell.busCloseResult(m.ask || m.name, closed, busy, refused);
+  }
+}
+
 window.glassShell.onIntent(async (m) => {
   switch (m.kind) {
     case 'terminal': {
@@ -8204,13 +8352,9 @@ window.glassShell.onIntent(async (m) => {
       else toast(`"${m.name ?? m.pid}" isn't a pane in this window`);
       return;
     }
-    case 'closeByName': {
-      const hit = byName(m.name, m.id);
-      // Closing the wrong session is not recoverable by a keystroke. Refuse rather than guess.
-      if (!m.id && ambiguous(m.name)) { toast(t('pane.ambiguous', { name: m.name })); return; }
-      if (hit) closePane(hit[0]);
+    case 'closeByName':
+      await closeTabsByName(m);
       return;
-    }
     /* Hand-driven (a menu item), so it is gated like the × — the "only programmatic callers
        are exempt" rule has to mean every hand. */
     case 'closeTerminal':
@@ -8393,10 +8537,12 @@ window.glassShell.onIntent(async (m) => {
 /* Quote a whole argument for the pane's shell. On Windows that shell is PowerShell, whose
    single-quoted strings escape an embedded quote by DOUBLING it (''), not the POSIX '\'' idiom —
    getting this wrong corrupts the FIRST prompt of every launched session, and apostrophes are
-   pervasive in EN/ES natural-language prompts. POSIX shells keep the '\'' form. */
+   pervasive in EN/ES natural-language prompts. PowerShell also closes the string at a typographic
+   quote (’ ‘ ‚ ‛), which autocorrect and pasted text are full of: `'don’t'` did not parse, so all
+   five are doubled (PS_SINGLE_QUOTES). POSIX shells keep the '\'' form. */
 function shq(s) {
   const str = String(s);
-  return IS_WIN ? `'${str.replace(/'/g, "''")}'` : `'${str.replace(/'/g, `'\\''`)}'`;
+  return IS_WIN ? `'${str.replace(PS_SINGLE_QUOTES, (q) => q + q)}'` : `'${str.replace(/'/g, `'\\''`)}'`;
 }
 
 
@@ -8511,7 +8657,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'layout'], [2, 'file'], [3, 'skill'], [4, 'globe'], [5, 'robot'], [6, 'sparkles']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
+    for (const [n, glyph] of [[1, 'layout'], [2, 'eye'], [3, 'calendar'], [4, 'sync'], [5, 'brain'], [6, 'wrench']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -8556,7 +8702,7 @@ function openWhatsNewTab() {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -11411,7 +11557,7 @@ async function chatSkinFilePaths(files) {
 }
 function chatSkinDropBind(cs) {
   const zone = cs.box;
-  const wants = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return !ty.includes('application/x-aios-tab') && ty.some((x) => x === 'Files' || x === 'application/x-aios-path' || x === 'text/uri-list'); };
+  const wants = (ev) => { const ty = [...(ev.dataTransfer?.types || [])]; return !ty.includes('application/x-aios-tab') && !ty.includes('application/x-aios-session-row') && ty.some((x) => x === 'Files' || x === 'application/x-aios-path' || x === 'text/uri-list'); };
   const lit = (on) => { zone.classList.toggle('dropok', on); if (on) cs.pane.el?.classList.remove('dropok'); };   // the pane's own zone would light its coral ring behind the card
   zone.addEventListener('dragenter', (ev) => { if (wants(ev)) { ev.preventDefault(); ev.stopPropagation(); lit(true); } });
   zone.addEventListener('dragover', (ev) => {
@@ -15076,7 +15222,7 @@ function openPluginsTab() {
         meta.textContent = '@' + p.marketplace + (p.version && p.version !== 'unknown' ? ' · v' + p.version : '');
         main.append(nm, meta);
         const upd = document.createElement('button'); upd.className = 'vbtn'; upd.textContent = t('plugins.update');
-        upd.addEventListener('click', () => void createPane({ name: 'update-' + p.name, cmd: CLAUDE + ' plugin update ' + p.id }));
+        upd.addEventListener('click', () => void createPane({ name: 'update-' + p.name, cmd: CLAUDE + ' plugin update ' + shq(p.id) }));
         r.append(main, upd);
         installedList.appendChild(r);
       }
@@ -15797,7 +15943,7 @@ function pulseTab(id) {
 function launchPrimary(primary) {
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); pulseTab(hit[0]); return; }
-  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + primary + ' ' + shq(RITUAL_BOOTSTRAP) });
+  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP) });   // USER.md's name: quoted
 }
 
 /* Rituals + nudges run in the PRIMARY session (Glass parity) — reuse it when it
@@ -15805,12 +15951,13 @@ function launchPrimary(primary) {
 async function runInPrimary(slash) {
   const cfg = await window.glassShell.shellConfig();
   const primary = cfg.primary || 'aios';
+  if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
-    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + primary + ' ' + shq(slash) });
+    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash) });
   }
 }
 
@@ -15818,21 +15965,35 @@ async function runInPrimary(slash) {
 // choose among, offer a picker (each live session + New terminal); otherwise fall
 // to runInPrimary (primary if live, else a new named pane). Only asks when there's
 // a real choice, so a wrong guess is never forced (Glass terminalMode parity).
+/* Nothing typed into a pane carries a control character: the line editor acts on it as a key,
+   whatever the quoting (main's pty:run refuses such a command line too). Names and commands here can
+   come from a daily note, the registry or USER.md. */
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+function untypable(...texts) {
+  if (!texts.some((x) => CONTROL_CHAR.test(String(x ?? '')))) return false;
+  toast(t('run.refusedControl'));
+  return true;
+}
+
 async function runWhere(slash, name) {
+  if (untypable(slash, name)) return false;
   const cfg = await window.glassShell.shellConfig();
   const live = (pulse.lastRunning && pulse.lastRunning.running) || [];
-  if ((cfg.terminalMode || 'ask') !== 'ask' || !live.length) return runInPrimary(slash);
+  if ((cfg.terminalMode || 'ask') !== 'ask' || !live.length) { await runInPrimary(slash); return true; }
   // same searchable/selectable picker as every other popup (#28)
   const choices = [
     { label: t('run.newTerminal'), desc: t('run.newTerminalHint'), icon: 'term', value: '__new' },
     ...live.map((a) => ({ label: a.name, desc: statusInfo(a.status).label, icon: 'robot', value: a.name })),
   ];
   const choice = await listModal(t('run.where'), choices, t('run.wherePlaceholder'));
-  if (!choice) return;
-  if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + (name || 'run') + ' ' + shq(slash) }); return; }
+  if (!choice) return false;
+  /* The name is QUOTED: it can be an agent's or skill's name, a nudge's command, or a live session's
+     name, and a session can rename itself to anything. */
+  if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
   if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
-  else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + (name || choice) + ' ' + shq(slash) });
+  else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
+  return true;
 }
 
 function runFrequent(t) {
@@ -15881,8 +16042,12 @@ async function pickSuggestion() {
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
   const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: x.task, desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
   if (!v) return;
-  if (v.agent) void runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-  else if (v.command) void runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
+  let sent = false;
+  if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
+  else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
+  /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
+     line is not handed out twice. Backing out of "run where?" hands nothing over. */
+  if (sent && v.raw) await window.glassShell.aiosStampSuggestion(v.raw);
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));

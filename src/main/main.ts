@@ -1,6 +1,8 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
+import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
+import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
@@ -35,6 +37,7 @@ import { withToolDirs } from './toolPath';
 import { writeHandoffFile, sweepHandoffDirs } from './handoffDir';   // #72: Homebrew/uv on every session's PATH   // terminal links: open vs reveal
 import * as pty from 'node-pty';
 import { PanelHost, setPanelLog } from './panelHost';
+import { effectiveSessions } from './sessionStatus';
 import { installMenu } from './menu';
 import { MenuBar } from './menuBar';
 import { sanitizeGroups, type MenuBarGroup } from '../core/menuBar';
@@ -146,6 +149,7 @@ const ptys = new Map<number, pty.IPty>();
 const PTY_TAIL_CHARS = 16384;
 const ptyTails = new Map<number, string>();
 aios.setPtyPidSource(() => [...ptys.values()].map((p) => p.pid));   // review blocker 6: pane membership from the tree
+aios.setPtyPaneLookup((pid) => { for (const [id, p] of ptys) if (p.pid === pid) return id; return undefined; });   // #223: and WHICH pane
 let nextId = 1;
 
 function createWindow(): BrowserWindow {
@@ -303,14 +307,14 @@ function spillLongCommand(cmd: string): string {
     if (os.platform() === 'win32') {
       // The pane's shell is PowerShell (defaultShell), so the spilled command IS PowerShell.
       // Write a .ps1 and invoke it with the call operator `& '<path>'` in the SAME pane, so it
-      // inherits that session's environment. No exec bit / shebang on Windows; escape an embedded
-      // quote by doubling it (PowerShell single-quote rule).
+      // inherits that session's environment. No exec bit / shebang on Windows. The path holds the
+      // Windows user name, so it is quoted with core/spawnShell's PowerShell rule (aios-app#253).
       const file = path.join(dir, `step-${Date.now()}-${nextId}.ps1`);
       // UTF-8 BOM: Windows PowerShell 5.1 decodes a BOM-less file as the ANSI codepage, so a
       // command with accents/em-dashes (a Spanish/Portuguese operator's, pervasively) mis-parses.
       // The BOM makes PS read it as UTF-8. Same guard bannerScript uses for its generated .ps1.
       fs.writeFileSync(file, '﻿' + `${cmd}\r\n`);
-      return `& '${file.replace(/'/g, "''")}'`;
+      return `& ${quoteFor(file, 'powershell')}`;
     }
     const file = path.join(dir, `step-${Date.now()}-${nextId}.sh`);
     // bash, not sh: the generated chains use `{ … }` grouping and are written for it. A child
@@ -423,7 +427,11 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
 ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
   const p = ptys.get(id);
   if (!p || !cmd) return false;
-  p.write(spillLongCommand(String(cmd)) + '\r');
+  /* Nothing typed into a pane carries a control character (typedLine): a name or command read from a
+     note, the registry or USER.md is refused here, the one place every command line passes. */
+  const line = typedLine(String(cmd), spillLongCommand);
+  if (line === null) { console.warn('[pty:run] refused a command line holding a control character'); return false; }
+  p.write(line + '\r');
   return true;
 });
 ipcMain.on('pty:write', (_e, { id, data }: { id: number; data: string }) => ptys.get(id)?.write(data));
@@ -1322,7 +1330,7 @@ function applyQuickBar(): void {
   quickBar ??= new QuickBar({
     appRoot: path.join(__dirname, '..', '..'),
     inboxDir,
-    sessions: () => aios.listOperatorSessions(),
+    sessions: () => effectiveSessions(aios.listOperatorSessions()),
     takenNames: () => aios.listRunningAgents().map((a) => a.name),
     agents: () => aios.discoverAgents(),
     primaryNames: () => [...aios.primaryNames()],
@@ -1986,9 +1994,13 @@ ipcMain.handle('aios:lists', () => ({
   commands: aios.discoverCommands(),
   skills: aios.discoverSkills(),
   frequent: aios.frequentTasks(),
-  running: aios.listOperatorSessions(),
+  running: effectiveSessions(aios.listOperatorSessions()),
   suggestions: aios.listAgentSuggestions(),
 }));
+/* A suggestion handed to an agent is stamped on its line, as Glass does, so the count drops and
+   the same line cannot be handed out twice. The calendar watcher would re-post too; the explicit
+   push keeps the badge from waiting on it. */
+ipcMain.handle('aios:stampSuggestion', (_e, raw: string) => { const r = aios.stampAgentSuggestion(String(raw ?? '')); if (r) host?.postState(); return r; });
 ipcMain.handle('fs:index', () => aios.fileIndex());
 /* Claude's language is the operator's own choice in Settings, apart from the App's (core/claudeLanguage.ts). */
 ipcMain.handle('claude:language', () => aios.getClaudeLanguage());
@@ -2374,28 +2386,37 @@ ipcMain.handle('aios:removeFrequent', (_e, id: string) => {
 });
 // AIOS's own auto-update preference (USER.md), deliberately NOT on the claude:* channel
 ipcMain.handle('shell:setAutoUpdates', (_e, on: boolean) => { aios.setAutoUpdates(!!on); return aios.claudeConfig().autoUpdates; });
-/* Which live session runs under a pane's pty — exact identity, where a name cannot be.
-   The renderer asks when a pane confirms itself, so two same-named sessions land on the
-   right tabs instead of both adopting whichever the name matched first. */
-ipcMain.handle('session:under', (_e, paneIds: number[]) => {
-  /* The renderer holds PANE HANDLES (a counter), never pty pids — only this process knows
-     those, via `ptys`. So translate handle → pty pid here, walk, and answer by handle. */
+/* Is a command running in a pane's shell? The renderer asks before it closes a tab a finished session
+   left behind: an idle shell is closed, a shell with something running in it is not. Answer by pane
+   handle: `{ shell, child }`, where `child` is a process running under the shell (0 when idle); or
+   null when it cannot be told (no pty for that handle, or the process table could not be read),
+   which the caller treats as "do not close". */
+ipcMain.handle('pty:busy', async (_e, paneIds: number[]) => {
   const ids = (Array.isArray(paneIds) ? paneIds : []).map(Number).filter((n) => Number.isInteger(n));
-  const ptyPidOf = new Map<number, number>();
+  const pidOf = new Map<number, number>();
   for (const id of ids) {
     const pid = ptys.get(id)?.pid;
-    if (Number.isInteger(pid) && (pid as number) > 0) ptyPidOf.set(id, pid as number);
+    if (Number.isInteger(pid) && (pid as number) > 0) pidOf.set(id, pid as number);
   }
-  const running = aios.listRunningAgents();
-  const map = aios.sessionPidsUnder([...ptyPidOf.values()], running.map((a) => a.pid));
-  const byPid = new Map(running.map((a) => [a.pid, a]));
-  const out: Record<number, { name: string; id: string; pid: number }> = {};
-  for (const [paneId, ptyPid] of ptyPidOf) {
-    const a = byPid.get(map[ptyPid]);
-    if (a) out[paneId] = { name: a.name, id: a.sessionId, pid: a.pid };
+  /* A table read for this question, never the background one: on Windows that is a minute old at
+     worst and keeps its last table when a scan fails, so a command started since would read as idle
+     and closing the tab would kill it. Unreadable → null → the tab stays. */
+  const table = pidOf.size ? await aios.processTableNow() : null;
+  const first = table === null ? null : aios.firstChildOf([...pidOf.values()], table);
+  const out: Record<number, { shell: number; child: number } | null> = {};
+  for (const id of ids) {
+    const pid = pidOf.get(id);
+    out[id] = pid === undefined || first === null || first[pid] < 0 ? null : { shell: pid, child: first[pid] };   // -1: not in the table, unknown
   }
   return out;
 });
+/* Which live session runs under a pane's pty — exact identity, where a name cannot be.
+   The renderer asks when a pane confirms itself, so two same-named sessions land on the
+   right tabs instead of both adopting whichever the name matched first. */
+ipcMain.handle('session:under', (_e, paneIds: number[]) =>
+  /* The renderer holds PANE HANDLES (a counter), never pty pids. The walk already maps each session to its pane's handle
+     (setPtyPaneLookup above), for the panel's rows; this is that same walk, asked by pane. */
+  aios.sessionsUnderPanes((Array.isArray(paneIds) ? paneIds : []).map(Number).filter((n) => Number.isInteger(n))));
 /* Settings asks whether macOS has refused a banner, so the alerts control can say why it looks
    like it is doing nothing rather than leaving the operator to find System Settings unaided. */
 ipcMain.handle('claude:permissionModes', () => aios.permissionModes());
@@ -2412,7 +2433,7 @@ ipcMain.handle('claude:set', (_e, key: 'model' | 'effort' | 'advisor' | 'mode' |
    latter two go through the same inbox request the floating quick bar writes (writeAskRequest), on every
    platform: the bus verifies delivery, holds while a session is busy and dead-letters what it cannot do. */
 ipcMain.handle('ask:destinations', () => ({
-  sessions: aios.listOperatorSessions().map((s) => ({ name: s.name, waiting: isBlockedStatus(s.status) })),
+  sessions: effectiveSessions(aios.listOperatorSessions()).map((s) => ({ name: s.name, waiting: isBlockedStatus(s.status) })),
   agents: aios.discoverAgents().map((a) => ({ name: a.name, desc: a.description ?? '', group: a.group })),   // group: the agent's bundle folder, its colour in the chat (#109)
 }));
 ipcMain.handle('hat:agent', (_e, name: unknown) => (typeof name === 'string' ? aios.hatAgent(name) : null));   // #109: a hat line's agent, by file

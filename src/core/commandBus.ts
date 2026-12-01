@@ -19,7 +19,9 @@
  * session lives IN the app grid, never a detached window, and no shell-wrapper
  * marker is involved.
  */
+import { hasControlChar } from './busPayload';
 import { addDirArgs } from './addDir';
+import { quoteFor, type TypedShell } from './spawnShell';
 import { contract4Fields } from './contract4';
 import { normalizeVerb, type BusVerbResult } from './busVerbs';
 
@@ -112,10 +114,42 @@ export function sanitizeName(raw: unknown): string {
   return String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
 }
 
-/** Model ids are whitelisted before they ever touch a command line. */
+/**
+ * What a `model` may look like, and the ONLY thing that decides it: letters, digits, dot, dash and
+ * underscore, starting with a letter or digit, optionally ending in the literal `[1m]`.
+ *
+ * It used to be `^claude-…`, and a value that failed was dropped with nothing said (#230): the
+ * worker started on the default model and the request looked fulfilled. `opus` is a model the
+ * binary takes, and the id the framework itself pins ends in `[1m]`; neither passed. So the shape
+ * is wider, and a value outside it is now REFUSED by name (modelField below), never dropped.
+ *
+ * Strict on purpose: the value lands on a command line typed into a live shell. Anchored at both
+ * ends, no whitespace, no quotes, no shell metacharacters, and no leading dash (a `--flag` is not
+ * a model). Glass holds the same expression; it moves into the shared package with #229.
+ */
+export const MODEL_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\[1m\])?$/;
+
+/** The model as it may be passed, or undefined. */
 export function whitelistModel(raw: unknown): string | undefined {
-  const s = String(raw ?? '').trim();
-  return /^claude-[a-z0-9.\-]{1,40}$/i.test(s) ? s : undefined;
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return MODEL_SHAPE.test(s) ? s : undefined;
+}
+
+/** How a refused value is quoted in a dead letter: cut, and with no control characters. */
+function quoted(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw : JSON.stringify(raw) ?? String(raw);
+  return s.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 60);
+}
+
+type FieldError = { field: string; value: string; reason: string };
+
+/** `model` as written: absent, passable, or a refusal that names it. Never a silent drop. */
+export function modelField(raw: unknown): { model?: string; fieldError?: FieldError } {
+  if (raw === undefined || raw === null || raw === '') return {};
+  const model = whitelistModel(raw);
+  if (model) return { model };
+  const value = quoted(raw);
+  return { fieldError: { field: 'model', value, reason: `model '${value}' was not passed: a model is letters, digits, dot, dash and underscore, optionally ending in [1m] (a model id, or an alias the claude binary takes). Not started on another model instead` } };
 }
 
 /**
@@ -137,6 +171,15 @@ export function whitelistModel(raw: unknown): string | undefined {
 export function whitelistTier(raw: unknown): string | undefined {
   const s = String(raw ?? '').trim().toLowerCase();
   return /^[a-z][a-z0-9-]{1,23}$/.test(s) ? s : undefined;
+}
+
+/** `tier` as written: absent, a safe token for resolve-tier, or a refusal that names it (#230). */
+export function tierField(raw: unknown): { tier?: string; fieldError?: FieldError } {
+  if (raw === undefined || raw === null || raw === '') return {};
+  const tier = typeof raw === 'string' ? whitelistTier(raw) : undefined;
+  if (tier) return { tier };
+  const value = quoted(raw);
+  return { fieldError: { field: 'tier', value, reason: `tier '${value}' is not a rung name: hooks/pipeline/resolve-tier --list prints the valid ones. Not started on the default model instead` } };
 }
 
 /**
@@ -161,8 +204,7 @@ export function parseRequest(raw: string): BusRequest | null {
     name,
     task: typeof j.task === 'string' ? j.task : undefined,
     prompt: typeof j.prompt === 'string' ? j.prompt : (typeof j.task === 'string' ? j.task : undefined),
-    model: whitelistModel(j.model),
-    tier: whitelistTier(j.tier),
+    ...modelAndTierOf(j, action),
     surface: isSurface(j.surface) ? j.surface : undefined,
     /* `_releases` is the fulfillers' bookkeeping name (Glass and the inbox README use it; underscore
        = never hand-written). Older Apps wrote `releases`, so both are read and the larger wins —
@@ -181,6 +223,21 @@ export function parseRequest(raw: string): BusRequest | null {
     ...contract4Of(j, action),
     ...groupOf(j, action),
   };
+}
+
+/**
+ * `model` and `tier` decide what a NEW session runs on, so they are read where one can start: a
+ * spawn, and a resume that asked for `"fallback":"spawn"`. A value that cannot be used there is a
+ * refusal naming the field. A plain resume starts nothing new (the session keeps the model it
+ * had), so the fields mean nothing to it and are not a reason to refuse it. Placed before the
+ * contract-4 fields so theirs, when there is one too, is the one reported.
+ */
+function modelAndTierOf(j: Record<string, unknown>, action: BusAction): Partial<BusRequest> {
+  if (action !== 'spawn' && !(action === 'resume' && j.fallback === 'spawn')) return {};
+  const m = modelField(j.model);
+  const t = tierField(j.tier);
+  const fieldError = m.fieldError ?? t.fieldError;
+  return { model: m.model, tier: t.tier, ...(fieldError ? { fieldError } : {}) };
 }
 
 function groupOf(j: Record<string, unknown>, action: BusAction): Partial<BusRequest> {
@@ -205,7 +262,8 @@ function contract4Of(j: Record<string, unknown>, action: BusAction): Partial<Bus
  */
 export function needsTaskFile(task: string | undefined): boolean {
   if (!task) return false;
-  return task.includes('\n') || task.length > 240;
+  /* A control character (a newline among them) is never typed: see busPayload's CONTROL_CHAR. */
+  return hasControlChar(task) || task.length > 240;
 }
 
 /**
@@ -219,9 +277,10 @@ export function fallbackSpawnRequest(req: BusRequest): BusRequest {
   return { ...req, action: 'spawn', task: req.task ?? req.prompt };
 }
 
-/** POSIX single-quote (mirrors renderer app.js:1869 `shq`). */
+/** POSIX single-quote. The pane's shell on Windows is PowerShell, which reads this idiom differently:
+ *  the builders below take the dialect and quote through core/spawnShell's quoteFor (aios-app#253). */
 export function shq(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
+  return quoteFor(s, 'posix');
 }
 
 /** The short prompt handed to a worker whose real task lives in a file. */
@@ -250,6 +309,11 @@ function launchAddDirArgs(addDirs: string[] | undefined, taskFile: string | unde
  *
  * An EMPTY resolution is a real answer — `judgment` means "inherit the binary's frontier
  * default" — so an absent `model` must emit no flag at all. Never `--model ""`.
+ *
+ * `shell` is the dialect of the pane the line is typed into (core/spawnShell): PowerShell on win32,
+ * and every quoted word goes through quoteFor in it. On win32 the task travels by file anyway, but
+ * that file's path holds the Windows user name: `C:\Users\O'Brien` quoted the POSIX way cut the
+ * line and swallowed `--name` into an argument (aios-app#253). Same for buildResumeCmd.
  */
 /**
  * Reopen an existing session by its id, and deliver a first prompt.
@@ -267,30 +331,63 @@ function launchAddDirArgs(addDirs: string[] | undefined, taskFile: string | unde
 export function buildResumeCmd(
   claudeCmd: string,
   sessionId: string,
-  opts: { prompt?: string; taskFile?: string; addDirs?: string[]; extraArgs?: string[] } = {},
+  opts: { prompt?: string; taskFile?: string; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
 ): string {
+  const q = (w: string): string => quoteFor(w, opts.shell ?? 'posix');
   /* QUOTED, even though resumeTarget already refuses an unsafe id. The id is a FILENAME read
      off disk, and this string is typed into a live shell — one guard is a policy, two is a
      boundary. Quoting also keeps the command correct if the id format ever widens. */
   /* aios#231: --add-dir first, straight after the binary — it is variadic (see core/addDir.ts). */
-  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(shq), '--resume', shq(sessionId)];
-  for (const a of opts.extraArgs ?? []) parts.push(shq(a));   // contract 4: --effort / --settings
+  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(q), '--resume', q(sessionId)];
+  for (const a of opts.extraArgs ?? []) parts.push(q(a));   // contract 4: --effort / --settings
   const prompt = opts.taskFile ? taskFileInstruction(opts.taskFile) : opts.prompt;
-  if (prompt && prompt.trim()) parts.push(shq(prompt));
+  if (prompt && prompt.trim()) parts.push(q(prompt));
   return parts.join(' ');
+}
+
+/** The shell a pane types its command into, as far as the model argument cares. */
+export type PaneShell = 'posix' | 'powershell' | 'other';
+
+/** Which of the three the pane's shell is: PowerShell on Windows (main/defaultShell), else by $SHELL's name. */
+export function paneShellKind(platform: string, shell: string | undefined): PaneShell {
+  if (platform === 'win32') return 'powershell';
+  const base = String(shell ?? '').split('/').pop() ?? '';
+  /* No $SHELL: main/defaultShell falls back to zsh, bash or sh, all of which expand ${VAR:-x}. */
+  return base === '' || /^(zsh|bash|sh|dash|ksh)$/.test(base) ? 'posix' : 'other';
+}
+
+/**
+ * The `--model` value for a rung whose model is the LAUNCHER'S DEFAULT (#230).
+ *
+ * The `spawn` wrapper starts such a rung as `--model "${CLAUDE_MODEL:-<its pinned id>}"`: the
+ * operator's own $CLAUDE_MODEL wins, the pin is the fallback. The variable lives in the pane's
+ * shell (its rc file sets it), not in this process, so the expansion is written for that shell
+ * to perform. A shell with neither syntax gets the id alone, and the caller says so in the log.
+ * One difference from the wrapper remains: a command long enough to be spilled to a script runs
+ * in a child shell, which sees $CLAUDE_MODEL only when the operator's rc file EXPORTS it.
+ * `id` must already have MODEL_SHAPE: nothing in it can end the quoting.
+ */
+export function launcherModelArg(id: string, shell: PaneShell): string {
+  if (!MODEL_SHAPE.test(id)) throw new Error(`not a model id: ${quoted(id)}`);
+  if (shell === 'posix') return `"\${CLAUDE_MODEL:-${id}}"`;
+  if (shell === 'powershell') return `$(if ($env:CLAUDE_MODEL) { $env:CLAUDE_MODEL } else { '${id}' })`;
+  return shq(id);
 }
 
 export function buildSpawnCmd(
   claudeCmd: string,
   name: string,
-  opts: { task?: string; model?: string; taskFile?: string; addDirs?: string[]; extraArgs?: string[] } = {},
+  opts: { task?: string; model?: string; envModelWins?: PaneShell; taskFile?: string; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
 ): string {
+  const q = (w: string): string => quoteFor(w, opts.shell ?? 'posix');
   const model = opts.model && opts.model.trim() ? opts.model.trim() : undefined;
-  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(shq)];   // aios#231, variadic: first
-  if (model) parts.push('--model', model);
+  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(q)];   // aios#231, variadic: first
+  /* Quoted only when it holds more than plain word characters ([1m]): a bare `[` is a glob to zsh. Quoted
+     for the pane's dialect (#254); with envModelWins, written the way the wrapper writes it (#235). */
+  if (model) parts.push('--model', opts.envModelWins ? launcherModelArg(model, opts.envModelWins) : (/^[A-Za-z0-9._-]+$/.test(model) ? model : q(model)));
   parts.push('--name', name);
-  for (const a of opts.extraArgs ?? []) parts.push(shq(a));   // contract 4: --effort / --settings
+  for (const a of opts.extraArgs ?? []) parts.push(q(a));   // contract 4: --effort / --settings
   const prompt = opts.taskFile ? taskFileInstruction(opts.taskFile) : opts.task;
-  if (prompt && prompt.trim()) parts.push(shq(prompt));
+  if (prompt && prompt.trim()) parts.push(q(prompt));
   return parts.join(' ');
 }
