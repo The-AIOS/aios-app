@@ -69,7 +69,8 @@ test('the lines land on a real disk and rotate to .1 (the same calls the updater
 const upd = fs.readFileSync('src/main/updater.ts', 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
 
 test('wiring: Windows turns the library quit-install off and installs with run-after itself', () => {
-  assert.match(upd, /autoInstallOnAppQuit\s*=\s*!ownQuit/, 'the library handler must be off only where ours replaces it');
+  // Moved for #296: off also where the platform only offers the download (mode 'offer'), which installs nothing.
+  assert.match(upd, /autoInstallOnAppQuit\s*=\s*mode === 'install' && !ownQuit/, 'the library handler must be off only where ours replaces it');
   assert.match(upd, /ownsQuitInstall\(process\.platform\)\s*&&\s*typeof nsis\.install === 'function'/);
   assert.match(upd, /app\.on\('quit'/);
   assert.match(upd, /nsis\.install!\(plan\.silent,\s*plan\.runAfter\)/);
