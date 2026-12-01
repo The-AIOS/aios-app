@@ -131,14 +131,26 @@ function Wait-Download {
     $size = 0
     try { $size = (Get-Item -LiteralPath $Part -ErrorAction Stop).Length } catch { $size = 0 }
     if ($size -ne $last) { $last = $size; $quietSince = Get-Date }
-    elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSec) { Stop-Job $Job; return ('nothing arrived for ' + [math]::Round($QuietSec / 60, 1) + ' minutes') }
+    elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSec) { Stop-Download $Job $Part; return ('nothing arrived for ' + [math]::Round($QuietSec / 60, 1) + ' minutes') }
     if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Write-Host ("  still downloading " + $Name + ": " + [math]::Round($size / 1MB, 1) + " MB so far") }
   }
   return $null
 }
 
+# Ending a stalled download (measured on the Windows CI leg): Stop-Job waits for the job's pipeline to stop, and a
+# download blocked in a socket read never does, so setup hung. The job wrote its own process id first; that process is
+# ended instead. Only a job that never got that far is stopped the ordinary way.
+function Stop-Download {
+  param($Job, [string]$Part)
+  $jobPid = 0
+  try { $jobPid = [int](Get-Content -LiteralPath ($Part + '.pid') -ErrorAction Stop | Select-Object -First 1) } catch { $jobPid = 0 }
+  if ($jobPid -gt 0) { Stop-Process -Id $jobPid -Force -ErrorAction SilentlyContinue }
+  else { Stop-Job $Job }
+}
+
 function Remove-Partial {
   param([string]$Part)
+  Remove-Item -LiteralPath ($Part + '.pid') -Force -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 10; $i++) {
     if (-not (Test-Path -LiteralPath $Part)) { return }
     try { Remove-Item -LiteralPath $Part -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 500 }   # the stopped job may still hold it
@@ -152,6 +164,7 @@ function Fetch {
   $job = Start-Job -ScriptBlock {
     param($u, $o)
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
+    Set-Content -LiteralPath ($o + '.pid') -Value $PID -Encoding ASCII   # its own process, so a stalled download can be ended (Stop-Download)
     $ProgressPreference = 'SilentlyContinue'
     Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $o -Headers @{ 'User-Agent' = 'aios-app-setup' } -ErrorAction Stop
   } -ArgumentList $Url, $part
@@ -165,6 +178,7 @@ function Fetch {
     throw "download did not finish: $(Split-Path -Leaf $Out)"
   }
   Move-Item -LiteralPath $part -Destination $Out -Force
+  Remove-Partial $part   # its .pid
 }
 
 # A download is used only if its SHA-256 matches the publisher's. No match, or nothing to compare
@@ -269,6 +283,7 @@ function Invoke-Installer {
   $job = Start-Job -ScriptBlock {
     param($u, $o)
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
+    Set-Content -LiteralPath ($o + '.pid') -Value $PID -Encoding ASCII   # its own process, so a stalled download can be ended (Stop-Download)
     $ProgressPreference = 'SilentlyContinue'
     $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -ErrorAction Stop
     $f = $null
@@ -285,6 +300,7 @@ function Invoke-Installer {
     throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $why + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.")
   }
   Move-Item -LiteralPath $part -Destination $file -Force
+  Remove-Partial $part   # its .pid
   if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
   $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
   if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }

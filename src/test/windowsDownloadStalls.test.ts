@@ -40,6 +40,7 @@ test('every download job turns TLS 1.2 on itself: a Start-Job is a new powershel
       assert.equal(lines[0], 'param($u, $o)', `${f}: the block starts with its params`);
       assert.match(lines[1], /^try \{ \[Net\.ServicePointManager\]::SecurityProtocol = \[Net\.ServicePointManager\]::SecurityProtocol -bor \[Net\.SecurityProtocolType\]::Tls12 \} catch \{ \}/,
         `${f}: TLS 1.2 is the job's first statement`);
+      assert.match(lines[2], /^Set-Content -LiteralPath \(\$o \+ '\.pid'\) -Value \$PID /, `${f}: then its own process id, so a stall can end it`);
     }
   }
 });
@@ -68,7 +69,9 @@ test('a download that stops arriving is stopped, its partial file removed, and n
     const fn = w.slice(w.indexOf('function Wait-Download {'), w.indexOf('\n}\n', w.indexOf('function Wait-Download {')));
     assert.match(fn, /if \(\$size -ne \$last\) \{ \$last = \$size; \$quietSince = Get-Date \}/, `${f}: any new bytes restart the quiet clock`);
     assert.match(fn, /\[int\]\$QuietSec = 180\)/, `${f}: 3 quiet minutes by default`);
-    assert.match(fn, /\.TotalSeconds -ge \$QuietSec\) \{ Stop-Job \$Job; return \('nothing arrived for '/, `${f}: stopped only after the quiet limit`);
+    assert.match(fn, /\.TotalSeconds -ge \$QuietSec\) \{ Stop-Download \$Job \$Part; return \('nothing arrived for '/, `${f}: stopped only after the quiet limit`);
+    const stop = w.slice(w.indexOf('function Stop-Download {'), w.indexOf('\n}\n', w.indexOf('function Stop-Download {')));
+    assert.match(stop, /if \(\$jobPid -gt 0\) \{ Stop-Process -Id \$jobPid -Force/, `${f}: a stalled download's process is ended, never waited for (Stop-Job hung on the Windows leg)`);
     assert.match(fn, /\.TotalSeconds -ge 60\) \{ \$said = Get-Date; Write-Host \("  still downloading "/, `${f}: progress every minute, never silence`);
   }
 });
@@ -88,7 +91,7 @@ function psParts() {
   const fn = (name: string) => it.slice(it.indexOf(`function ${name} {`), it.indexOf('\n}\n', it.indexOf(`function ${name} {`)) + 2);
   const f = it.slice(it.indexOf('function Fetch {'));
   const block = f.slice(f.indexOf('Start-Job -ScriptBlock {') + 'Start-Job -ScriptBlock '.length, f.indexOf(' -ArgumentList $Url, $part'));
-  return { helpers: fn('Wait-Download') + '\n' + fn('Remove-Partial') + '\n', block };
+  return { helpers: fn('Wait-Download') + '\n' + fn('Stop-Download') + '\n' + fn('Remove-Partial') + '\n', block };
 }
 async function runPs(script: string): Promise<string> {
   const { execFile } = await import('node:child_process');
@@ -152,6 +155,7 @@ Write-Output ('WHY=' + $why)
 `);
     assert.match(so, /WHY=nothing arrived for /, 'stopped, and the reason is the quiet');
     assert.equal(fs.existsSync(out + '.part'), false, 'the partial file is gone');
+    assert.equal(fs.existsSync(out + '.part.pid'), false, 'and its process-id file');
     assert.equal(fs.existsSync(out), false, 'and nothing was put in place');
   } finally { for (const r of held) r.destroy(); srv.close(); }
 });
