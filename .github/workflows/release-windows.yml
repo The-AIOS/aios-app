@@ -85,6 +85,11 @@ jobs:
       # everything must pass. A directory arg, not a glob — runs identically under bash/cmd/pwsh.
       - run: node --test --test-timeout=120000 "out/test/*.test.js"
 
+      # The audit gate: High or above in what the App ships fails the release. The runtime tree first; then Electron,
+      # which package.json lists as a devDependency, so --omit=dev cannot see it (scripts/audit-shipped.mjs).
+      - run: npm audit --omit=dev --package-lock-only --audit-level=high
+      - run: node scripts/audit-shipped.mjs
+
       # CodeSignTool, pinned by version AND by checksum: the release path ships to non-technical
       # users, so the signer is never "whatever SSL.com serves today". It carries its own JDK, so
       # the runner needs nothing else. Bump both lines together, from SSL.com's GitHub releases.
