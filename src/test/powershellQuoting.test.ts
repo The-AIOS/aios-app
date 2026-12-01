@@ -36,7 +36,7 @@ const SID = '0f0e8d1c-0000-4000-8000-000000000000';
 /* aios-glass#59 adds this file to Glass's src/core, and `npm run sync-core` copies Glass's core here.
    The two must stay the same bytes, or the surfaces quote differently again. If it changes in review
    there, this pin fails until the same bytes land here (and the pin in both repos moves together). */
-const SPAWN_SHELL_SHA = '751265450a1e04f6';   // aios-glass#62: typedShellFor takes the terminal's shell (optional); splitsAsNativeArg
+const SPAWN_SHELL_SHA = 'c97251f198f76edd';   // aios-glass#62: typedShellFor takes the terminal's shell (optional; WSL is not Git Bash); splitsAsNativeArg, the platform optional
 test('core/spawnShell.ts is byte-identical to the one Glass types with', () => {
   const sha = crypto.createHash('sha256').update(fs.readFileSync('src/core/spawnShell.ts')).digest('hex').slice(0, 16);
   assert.equal(sha, SPAWN_SHELL_SHA, 'core/spawnShell.ts changed. It is shared with aios-glass: make the same edit there and move SPAWN_SHELL_SHA in both.');
