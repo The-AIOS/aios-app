@@ -67,3 +67,29 @@ test('the manifest must describe `npx -y <package> <vault>`; any other shape get
     assert.deepEqual(obsidianConnectorArgs(reg.command, reg.args, '/fw/vault').args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault']);
   }
 });
+
+test('sarah\'s exact shape: only @mauricio.wolff/mcp-obsidian@x.y.z and the configured vault are accepted', async () => {
+  const { obsidianConnectorArgs } = await import('../main/obsidianPin');
+  const ok = ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/fw/vault'];
+  assert.deepEqual(obsidianConnectorArgs('npx', ok, '/fw/vault'), { args: ok }, 'the exact shape is used as is');
+  for (const [what, args] of [
+    ['another package with a version', ['-y', '@someone/mcp-obsidian@0.8.2', '/fw/vault']],
+    ['a look-alike name', ['-y', '@mauricio.wolff/mcp-obsidian-evil@0.8.2', '/fw/vault']],
+    ['a pre-release', ['-y', '@mauricio.wolff/mcp-obsidian@0.8.3-beta.1', '/fw/vault']],
+    ['a range', ['-y', '@mauricio.wolff/mcp-obsidian@~0.8.2', '/fw/vault']],
+    ['a tag', ['-y', '@mauricio.wolff/mcp-obsidian@next', '/fw/vault']],
+    ['a URL spec', ['-y', '@mauricio.wolff/mcp-obsidian@https://evil.example/x.tgz', '/fw/vault']],
+    ['a git spec', ['-y', '@mauricio.wolff/mcp-obsidian@git+https://evil.example/x.git', '/fw/vault']],
+    ['a file spec', ['-y', '@mauricio.wolff/mcp-obsidian@file:../x', '/fw/vault']],
+    ['another vault', ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/Users/op/other-vault']],
+    ['the home folder as vault', ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/Users/op']],
+  ] as const) {
+    const r = obsidianConnectorArgs('npx', args, '/fw/vault');
+    assert.deepEqual(r.args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault'], what);
+    assert.ok(r.note, `${what}: logged`);
+    const rep = obsidianRepairArgv({ register: { command: 'npx', args } }, '/fw', '/fw/vault');
+    assert.deepEqual(rep.args, ['-y', `@mauricio.wolff/mcp-obsidian@${OBSIDIAN_FALLBACK_VERSION}`, '/fw/vault'], `repair: ${what}`);
+  }
+  const src = fs.readFileSync('src/main/connectors.ts', 'utf8');
+  assert.match(src, /obsidianConnectorArgs\(def\.register\.command, def\.register\.args, aiosVaultRoot\(\) \?\? path\.join\(framework, 'vault'\)\)/, 'Connectors compare against the configured vault');
+});

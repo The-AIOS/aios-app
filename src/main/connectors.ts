@@ -16,7 +16,7 @@
  */
 import { pinObsidianArgs, obsidianConnectorArgs } from './obsidianPin';
 import { execFile, execFileSync } from 'child_process';
-import { claudeLocation as aiosClaudeLocation , gitBin, claudeJsonDefault } from './aios';
+import { claudeLocation as aiosClaudeLocation , gitBin, claudeJsonDefault, vaultRoot as aiosVaultRoot } from './aios';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -78,7 +78,7 @@ function pinned(def: ConnectorDef, framework: string): ConnectorDef {
   if (!def.register || def.register.transport === 'http' || !def.register.args) return def;
   const obsidian = normaliseId(def.id) === 'obsidian';
   const p = obsidian
-    ? obsidianConnectorArgs(def.register.command, def.register.args, path.join(framework, 'vault'))
+    ? obsidianConnectorArgs(def.register.command, def.register.args, aiosVaultRoot() ?? path.join(framework, 'vault'))
     : pinObsidianArgs(def.register.args);   // a custom connector that runs the Obsidian package is pinned too
   if (!p.note) return def;
   console.log(`[connectors] ${def.id}: ${p.note}`);
