@@ -8566,7 +8566,7 @@ const ritual = (name, slash) => ({ name, cmd: CLAUDE + ' --name ' + name + ' ' +
 
 /* aios#231 — a session told to READ a run file must be allowed to read it. Under Claude Code's
    permissions.blockReadsOutsideWorkingDirectories a worker could not open its own task file in
-   ~/.aios/run (the temp folder on Windows), so the handoff arrived as an instruction it was
+   ~/.aios/run (on every platform since #195), so the handoff arrived as an instruction it was
    forbidden to follow. `--add-dir <the file's folder>` makes that folder a working directory for
    this one session. The flag is VARIADIC (`--add-dir <directories...>`): a prompt right after it
    would be read as one more directory, so it always goes BEFORE another flag, never last.

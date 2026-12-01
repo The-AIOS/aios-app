@@ -3800,7 +3800,7 @@ function setupScriptPath(file: string): string {
     /* A private run dir (privateRun), not app.getPath('userData'): this module is deliberately
        electron-free so the doctor suite can import it outside an Electron process. Not os.tmpdir()
        either: on Linux that is the shared /tmp, and these scripts are executed. */
-    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup on macOS/Linux. */
+    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup, on every platform since #195. */
     const dir = runDir('setup');
     const out = writePrivateFile(dir, file, body, 0o700);
     for (const sib of fs.readdirSync(path.dirname(packaged))) {

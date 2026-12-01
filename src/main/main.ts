@@ -34,6 +34,7 @@ import { pathToFileURL } from 'url';   // main builds the file:// URL itself —
 import { classifyForRead } from './preview';   // the fs:read gate (#39)
 import { resolveLinkTargets, revealable, statWithin } from './pathLinks';
 import { withToolDirs } from './toolPath';
+import { sweepLegacyWindowsTemp } from './legacyTemp';   // #195: what older builds left in %TEMP%
 import { writeHandoffFile, sweepHandoffDirs } from './handoffDir';   // #72: Homebrew/uv on every session's PATH   // terminal links: open vs reveal
 import * as pty from 'node-pty';
 import { PanelHost, setPanelLog } from './panelHost';
@@ -1969,7 +1970,7 @@ function sweepReportSnapshots(maxAgeMs = 24 * 60 * 60 * 1000): void {
     }
   } catch { /* tmp unreadable */ }
 }
-app.whenReady().then(() => { sweepReportSnapshots(); sweepHandoffDirs(); }).catch(() => undefined);   // older loose snapshots + handoff folders
+app.whenReady().then(() => { sweepReportSnapshots(); sweepHandoffDirs(); sweepLegacyWindowsTemp(); }).catch(() => undefined);   // older loose snapshots + handoff folders + what older builds left in %TEMP%
 ipcMain.handle('shell:copyText', (_e, t: string) => { clipboard.writeText(String(t)); return true; });
 /* ⇧⌘C / right-click "Copy as plain text": the selection without Claude's TUI scaffolding
    (bullets, quote bars, indents, the footer) and with terminal wraps rejoined into paragraphs. */
