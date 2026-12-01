@@ -59,12 +59,13 @@ test('security review: never elevated, https to the end, and no string is ever e
   assert.match(it, /if \(\$Then -ne 'gh auth login --web --git-protocol https'\) \{ Warn "unknown follow-up refused: \$Then"; exit 1 \}[\s\S]{0,120}\n\s*gh auth login --web --git-protocol https\n/, '-Then is an allowlist of one, called directly');
 });
 
-test('when the official Claude installer fails, setup says why, and says when the npm route runs elevated', () => {
+test('when the official Claude installer fails, setup says why, and never runs the npm route elevated', () => {
   const p1 = fs.readFileSync('scripts/setup/phase1-prerequisites.ps1', 'utf8');
   const at = p1.indexOf("Invoke-Installer -Url 'https://claude.ai/install.ps1' -Name 'claude-install.ps1'");
-  const block = p1.slice(at, at + 1200);
+  const block = p1.slice(at, at + 1400);
   assert.match(block, /Warn \("the official installer failed: " \+ \$_\.Exception\.Message/, 'the reason, not only that it failed');
-  assert.match(block, /if \(\$elevated\) \{ Warn "npm install -g runs from this administrator terminal, so it runs elevated\./,
-    'an administrator terminal is named before npm installs from it');
-  assert.ok(block.indexOf('if ($elevated)') < block.indexOf('npm install -g @anthropic-ai/claude-code'), 'said before npm runs');
+  /* From the review: a warning was not enough; an administrator terminal is refused, as Invoke-Installer refuses it. */
+  assert.match(block, /if \(\$elevated\) \{ Warn "not installing Claude Code from this administrator terminal: npm install -g would run elevated\./);
+  assert.match(block, /\n\s*else \{ npm install -g @anthropic-ai\/claude-code \| Out-Null \}/, 'npm runs only when not elevated');
+  assert.equal((block.match(/npm install -g @anthropic-ai\/claude-code/g) || []).length, 1, 'no other npm install in that path');
 });

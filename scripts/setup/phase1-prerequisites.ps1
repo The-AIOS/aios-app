@@ -244,8 +244,9 @@ if (Have 'claude') {
     if (Have 'npm') {
       $elevated = $false
       try { $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $elevated = $false }
-      if ($elevated) { Warn "npm install -g runs from this administrator terminal, so it runs elevated. For an install for your user only, close this terminal, open a normal one and run setup again." }
-      npm install -g @anthropic-ai/claude-code | Out-Null
+      # Refused, as Invoke-Installer refuses (from the review): npm install -g from an administrator terminal would run elevated.
+      if ($elevated) { Warn "not installing Claude Code from this administrator terminal: npm install -g would run elevated. Close this terminal, open a normal one and run setup again." }
+      else { npm install -g @anthropic-ai/claude-code | Out-Null }
     }
     else { Warn "npm is not available either - install Claude Code from https://claude.ai/download" }
   }
