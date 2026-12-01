@@ -1,3 +1,4 @@
+import { expandHome } from '../core/homePath';
 import { freshness, parseLsRemote } from '../core/freshness';
 import { quoteFor } from '../core/spawnShell';
 import { nudgeShort } from '../core/nudgeCommand';
@@ -55,7 +56,8 @@ export function frameworkRoot(): string | undefined {
   // Settings wins because it is the surface they can actually reach; the env var stays
   // for scripted/CI runs. Read lazily each call, so editing the row takes effect without
   // a restart for everything that resolves paths on demand.
-  const configured = storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios');
+  /* #208: `~/dev/aios` is the same folder here as in Setup (core/homePath). */
+  const configured = expandHome(storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios'), os.homedir());
   try { return fs.realpathSync(configured); } catch { return undefined; }
 }
 
@@ -3557,7 +3559,7 @@ export function planSetupCwd(o: {
   isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
 }): SetupCwdPlan {
   const c = (o.configured ?? '').trim();
-  const target = c ? (c === '~' ? o.home : c.startsWith('~/') ? path.join(o.home, c.slice(2)) : path.resolve(c)) : path.join(o.home, 'aios');
+  const target = c ? expandHome(c, o.home) : path.join(o.home, 'aios');
   if (o.exists(target) && !o.isDir(target)) return { refused: t('setup.refusedNotFolder', { dir: target }) };   // a file, or a path that will not stat as a folder
   if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
   const isFramework = o.exists(path.join(target, 'CLAUDE.md'))

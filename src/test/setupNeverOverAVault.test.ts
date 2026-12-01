@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as os from 'node:os';
+import * as aios from '../main/aios';
 import { planSetupCwd } from '../main/aios';
 
 const home = '/Users/op';
@@ -75,5 +77,37 @@ test('the wiring: main refuses before it creates or trusts anything, and both Se
   for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
     const v = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'))['setup.refusedVault'] as string;
     assert.ok(v && v.includes('{dir}'), l);
+  }
+});
+
+/* ── From the review: `~` is one folder everywhere, and an interrupted first Setup can be resumed ── */
+import { expandHome } from '../core/homePath';
+
+test('`~`, `~/x` and, on Windows, `~\\x` are the home folder; anything else is resolved as given', () => {
+  assert.equal(expandHome('~', '/Users/op', 'darwin'), '/Users/op');
+  assert.equal(expandHome('~/dev/aios', '/Users/op', 'darwin'), '/Users/op/dev/aios');
+  assert.equal(expandHome('~\\dev\\aios', 'C:\\Users\\op', 'win32'), 'C:\\Users\\op\\dev\\aios');
+  assert.equal(expandHome('~/dev/aios', 'C:\\Users\\op', 'win32'), 'C:\\Users\\op\\dev\\aios');
+  assert.equal(expandHome('/opt/aios', '/Users/op', 'darwin'), '/opt/aios');
+  assert.equal(expandHome('~other/x', '/Users/op', 'darwin'), path.posix.resolve('~other/x'), 'another user\'s ~ is not expanded');
+});
+
+test('frameworkRoot() reads `~/dev/aios` from Settings as the same folder Setup builds in', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-208-home-'));
+  const fw = path.join(home, 'dev', 'aios');
+  fs.mkdirSync(fw, { recursive: true });
+  fs.mkdirSync(path.join(home, '.aios'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.aios', 'app.json'), JSON.stringify({ frameworkPath: '~/dev/aios' }));
+  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, G: process.env.GLASS_FRAMEWORK_PATH };
+  process.env.HOME = home; process.env.USERPROFILE = home; delete process.env.GLASS_FRAMEWORK_PATH;
+  try {
+    assert.equal(aios.frameworkRoot(), fs.realpathSync(fw));
+    const plan = aios.planSetupCwd({ configured: '~/dev/aios', home, isDir: () => false, exists: () => false, entries: () => 0 });
+    assert.deepEqual(plan, { dir: fw }, 'and Setup builds there');
+  } finally {
+    for (const [k, v] of [['HOME', before.HOME], ['USERPROFILE', before.USERPROFILE], ['GLASS_FRAMEWORK_PATH', before.G]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
