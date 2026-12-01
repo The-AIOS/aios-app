@@ -153,7 +153,8 @@ What the App does with it, on each framework check:
   (`aios.requires.framework`, e.g. `v0.8.22`) is on the framework's remote. Its update check reads the tags
   in the same `ls-remote`. Until then the pair neither runs nor offers, even if `main` has moved, so the
   one automatic run is never spent on something older than the pair. Publish the framework tag before
-  the App release.
+  the App release. A vault whose framework remote has no upstream tags (a fork that never pushed them,
+  a mirror) never gets the pair: neither the run nor the offer. The ordinary update pill still works there.
 - **`-beta.N` only.** `publishArgs` makes `vX.Y.Z-beta.N` a pre-release and refuses any other suffix
   (`-rc1`, `-hotfix`). `check:whatsnew` compares a cut with the newest plain `vX.Y.Z` tag, never a
   beta, so the stable release after a beta does not compare itself with its own beta.
