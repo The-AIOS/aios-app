@@ -240,8 +240,13 @@ if (Have 'claude') {
   try {
     Invoke-Installer -Url 'https://claude.ai/install.ps1' -Name 'claude-install.ps1'
   } catch {
-    Warn "the official installer failed - falling back to npm"
-    if (Have 'npm') { npm install -g @anthropic-ai/claude-code | Out-Null }
+    Warn ("the official installer failed: " + $_.Exception.Message + " - falling back to npm")
+    if (Have 'npm') {
+      $elevated = $false
+      try { $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $elevated = $false }
+      if ($elevated) { Warn "npm install -g runs from this administrator terminal, so it runs elevated. For an install for your user only, close this terminal, open a normal one and run setup again." }
+      npm install -g @anthropic-ai/claude-code | Out-Null
+    }
     else { Warn "npm is not available either - install Claude Code from https://claude.ai/download" }
   }
   Claude-PathFix
