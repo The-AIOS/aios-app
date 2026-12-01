@@ -64,9 +64,17 @@ test('a failed sign names the file and the exit code, never the command line tha
 
 test('electron-builder signs through the hook, sha256 only (one call per file), and the hook is not shipped in the app', () => {
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-  assert.deepEqual(pkg.build.win.signtoolOptions, { sign: './scripts/sign-windows.cjs', signingHashAlgorithms: ['sha256'] });
+  // Moved for #295: the signer options now also carry the publisher list (below).
+  assert.deepEqual(pkg.build.win.signtoolOptions, {
+    sign: './scripts/sign-windows.cjs', signingHashAlgorithms: ['sha256'],
+    publisherName: ['CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY'],
+  });
   assert.ok(!pkg.build.files.some((f: string) => /^scripts\/(\*\*|sign)/.test(f)), 'only scripts/setup ships');
-  assert.equal(pkg.build.win.publisherName, undefined, 'no publisherName until every release is signed: electron-updater would reject an unsigned update');
+  /* Moved for #295. This pin held publisherName back "until every release is signed", because electron-updater would
+     reject an unsigned update. That holds now: every release since 0.16.0 is signed, and the lane stops an unsigned
+     build before anything is attached. The list lives where electron-builder 26 reads it (signtoolOptions), never in
+     the old top-level key. */
+  assert.equal(pkg.build.win.publisherName, undefined, 'the list lives in signtoolOptions, the key electron-builder 26 reads');
 });
 
 test('the Windows release lane installs a PINNED CodeSignTool, signs inside the build, and verifies the publisher before attaching', () => {
@@ -78,7 +86,9 @@ test('the Windows release lane installs a PINNED CodeSignTool, signs inside the 
   for (const k of ['ES_USERNAME', 'ES_PASSWORD', 'ES_CREDENTIAL_ID', 'ES_TOTP_SECRET']) assert.match(build, new RegExp(`${k}: \\$\\{\\{ secrets\\.${k} \\}\\}`));
   const verify = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Say plainly'));
   assert.match(verify, /dist\\win-unpacked\\AIOS\.exe/, 'the app inside, not only the installer');
-  assert.match(verify, /-notmatch 'Pulsar Labs'/, 'and the publisher is ours');
+  // Moved for #295: an exact, key-for-key match on a listed DN, plus the updater's own verifier (verify-publisher.cjs).
+  assert.match(verify, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files/, 'and the publisher is ours');
+  assert.match(verify, /if \(\$LASTEXITCODE -ne 0\) \{ throw /, 'and a refusal stops the lane');
   assert.ok(wf.indexOf('Verify the Windows signatures') < wf.indexOf('Attach the Windows artifacts'), 'verified before anything is attached');
 });
 
@@ -102,6 +112,8 @@ test('every Windows release first upgrades over the last published release, the 
   assert.match(step, /gh release view --repo \$env:GITHUB_REPOSITORY --json tagName/, 'the last PUBLISHED release, which is what users have installed');
   assert.match(step, /-ArgumentList '\/S','--updated'/, 'silent, flagged as an update, as electron-updater runs it');
   assert.match(step, /after the upgrade the installed app is/, 'the installed version must be this build');
-  assert.match(step, /the upgraded app is not validly signed by Pulsar Labs/, 'and signed, when this build is');
+  // Moved for #295: the same check as the build's own files.
+  assert.match(step, /node scripts\/verify-publisher\.cjs dist\\win-unpacked \$exe/, 'and signed, when this build is');
+  assert.match(step, /the upgraded app is not signed by a listed publisher/);
   assert.ok(wf.indexOf('Upgrade over the last published release') < wf.indexOf('Attach the Windows artifacts'), 'proven before anything reaches the release');
 });
