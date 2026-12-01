@@ -15,9 +15,9 @@ const ROOT = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'src', 'test', 'fixtures', 'changelog-pairs.cases.json');
 
 /* ONE FIXTURE, TWO REPOS. This is the framework's tests/fixtures/changelog-pairs.cases.json as agreed
-   on The-AIOS/aios#438 (head 2d2e64c). A change to the grammar or the fixture is a PR in each repo,
+   on The-AIOS/aios#438 (head c0c5e2a). A change to the grammar or the fixture is a PR in each repo,
    never one side alone: edit it here only together with the framework's copy, then move this pin. */
-const FIXTURE_SHA256 = '480f6613ea5a374b495540e58465621d67f2401f58588937d223102895d60f51';
+const FIXTURE_SHA256 = '14465ca0252bca4fb65322249dae379e2c86176c43f31ff008a07a230be9a997';
 
 interface Cases {
   lines: Array<{ line: string; valid: boolean; pairs?: Record<string, string>; why?: string }>;
