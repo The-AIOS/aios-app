@@ -68,7 +68,7 @@ test('the manifest must describe `npx -y <package> <vault>`; any other shape get
   }
 });
 
-test('sarah\'s exact shape: only @mauricio.wolff/mcp-obsidian@x.y.z and the configured vault are accepted', async () => {
+test('the review\'s exact shape: only @mauricio.wolff/mcp-obsidian@x.y.z and the configured vault are accepted', async () => {
   const { obsidianConnectorArgs } = await import('../main/obsidianPin');
   const ok = ['-y', '@mauricio.wolff/mcp-obsidian@0.8.2', '/fw/vault'];
   assert.deepEqual(obsidianConnectorArgs('npx', ok, '/fw/vault'), { args: ok }, 'the exact shape is used as is');
