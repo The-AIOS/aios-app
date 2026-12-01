@@ -1,5 +1,5 @@
 import { freshness, parseLsRemote } from '../core/freshness';
-import { quoteFor } from '../core/spawnShell';
+import { quoteFor, typedShellFor } from '../core/spawnShell';
 import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '../core/nudgeCommand';
 import { asksToPlan } from '../core/dayPlanned';
@@ -2735,7 +2735,7 @@ function doctorChecks(): DoctorCheck[] {
           if (reg.note) console.log(`[setup] obsidian repair: ${reg.note}`);
           /* Every token quoted in the pane's dialect: on PowerShell a bare word starting with @ is the splat
              operator, and the vault path holds the user name (#253). */
-          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map(process.platform === 'win32' ? psq : shq).join(' ')}`;
+          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map((a) => quoteFor(a, typedShellFor(process.platform))).join(' ')}`;
         }
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },

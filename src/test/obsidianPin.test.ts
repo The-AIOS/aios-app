@@ -49,7 +49,7 @@ test('the repair reads the framework manifest and logs a fallback', () => {
   const src = fs.readFileSync('src/main/aios.ts', 'utf8');
   assert.match(src, /path\.join\(root, 'mcps', 'obsidian-mcp', 'connector\.json'\)/);
   assert.match(src, /const reg = obsidianRepairArgv\(manifest, root, v\);\s*if \(reg\.note\) console\.log/);
-  assert.match(src, /mcp add obsidian -- \$\{\[reg\.command, \.\.\.reg\.args\]\.map\(process\.platform === 'win32' \? psq : shq\)\.join\(' '\)\}/,
+  assert.match(src, /mcp add obsidian -- \$\{\[reg\.command, \.\.\.reg\.args\]\.map\(\(a\) => quoteFor\(a, typedShellFor\(process\.platform\)\)\)\.join\(' '\)\}/,
     'every token quoted in the pane\'s dialect: on PowerShell a bare @word is the splat operator');
 });
 
