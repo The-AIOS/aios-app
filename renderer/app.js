@@ -8443,6 +8443,16 @@ window.glassShell.onIntent(async (m) => {
          submitted as the message's first words; with it, the message went alone and the draft came
          back. On an empty box Ctrl+S does nothing, so a stale flag (a lone Esc) is harmless. Only when
          the bus says the target's Claude Code has the stash (m.stash); otherwise the old 3 min limit. */
+      /* #278 (from the review): `isSession` clears only at the liveness pass, a pulse or two after claude exits. A send in that
+         window typed the prompt and Enter into the shell left behind, which ran it. So ask the process table, fresh, whether
+         anything still runs under the pane's shell: nothing (child 0) is a shell at its prompt, and nothing is typed. An
+         unreadable table (null) keeps the old behaviour, the isSession check above. */
+      let under = null;
+      try { under = (await window.glassShell.ptyBusy([hit[0]]))[hit[0]]; } catch { under = null; }
+      if (panes.get(hit[0]) !== p || p.exited || (under && under.child === 0)) {
+        window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)');
+        return;
+      }
       if (p.composing && m.stash) { window.glassShell.ptyWrite(hit[0], '\x13'); await new Promise((r) => setTimeout(r, 300)); }
       submitToPty(hit[0], m.text);
       // a bus send is agent-to-agent: deliver it in the background unless the operator chose 'follow'
