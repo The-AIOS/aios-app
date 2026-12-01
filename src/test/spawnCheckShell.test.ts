@@ -14,7 +14,9 @@ test('the same pair as install-wrappers.sh: bash means ~/.bashrc, anything else 
   assert.deepEqual(aios.wrapperShell('/bin/bash', '/Users/op', has('/bin/bash', '/bin/zsh')), { shell: '/bin/bash', rc: path.join('/Users/op', '.bashrc') }, 'a bash Mac');
   assert.deepEqual(aios.wrapperShell('/opt/homebrew/bin/bash', '/Users/op', has('/opt/homebrew/bin/bash')), { shell: '/opt/homebrew/bin/bash', rc: path.join('/Users/op', '.bashrc') }, 'a Homebrew bash');
   assert.deepEqual(aios.wrapperShell('/bin/zsh', '/Users/op', has('/bin/zsh')), { shell: '/bin/zsh', rc: path.join('/Users/op', '.zshrc') });
-  assert.deepEqual(aios.wrapperShell(undefined, '/Users/op', has('/bin/zsh')), { shell: '/bin/zsh', rc: path.join('/Users/op', '.zshrc') }, 'no $SHELL: the installer defaults to zsh');
+  /* '' and not undefined: an explicit undefined takes the parameter's default, the test machine's own $SHELL (bash on the
+     Linux runners, which is how the Linux legs caught it). With $SHELL unset in a real run the default is undefined too. */
+  assert.deepEqual(aios.wrapperShell('', '/Users/op', has('/bin/zsh')), { shell: '/bin/zsh', rc: path.join('/Users/op', '.zshrc') }, 'no $SHELL: the installer defaults to zsh');
   assert.equal(aios.wrapperShell('/usr/bin/fish', '/home/op', has('/usr/bin/zsh', '/bin/bash')).rc, path.join('/home/op', '.zshrc'), 'fish: the installer falls back to ~/.zshrc');
   const installer = path.join(process.env.HOME ?? '', 'code', 'the-aios', 'aios', 'hooks', 'claude-identity', 'install-wrappers.sh');
   if (fs.existsSync(installer)) {
