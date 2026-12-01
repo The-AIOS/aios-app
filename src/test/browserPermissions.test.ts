@@ -60,7 +60,8 @@ test('a <webview> attaches only on the browser partition with an http(s) page, w
   const prefs: Record<string, unknown> = { preload: 'file:///x/preload.js', preloadURL: 'file:///x/p.js', nodeIntegration: true,
     nodeIntegrationInSubFrames: true, nodeIntegrationInWorker: true, contextIsolation: false };
   assert.equal(hardenWebviewAttach(prefs, { partition: 'persist:aios-browser', src: 'https://example.com' }), true);
-  assert.deepEqual(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, contextIsolation: true, sandbox: true });
+  assert.deepEqual(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, contextIsolation: true, sandbox: true,
+    webSecurity: true, allowRunningInsecureContent: false, webviewTag: false });
   for (const partition of [undefined, '', 'persist:other', 'aios-browser']) {
     assert.equal(hardenWebviewAttach({}, { partition, src: 'https://example.com' }), false, `partition ${String(partition)} is refused`);
   }

@@ -82,6 +82,9 @@ export function hardenWebviewAttach(webPreferences: Record<string, unknown>, par
   webPreferences.nodeIntegrationInWorker = false;
   webPreferences.contextIsolation = true;
   webPreferences.sandbox = true;
+  webPreferences.webSecurity = true;                  // a webpreferences attribute cannot turn these off either
+  webPreferences.allowRunningInsecureContent = false;
+  webPreferences.webviewTag = false;                  // no <webview> inside the page
   let scheme = '';
   try { scheme = new URL(String(params.src ?? '')).protocol; } catch { scheme = ''; }
   return params.partition === BROWSER_PARTITION && (scheme === 'https:' || scheme === 'http:');
