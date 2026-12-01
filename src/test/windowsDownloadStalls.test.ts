@@ -71,7 +71,8 @@ test('a download that stops arriving is stopped, its partial file removed, and n
     assert.match(fn, /\[int\]\$QuietSec = 180\)/, `${f}: 3 quiet minutes by default`);
     assert.match(fn, /\.TotalSeconds -ge \$QuietSec\) \{ Stop-Download \$Job \$Part; return \('nothing arrived for '/, `${f}: stopped only after the quiet limit`);
     const stop = w.slice(w.indexOf('function Stop-Download {'), w.indexOf('\n}\n', w.indexOf('function Stop-Download {')));
-    assert.match(stop, /if \(\$jobPid -gt 0\) \{ Stop-Process -Id \$jobPid -Force/, `${f}: a stalled download's process is ended, never waited for (Stop-Job hung on the Windows leg)`);
+    assert.match(stop, /if \(\$proc -and \$proc\.ParentProcessId -eq \$PID -and \$proc\.Name -match '\^\(powershell\|pwsh\)[^']*'\) \{\s*\n\s*Stop-Process -Id \$jobPid -Force/,
+      `${f}: the job's own process is ended (Stop-Job hung on the Windows leg), and only if it is a PowerShell this setup started (from the review)`);
     assert.match(fn, /\.TotalSeconds -ge 60\) \{ \$said = Get-Date; Write-Host \("  still downloading "/, `${f}: progress every minute, never silence`);
   }
 });

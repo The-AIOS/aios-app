@@ -144,8 +144,17 @@ function Stop-Download {
   param($Job, [string]$Part)
   $jobPid = 0
   try { $jobPid = [int](Get-Content -LiteralPath ($Part + '.pid') -ErrorAction Stop | Select-Object -First 1) } catch { $jobPid = 0 }
-  if ($jobPid -gt 0) { Stop-Process -Id $jobPid -Force -ErrorAction SilentlyContinue }
-  else { Stop-Job $Job }
+  # The .pid file is the user's to write, and setup can run elevated, so the pid is ended only if it is what a job is:
+  # a PowerShell whose parent is this setup process (from the review). Anything else is stopped the ordinary way.
+  if ($jobPid -gt 0) {
+    $proc = $null
+    try { $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $jobPid" -ErrorAction Stop } catch { $proc = $null }
+    if ($proc -and $proc.ParentProcessId -eq $PID -and $proc.Name -match '^(powershell|pwsh)\.exe$') {
+      Stop-Process -Id $jobPid -Force -ErrorAction SilentlyContinue
+      return
+    }
+  }
+  Stop-Job $Job
 }
 
 function Remove-Partial {
