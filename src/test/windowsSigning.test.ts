@@ -88,7 +88,9 @@ test('the Windows release lane installs a PINNED CodeSignTool, signs inside the 
   assert.match(verify, /dist\\win-unpacked\\AIOS\.exe/, 'the app inside, not only the installer');
   // Moved for #295: an exact, key-for-key match on a listed DN, plus the updater's own verifier (verify-publisher.cjs).
   assert.match(verify, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files/, 'and the publisher is ours');
-  assert.match(verify, /if \(\$LASTEXITCODE -ne 0\) \{ throw /, 'and a refusal stops the lane');
+  // The verify step alone (to the next step), so the upgrade step's identical line cannot stand in for it.
+  const verifyStep = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Keep the installer'));
+  assert.match(verifyStep, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files\n\s+if \(\$LASTEXITCODE -ne 0\) \{ throw /, 'and a refusal stops the lane');
   assert.ok(wf.indexOf('Verify the Windows signatures') < wf.indexOf('Attach the Windows artifacts'), 'verified before anything is attached');
 });
 
