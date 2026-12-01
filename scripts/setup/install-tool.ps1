@@ -119,25 +119,52 @@ function Is-Elevated {
 }
 
 # Every download has a real deadline, and one that does not finish names the file and the likely cause
-# (#257): McAfee held the Node download with no message, and setup looked stuck. -TimeoutSec alone bounds
-# only the response headers, so the download runs in a job that is stopped after 10 minutes.
+# (#257): McAfee held the Node download with no message, and setup looked stuck.
+# A download runs in a job and is stopped only when NOTHING has arrived for 3 minutes (#257, from the review). An
+# honest slow link keeps going however long it takes and says so every minute; a download held by security software
+# stops, and the cause is named. It is written to <file>.part and moved into place only when complete, so a partial
+# file left by a stopped job is never taken for a finished one.
+function Wait-Download {
+  param($Job, [string]$Part, [string]$Name, [int]$QuietSec = 180)
+  $last = -1; $quietSince = Get-Date; $said = Get-Date
+  while (-not (Wait-Job $Job -Timeout 5)) {
+    $size = 0
+    try { $size = (Get-Item -LiteralPath $Part -ErrorAction Stop).Length } catch { $size = 0 }
+    if ($size -ne $last) { $last = $size; $quietSince = Get-Date }
+    elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSec) { Stop-Job $Job; return ('nothing arrived for ' + [math]::Round($QuietSec / 60, 1) + ' minutes') }
+    if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Write-Host ("  still downloading " + $Name + ": " + [math]::Round($size / 1MB, 1) + " MB so far") }
+  }
+  return $null
+}
+
+function Remove-Partial {
+  param([string]$Part)
+  for ($i = 0; $i -lt 10; $i++) {
+    if (-not (Test-Path -LiteralPath $Part)) { return }
+    try { Remove-Item -LiteralPath $Part -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 500 }   # the stopped job may still hold it
+  }
+}
+
 function Fetch {
   param([string]$Url, [string]$Out)
+  $part = "$Out.part"
+  Remove-Partial $part
   $job = Start-Job -ScriptBlock {
     param($u, $o)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $o -Headers @{ 'User-Agent' = 'aios-app-setup' } -TimeoutSec 600 -ErrorAction Stop
-  } -ArgumentList $Url, $Out
-  $why = $null
-  if (-not (Wait-Job $job -Timeout 600)) { Stop-Job $job; $why = 'it did not finish within 10 minutes' }
+    Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $o -Headers @{ 'User-Agent' = 'aios-app-setup' } -ErrorAction Stop
+  } -ArgumentList $Url, $part
+  $why = Wait-Download $job $part (Split-Path -Leaf $Out)
   if (-not $why) { try { Receive-Job $job -ErrorAction Stop | Out-Null } catch { $why = $_.Exception.Message } }
   Remove-Job $job -Force -ErrorAction SilentlyContinue
   if ($why) {
-    Remove-Item $Out -Force -ErrorAction SilentlyContinue
+    Remove-Partial $part
     Warn ("the download of " + (Split-Path -Leaf $Out) + " from " + ([uri]$Url).Host + " did not finish (" + $why + ").")
     Warn "Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again."
     throw "download did not finish: $(Split-Path -Leaf $Out)"
   }
+  Move-Item -LiteralPath $part -Destination $Out -Force
 }
 
 # A download is used only if its SHA-256 matches the publisher's. No match, or nothing to compare
@@ -235,26 +262,29 @@ function Invoke-Installer {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
   # A real deadline, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
-  # with no message at all, and -TimeoutSec bounds only the response headers, not a body held
-  # mid-stream. So the download runs in a job, and after 10 minutes it is stopped and named.
+  # with no message at all. So the download runs in a job, watched by Wait-Download: stopped and named
+  # when nothing has arrived for 3 minutes, never while it is still arriving.
+  $part = "$file.part"
+  Remove-Partial $part
   $job = Start-Job -ScriptBlock {
     param($u, $o)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
     $ProgressPreference = 'SilentlyContinue'
-    $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -TimeoutSec 600 -ErrorAction Stop
+    $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -ErrorAction Stop
     $f = $null
     try { $f = $r.BaseResponse.ResponseUri.AbsoluteUri } catch { $f = $null }                       # Windows PowerShell 5.1
     if (-not $f) { try { $f = $r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $f = $null } }   # PowerShell 7
     $f
-  } -ArgumentList $Url, $file
-  $why = $null
-  if (-not (Wait-Job $job -Timeout 600)) { Stop-Job $job; $why = 'it did not finish within 10 minutes' }
+  } -ArgumentList $Url, $part
+  $why = Wait-Download $job $part $Name
   $final = $null
   if (-not $why) { try { $final = Receive-Job $job -ErrorAction Stop | Select-Object -Last 1 } catch { $why = $_.Exception.Message } }
   Remove-Job $job -Force -ErrorAction SilentlyContinue
   if ($why) {
-    Remove-Item $file -Force -ErrorAction SilentlyContinue
+    Remove-Partial $part
     throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $why + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.")
   }
+  Move-Item -LiteralPath $part -Destination $file -Force
   if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
   $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
   if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
