@@ -183,3 +183,14 @@ test('the adoption runs from the same poll that reconciles panes', () => {
   assert.match(app, /function renderPulseRunning\(m\) \{[\s\S]*?adoptUnidentified\(pulse\.lastRunning\);/,
     'wired into the 2s pulse — a function nobody calls fixes nothing');
 });
+
+test('#278 (review): renaming an adopted tab renames the session, and the tab follows it: manualName is cleared', () => {
+  const at = app.indexOf("submitToPty(id, '/rename ' + next);");
+  assert.ok(at > 0);
+  assert.match(app.slice(at - 200, at), /if \(pane\.isSession && !pane\.exited\) \{\s*pane\.manualName = false;/);
+});
+
+test('#278 (review): a session ending in a tab the operator named keeps the name and is not marked as left by it', () => {
+  assert.match(app, /if \(!pane\.manualName\) pane\.endedName = was;/, 'no endedName, so a later kill for that session never closes the operator\'s tab');
+  assert.match(app, /if \(!pane\.manualName\) renamePane\(pid, t\('tab\.endedSession', \{ name: was \}\)\);/, 'and no "(ended)" over the operator\'s name');
+});

@@ -2244,13 +2244,15 @@ function renderPulseRunning(m) {
       pane.plainShell = true;   // claude has left: what remains is the operator's shell, and a session started there by hand is theirs (from the review)
       const was = pane.confirmedName;
       /* Whose tab this was. The tab is renamed "<name> (ended)" below, so a later `kill` for that
-         session could not find it by name and left it open; closeTabsByName looks here. */
-      pane.endedName = was;
+         session could not find it by name and left it open; closeTabsByName looks here.
+         #278 (review): a tab the operator named by hand keeps its name and is not marked as left by the session, so a later
+         kill for that session never closes it: it is the operator's tab. */
+      if (!pane.manualName) pane.endedName = was;
       pane.confirmedName = null;
       pane.sessionId = null;
       pane.chatEnded = true;   // Claude is gone and a shell is left: the chat view has nothing to show
       chatSkinSessionChanged(pid, pane);
-      renamePane(pid, t('tab.endedSession', { name: was }));
+      if (!pane.manualName) renamePane(pid, t('tab.endedSession', { name: was }));
     }
   }
   adoptUnidentified(pulse.lastRunning);
@@ -4555,6 +4557,7 @@ function makeTab(id, name, iconName) {
            `manualName` is therefore set ONLY here, never for a session: setting it on a session
            would block the forward dance and re-create the mismatch from the other side. */
         if (pane.isSession && !pane.exited) {
+          pane.manualName = false;   // #278 (review): the operator renamed the SESSION, so the tab follows the name it announces
           submitToPty(id, '/rename ' + next);
           toast(t('tab.renameSession', { name: next }));
         } else {
@@ -8431,9 +8434,9 @@ window.glassShell.onIntent(async (m) => {
       if (!p.isSession) { window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)'); return; }
       /* #81: the last word is the pane's, with no gap: if its operator is writing now, say so and type
          nothing. The bus keeps the request and does not spend an attempt on it. */
-      const sinceKey = Date.now() - (p.lastKeyAt || 0);
       const staleMs = Number(m.staleMs) > 0 ? Number(m.staleMs) : BUS_COMPOSE_STALE_MS;   // the bus decides by the target's Claude Code
-      if ((p.composing && sinceKey < staleMs) || sinceKey < 8000) {
+      const typingNow = () => { const sinceKey = Date.now() - (p.lastKeyAt || 0); return (p.composing && sinceKey < staleMs) || sinceKey < 8000; };
+      if (typingNow()) {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
@@ -8451,6 +8454,12 @@ window.glassShell.onIntent(async (m) => {
       try { under = (await window.glassShell.ptyBusy([hit[0]]))[hit[0]]; } catch { under = null; }
       if (panes.get(hit[0]) !== p || p.exited || (under && under.child === 0)) {
         window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)');
+        return;
+      }
+      /* #81 again, after the read (from the review): on Windows the process read is a fresh scan that takes seconds, and a keystroke
+         in that time would be merged into the bus prompt. The last word stays the pane's. */
+      if (typingNow()) {
+        window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
       if (p.composing && m.stash) { window.glassShell.ptyWrite(hit[0], '\x13'); await new Promise((r) => setTimeout(r, 300)); }

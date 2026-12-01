@@ -68,3 +68,11 @@ test('the pane exits while the table is read: nothing is typed', async () => {
   assert.deepEqual(r.typed, []);
   assert.equal(r.results[0]?.[1], false);
 });
+
+test('#81 after the read: a keystroke while the process table is read defers the send, nothing is typed', async () => {
+  /* On Windows the read is a fresh scan that takes seconds. The typing check before it passed; the operator types meanwhile. */
+  const r = run({ shell: 100, child: 101 }, (p) => { p.lastKeyAt = Date.now(); });
+  await r.go();
+  assert.deepEqual(r.typed, [], 'not merged into what the operator is writing');
+  assert.deepEqual(r.results[0], ['worker', false, 'deferred'], 'deferred, so the bus keeps it without spending an attempt');
+});
