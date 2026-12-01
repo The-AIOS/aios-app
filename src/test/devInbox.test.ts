@@ -47,6 +47,14 @@ test('a dev build with AIOS_BUS_DIR watches that folder, as before', () => {
   assert.equal(inboxDirWith(false, '/tmp/aios-bus-283'), path.resolve('/tmp/aios-bus-283'));
 });
 
+test('AIOS_BUS_DIR=~/… means the home folder, on every platform', () => {
+  assert.equal(inboxDirWith(false, '~/.aios/spawn-inbox'), REAL, 'the documented opt-back-in reaches the real inbox');
+  const win = inboxDirWith(false, '~\\.aios\\spawn-inbox');
+  assert.equal(win, path.resolve(path.join(os.homedir(), '\\.aios\\spawn-inbox')), 'a Windows spelling: under the home folder');
+  if (process.platform === 'win32') assert.equal(win, REAL, 'and on Windows it is the real inbox');
+  assert.equal(inboxDirWith(false, '~other/x'), path.resolve('~other/x'), 'only ~ alone or ~ followed by a separator');
+});
+
 test('a packaged App always watches the real inbox, and AIOS_BUS_DIR cannot divert it', () => {
   assert.equal(inboxDirWith(true), REAL);
   assert.equal(inboxDirWith(true, '/tmp/aios-bus-283'), REAL);
