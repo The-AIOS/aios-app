@@ -46,6 +46,6 @@ export function publishedByAnotherLane(release: { isDraft: boolean; assets: stri
  */
 export function publishArgs(tag: string): string[] | null {
   if (/^v\d+\.\d+\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--latest'];
-  if (/^v\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--prerelease', '--latest=false'];
+  if (/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--prerelease', '--latest=false'];   // only -beta.N, as the refusal says
   return null;
 }

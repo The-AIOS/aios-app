@@ -43,11 +43,17 @@ export function appRequirement(root: string | undefined = frameworkRoot()): Pair
 
 function ranFile(): string { return path.join(app.getPath('userData'), 'framework-pair.json'); }
 
+/* Also in memory: if the file cannot be written, the record still holds for this launch, so the 5-minute poll and every
+   focus cannot open another update session (from the review). */
+const ranThisLaunch = new Set<string>();
+
 export function ranFor(appVersion: string): boolean {
+  if (ranThisLaunch.has(appVersion)) return true;
   try { return String((JSON.parse(fs.readFileSync(ranFile(), 'utf8')) as { ranFor?: unknown }).ranFor ?? '') === appVersion; }
   catch { return false; }
 }
 
 export function markRan(appVersion: string): void {
+  ranThisLaunch.add(appVersion);
   try { fs.writeFileSync(ranFile(), JSON.stringify({ ranFor: appVersion })); } catch { /* ran this launch at least; the next shows the offer */ }
 }

@@ -149,6 +149,14 @@ What the App does with it, on each framework check:
   pins the conditions).
 - **Already on the pair, a framework that cannot be read, nothing to bring yet** (the framework
   release is not out, or the vault is on a testing branch): nothing new is shown.
+- **The framework tag first, every time.** The App knows the release is out when its tag
+  (`aios.requires.framework`, e.g. `v0.8.22`) is on the framework's remote. Its update check reads the tags
+  in the same `ls-remote`. Until then the pair neither runs nor offers, even if `main` has moved, so the
+  one automatic run is never spent on something older than the pair. Publish the framework tag before
+  the App release.
+- **`-beta.N` only.** `publishArgs` makes `vX.Y.Z-beta.N` a pre-release and refuses any other suffix
+  (`-rc1`, `-hotfix`). `check:whatsnew` compares a cut with the newest plain `vX.Y.Z` tag, never a
+  beta, so the stable release after a beta does not compare itself with its own beta.
 
 ## Before you tag — What's New, seen in the App (operator rule, 0.11.0)
 

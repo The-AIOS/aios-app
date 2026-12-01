@@ -129,6 +129,9 @@ export interface PairInput {
   autoUpdates: boolean;
   /** This App version already ran the update for its pair once (persisted per machine). */
   alreadyRan: boolean;
+  /** The required framework release's tag is on the framework's remote (the update check's own ls-remote). Until it is,
+   *  an update would bring something older than the pair, and spend the one automatic run on it. */
+  requiredReleased: boolean;
 }
 
 /**
@@ -145,6 +148,7 @@ export interface PairInput {
  */
 export function pairDecision(i: PairInput): 'run' | 'offer' | 'none' {
   if (i.state !== 'available') return 'none';
+  if (i.requiredReleased !== true) return 'none';   // the framework release is not out yet: nothing for the pair to bring
   if (!i.installedFramework) return 'none';
   if (frameworkBelow(i.installedFramework, i.requiredFramework) !== true) return 'none';
   return i.autoUpdates && !i.alreadyRan ? 'run' : 'offer';
@@ -158,4 +162,14 @@ export function pairDecision(i: PairInput): 'run' | 'offer' | 'none' {
  */
 export function updateFrameworkCommand(claudeCmd: string): string {
   return `${claudeCmd} --name update '/aios:update'`;
+}
+
+/** The tag names in `git ls-remote` output (`<sha>\trefs/tags/<name>`, a peeled `^{}` folded into its tag). */
+export function remoteTags(lsRemote: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of String(lsRemote ?? '').split('\n')) {
+    const m = /^[0-9a-f]{7,40}\s+refs\/tags\/(\S+?)(\^\{\})?$/.exec(line.trim());
+    if (m) out.add(m[1]);
+  }
+  return out;
 }

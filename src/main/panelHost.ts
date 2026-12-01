@@ -485,6 +485,7 @@ export class PanelHost {
     const action = required ? pairDecision({
       requiredFramework: required, installedFramework: installed, state,
       autoUpdates: aios.claudeConfig().autoUpdates, alreadyRan: fwPair.ranFor(appVersion),
+      requiredReleased: aios.frameworkTagPublished(required) === true,
     }) : 'none';
     const want = fwPair.appRequirement()['aios-app'] ?? '';
     return { action, app: appVersion, required, installed: installed ?? '', appNeeds: want && versionBelow(appVersion, want) === true ? want : '' };

@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { publishArgs } from '../core/releaseGate';
-import { parsePairsLine, resolvePairs, versionBelow, frameworkBelow, pairDecision, updateFrameworkCommand, type PairInput } from '../core/frameworkPair';
+import { parsePairsLine, resolvePairs, versionBelow, frameworkBelow, pairDecision, updateFrameworkCommand, remoteTags, type PairInput } from '../core/frameworkPair';
 
 const ROOT = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'src', 'test', 'fixtures', 'changelog-pairs.cases.json');
@@ -70,7 +70,7 @@ test('the framework version: dotted numbers of any length, a tag\'s v allowed, u
 });
 
 test('the decision: run once with Automatic updates on, offer otherwise, nothing when on the pair or nothing to bring', () => {
-  const base: PairInput = { requiredFramework: 'v0.8.22', installedFramework: '0.8.21', state: 'available', autoUpdates: true, alreadyRan: false };
+  const base: PairInput = { requiredFramework: 'v0.8.22', installedFramework: '0.8.21', state: 'available', autoUpdates: true, alreadyRan: false, requiredReleased: true };
   assert.equal(pairDecision(base), 'run');
   assert.equal(pairDecision({ ...base, alreadyRan: true }), 'offer', 'once per App version, then the pill offers it');
   assert.equal(pairDecision({ ...base, autoUpdates: false }), 'offer', 'Automatic updates off: one click, nothing behind the operator');
@@ -80,6 +80,33 @@ test('the decision: run once with Automatic updates on, offer otherwise, nothing
   for (const state of ['up-to-date', 'unknown', 'testing']) {
     assert.equal(pairDecision({ ...base, state }), 'none', `${state}: nothing to bring (or a testing branch an update would pull back)`);
   }
+});
+
+test('from the review: the one automatic run waits until the required framework release is published', () => {
+  /* main can move (state 'available') before v0.8.22 exists. Running then would bring 0.8.21.x, record the run, and leave
+     the operator with only the pill once v0.8.22 lands. So no run, and no pair pill, until the tag is on the remote. */
+  const base: PairInput = { requiredFramework: 'v0.8.22', installedFramework: '0.8.21', state: 'available', autoUpdates: true, alreadyRan: false, requiredReleased: false };
+  assert.equal(pairDecision(base), 'none', 'not published: nothing for the pair to bring');
+  assert.equal(pairDecision({ ...base, autoUpdates: false }), 'none');
+  assert.equal(pairDecision({ ...base, requiredReleased: true }), 'run', 'published: the run');
+  const tags = remoteTags([
+    '0123456789abcdef0123456789abcdef01234567\tHEAD',
+    '0123456789abcdef0123456789abcdef01234567\trefs/heads/main',
+    'aaaaaaa0123456789abcdef0123456789abcdef\trefs/tags/v0.8.21',
+    'bbbbbbb0123456789abcdef0123456789abcdef\trefs/tags/v0.8.22^{}',
+    'ref: refs/heads/main\tHEAD',
+  ].join('\n'));
+  assert.deepEqual([...tags].sort(), ['v0.8.21', 'v0.8.22'], 'tags, a peeled ^{} folded into its tag, no heads');
+  const aios = fs.readFileSync(path.join(ROOT, 'src', 'main', 'aios.ts'), 'utf8');
+  assert.match(aios, /lastRemoteTags = remoteTags\(stdout\);/, 'read from the update check\'s own ls-remote: no second network call');
+  const host = fs.readFileSync(path.join(ROOT, 'src', 'main', 'panelHost.ts'), 'utf8');
+  assert.match(host, /requiredReleased: aios\.frameworkTagPublished\(required\) === true,/, 'unknown (no answer yet) counts as not published');
+});
+
+test('from the review: a run that cannot be recorded on disk is still recorded for this launch', () => {
+  const m = fs.readFileSync(path.join(ROOT, 'src', 'main', 'frameworkPair.ts'), 'utf8');
+  assert.match(m, /export function markRan\(appVersion: string\): void \{\n  ranThisLaunch\.add\(appVersion\);/, 'memory first, before the write that can fail');
+  assert.match(m, /export function ranFor\(appVersion: string\): boolean \{\n  if \(ranThisLaunch\.has\(appVersion\)\) return true;/);
 });
 
 test('the App declares the framework it pairs with, a release tag, shipped in package.json', () => {
@@ -109,6 +136,10 @@ test('the command pre-answers nothing', () => {
 });
 
 test('LIVE: a fake framework update asks the hold\'s question; after the App\'s command, it is still waiting and nothing was typed', { skip: process.platform === 'win32' || !fs.existsSync('/bin/zsh') }, async () => {
+  /* What this proves, and what it does not (from the review): it types updateFrameworkCommand('claude') into a real zsh
+     and shows the command itself answers nothing. It does NOT drive the App's routeCommand path, so it cannot catch the
+     App typing something extra; that half is the source pins in 'the self-update path is the pill's path' above, which
+     forbid any send or pty write to the update session. */
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pty = require('node-pty') as typeof import('node-pty');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-pair-'));
@@ -150,7 +181,9 @@ test('LIVE: a fake framework update asks the hold\'s question; after the App\'s 
 test('the beta goes public as a pre-release, never latest; a release as latest; anything else is refused', () => {
   assert.deepEqual(publishArgs('v0.18.1'), ['release', 'edit', 'v0.18.1', '--draft=false', '--latest']);
   assert.deepEqual(publishArgs('v0.18.2-beta.1'), ['release', 'edit', 'v0.18.2-beta.1', '--draft=false', '--prerelease', '--latest=false']);
-  for (const bad of ['0.18.1', 'v0.18', 'v0.18.1 --latest', 'v0.18.2-beta.1;x', 'core-v0.1.0', '']) assert.equal(publishArgs(bad), null, JSON.stringify(bad));
+  for (const bad of ['0.18.1', 'v0.18', 'v0.18.1 --latest', 'v0.18.2-beta.1;x', 'core-v0.1.0', '', 'v0.18.2-rc1', 'v0.18.1-hotfix', 'v0.18.2-beta', 'v0.18.2-beta.x']) {
+    assert.equal(publishArgs(bad), null, JSON.stringify(bad));   // from the review: only -beta.N is a pre-release
+  }
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'release-gate.mjs'), 'utf8');
   assert.match(gate, /const publish = publishArgs\(tag\);\nif \(!publish\) \{/, 'refused before anything is read');
   assert.match(gate, /execFileSync\('gh', publish, \{ stdio: 'inherit' \}\);/);
@@ -174,4 +207,30 @@ test('a beta build names its update feed latest*.yml, the names the gate require
   for (const k of ['detectUpdateChannel', 'generateUpdatesFilesForAllChannels', 'channel']) assert.equal(pkg.build[k], undefined, `build.${k} unset`);
   const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8')) as { packages: Record<string, { version: string }> };
   assert.equal(lock.packages['node_modules/app-builder-lib'].version, '26.15.2', 'the builder the measurement was made with (npm ci installs exactly this)');
+});
+
+test('from the review: a stable cut after a beta compares its notes with the last release, never with its own beta (LIVE git)', () => {
+  /* `git tag --sort=-v:refname` puts v0.18.2-beta.1 above v0.18.2. This runs the real scripts/check-whatsnew.mjs in a
+     scratch repo holding a release (v0.18.1, older copy) and a beta (v0.18.2-beta.1, this copy), at version 0.18.2. */
+  const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-whatsnew-'));
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { cwd: dir, stdio: 'pipe' });
+  const locales = ['en', 'es', 'pt-br', 'el', 'fr'];
+  const write = (version: string, sub: string) => {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version }));
+    fs.mkdirSync(path.join(dir, 'src', 'i18n', 'locales'), { recursive: true });
+    for (const l of locales) fs.writeFileSync(path.join(dir, 'src', 'i18n', 'locales', `${l}.json`), JSON.stringify({ 'whatsnew.for': version, 'whatsnew.sub': `${sub} ${l}` }));
+  };
+  const run = () => { try { return { ok: true, out: String(execFileSync('node', [path.join(ROOT, 'scripts', 'check-whatsnew.mjs')], { cwd: dir, stdio: 'pipe' })) }; }
+    catch (e) { return { ok: false, out: String((e as { stderr?: Buffer }).stderr ?? e) }; } };
+  try {
+    git('init', '-q');
+    write('0.18.1', 'old'); git('add', '-A'); git('commit', '-qm', 'r'); git('tag', 'v0.18.1');
+    write('0.18.2-beta.1', 'new'); git('add', '-A'); git('commit', '-qm', 'b'); git('tag', 'v0.18.2-beta.1');
+    write('0.18.2', 'new'); git('add', '-A'); git('commit', '-qm', 's');
+    const r = run();
+    assert.equal(r.ok, true, `the stable cut passes: it compared with v0.18.1, not its beta. ${r.out}`);
+    write('0.18.2', 'old'); const stale = run();
+    assert.equal(stale.ok, false, 'and the check still bites: notes identical to v0.18.1 are refused');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
