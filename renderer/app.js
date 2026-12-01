@@ -2028,7 +2028,6 @@ function adoptUnidentified(m) {
     if (a.pane == null || !a.id) continue;
     const p = panes.get(a.pane);
     if (!p || p.kind !== 'term' || p.exited || p.sessionId) continue;
-    if (!p.isSession) p.adoptedShell = true;   // #261: the operator's own shell, which a kill must not close while it is in use
     p.sessionId = a.id;
     p.isSession = true;
     /* (no chat-skin call here: sessionRestore.test.ts runs this function in isolation, and chatSkinTick
@@ -4824,7 +4823,9 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);
   attachPaneDropTarget(p, id);   // any pane is a split drop target
   const snap = background ? snapshotFocus() : null;
@@ -8272,6 +8273,16 @@ const paneOf = (name, id) => {
   return name && !ambiguous(name) ? byName(name) : undefined;
 };
 
+/* A session pane that does not hold its registry id yet: a fresh spawn the poll has not bound (no sessionId), or one whose id has
+   left the registry because /clear or /resume replaced the session inside the same claude (followRotatedId catches up on the next
+   pulse). The operator's own shell is never one: its kill goes by id, through the idle check. */
+function awaitingId(id, q) {
+  if (!q || q.kind !== 'term' || !q.isSession || q.exited || q.plainShell) return false;
+  if (!q.sessionId) return true;
+  const alive = (pulse.lastRunning && (pulse.lastRunning.alive || pulse.lastRunning.running)) || [];
+  return rotateInFlight.has(id) || !alive.some((a) => a.id === q.sessionId);
+}
+
 /* The tabs a finished session of that name left behind: its Claude is gone, a shell remains, and the
    tab is now called "<name> (ended)". A tab that became a session again is not one of them. */
 function tabsLeftBy(name) {
@@ -8299,10 +8310,14 @@ async function closeTabsByName(m) {
     /* #261: with a session id, the id alone decides: no pane holds it means nothing here to close. A
        name fallback could return an operator's own terminal that merely shares the name. Without an id,
        only a real session pane is closed at once; any other name match is left alone. */
+    /* From the review: an id no pane holds YET still names a session here when its pane has not caught up: a fresh spawn the
+       poll has not bound (about 2 s), or a /clear or /resume before followRotatedId moves the pane. Only then, and only for an
+       unambiguous name on a session pane that is not the operator's own shell (awaitingId), does the name decide. */
+    const byId = m.id ? [...panes.entries()].find(([, q]) => q.kind === 'term' && q.sessionId === m.id) : undefined;
     const hit = m.id
-      ? [...panes.entries()].find(([, q]) => q.kind === 'term' && q.sessionId === m.id)
+      ? byId || (() => { if (ambiguous(m.name)) return undefined; const h = byName(m.name); return h && awaitingId(h[0], panes.get(h[0])) ? h : undefined; })()
       : (() => { const h = byName(m.name); return h && panes.get(h[0]).isSession ? h : undefined; })();
-    if (hit && panes.get(hit[0]).adoptedShell) {
+    if (hit && panes.get(hit[0]).plainShell) {
       /* #261: a session typed by hand into a plain terminal tab, adopted by the App. The tab is the
          operator's shell, so it takes the same idle check as a tab an ended session left: wait (up to
          ~5 s) for the killed claude to leave it, then close it only when nothing runs there. */

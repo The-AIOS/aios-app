@@ -9,8 +9,8 @@ import * as fs from 'node:fs';
 const app = fs.readFileSync('renderer/app.js', 'utf8');
 const fnSrc = (name: string): string => new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`).exec(app)![0];
 
-type Pane = { kind: string; name: string; isSession?: boolean; exited?: boolean; sessionId?: string; adoptedShell?: boolean; endedName?: string | null };
-function world(tabs: Record<number, Pane>, answers: (number | null)[]) {
+type Pane = { kind: string; name: string; isSession?: boolean; exited?: boolean; sessionId?: string; plainShell?: boolean; endedName?: string | null };
+function world(tabs: Record<number, Pane>, answers: (number | null)[], alive: string[] = [], rotating: number[] = []) {
   const panes = new Map<number, Pane>(Object.entries(tabs).map(([k, v]) => [Number(k), v]));
   const closedIds: number[] = []; const reports: unknown[] = []; let asked = 0;
   const byName = (name: string, id?: string) => {
@@ -22,12 +22,14 @@ function world(tabs: Record<number, Pane>, answers: (number | null)[]) {
     busCloseResult: (...a: unknown[]) => { reports.push(a); },
     ptyBusy: async (ids: number[]) => { const c = answers[Math.min(asked++, answers.length - 1)]; return Object.fromEntries(ids.map((i) => [i, c === null ? null : { shell: 900 + i, child: c }])); },
   } };
-  const fns = new Function('panes', 'byName', 'ambiguous', 'closePane', 'toast', 't', 'window',
-    `${fnSrc('tabsLeftBy')}\n${fnSrc('closeTabsByName')}\nreturn { closeTabsByName };`)(
-    panes, byName, () => false, (id: number) => { closedIds.push(id); panes.delete(id); }, () => undefined, (k: string) => k, window) as { closeTabsByName(m: { name: string; id?: string; ask?: string }): Promise<void> };
+  const pulse = { lastRunning: { alive: alive.map((id) => ({ id })) } };
+  const ambiguous = (name: string) => [...panes.values()].filter((p) => p.kind === 'term' && p.name === name && !p.exited).length > 1;
+  const fns = new Function('panes', 'byName', 'ambiguous', 'closePane', 'toast', 't', 'window', 'pulse', 'rotateInFlight',
+    `${fnSrc('awaitingId')}\n${fnSrc('tabsLeftBy')}\n${fnSrc('closeTabsByName')}\nreturn { closeTabsByName };`)(
+    panes, byName, ambiguous, (id: number) => { closedIds.push(id); panes.delete(id); }, () => undefined, (k: string) => k, window, pulse, new Set(rotating)) as { closeTabsByName(m: { name: string; id?: string; ask?: string }): Promise<void> };
   return { ...fns, closedIds, reports, get asked() { return asked; } };
 }
-const adopted = (sid: string): Pane => ({ kind: 'term', name: 'zsh', isSession: true, sessionId: sid, adoptedShell: true });
+const adopted = (sid: string): Pane => ({ kind: 'term', name: 'zsh', isSession: true, sessionId: sid, plainShell: true });
 
 test('the kill finds an adopted session by its id, not its tab name, and closes the shell once claude has left it', async () => {
   const w = world({ 1: adopted('s-1'), 2: { kind: 'term', name: 'zsh', isSession: false } }, [4242, 4242, 0]);
@@ -58,10 +60,55 @@ test('a session the App started (not adopted) closes straight away, as before', 
   assert.equal(w.asked, 0, 'no question asked about its shell');
 });
 
-test('the wiring: main sends the session id with the kill; adoption marks a plain shell', () => {
+test('the wiring: main sends the session id with the kill; a pane launched as a shell is marked at launch', () => {
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   assert.match(bus, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, id: t \? t\.sessionId : undefined, ask \}\);/);
-  assert.match(app, /if \(!p\.isSession\) p\.adoptedShell = true;[^\n]*\n\s*p\.sessionId = a\.id;\n\s*p\.isSession = true;/);
+  /* Moved from adoptUnidentified (review): decided by what the tab was launched with, so the title path is covered too. */
+  assert.match(app, /isSession: paneIsClaude\(cmd\), plainShell: !paneIsClaude\(cmd\),/);
+  assert.doesNotMatch(app, /adoptedShell/, 'no second, path-dependent flag left');
+});
+
+test('THE TITLE PATH: a plain tab bound by its title (`claude --name designer` typed by hand) is still the operator\'s shell', async () => {
+  /* The title listener binds it first: isSession, sessionId and the session's name on the tab, and adoptUnidentified never runs
+     for it. Launched as a shell, so plainShell; a kill waits for claude to leave and closes only an idle shell. */
+  const w = world({ 1: { kind: 'term', name: 'designer', isSession: true, sessionId: 's-7', plainShell: true } }, [4242, 0], ['s-7']);
+  await w.closeTabsByName({ name: 'designer', id: 's-7', ask: 'b1' });
+  assert.equal(w.asked, 2, 'it asked about the shell instead of closing it at once');
+  assert.deepEqual(w.closedIds, [1], 'and closed it once claude had left');
+  const v = world({ 1: { kind: 'term', name: 'designer', isSession: true, sessionId: 's-7', plainShell: true } }, [777], ['s-7']);
+  await v.closeTabsByName({ name: 'designer', id: 's-7', ask: 'b2' });
+  assert.deepEqual(v.closedIds, [], 'something else running in the operator\'s shell: it stays');
+});
+
+test('A FRESH SPAWN: the kill\'s id is on no pane yet, and the session pane of that name has no id: it closes', async () => {
+  const w = world({ 1: { kind: 'term', name: 'worker', isSession: true } }, [0]);
+  await w.closeTabsByName({ name: 'worker', id: 's-new', ask: 'c1' });
+  assert.deepEqual(w.closedIds, [1]);
+  assert.equal(w.asked, 0);
+});
+
+test('/CLEAR OR /RESUME: the pane still holds the id that left the registry: it closes; a pane whose id is live does not', async () => {
+  const w = world({ 1: { kind: 'term', name: 'worker', isSession: true, sessionId: 's-old' } }, [0], ['s-other']);
+  await w.closeTabsByName({ name: 'worker', id: 's-new', ask: 'c2' });
+  assert.deepEqual(w.closedIds, [1], 'its id is no longer registered: mid-rotation');
+  const r = world({ 1: { kind: 'term', name: 'worker', isSession: true, sessionId: 's-old' } }, [0], ['s-old'], [1]);
+  await r.closeTabsByName({ name: 'worker', id: 's-new', ask: 'c3' });
+  assert.deepEqual(r.closedIds, [1], 'followRotatedId is asking about it right now');
+  const v = world({ 1: { kind: 'term', name: 'worker', isSession: true, sessionId: 's-live' } }, [0], ['s-live']);
+  await v.closeTabsByName({ name: 'worker', id: 's-new', ask: 'c4' });
+  assert.deepEqual(v.closedIds, [], 'a live session that merely shares the name is another session');
+});
+
+test('the name fallback never reaches the operator\'s shell, an ended tab, or an ambiguous name', async () => {
+  const w = world({ 1: { kind: 'term', name: 'worker', isSession: true, plainShell: true } }, [0]);
+  await w.closeTabsByName({ name: 'worker', id: 's-new', ask: 'd1' });
+  assert.deepEqual(w.closedIds, [], 'a plain shell is reached by id only');
+  const x = world({ 1: { kind: 'term', name: 'worker', isSession: false } }, [0]);
+  await x.closeTabsByName({ name: 'worker', id: 's-new', ask: 'd2' });
+  assert.deepEqual(x.closedIds, [], 'not a session pane');
+  const y = world({ 1: { kind: 'term', name: 'worker', isSession: true }, 2: { kind: 'term', name: 'worker', isSession: true } }, [0]);
+  await y.closeTabsByName({ name: 'worker', id: 's-new', ask: 'd3' });
+  assert.deepEqual(y.closedIds, [], 'two of that name: neither');
 });
 
 test('a kill whose id matches no pane here never falls back to a same-named terminal', async () => {
