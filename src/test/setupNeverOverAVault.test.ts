@@ -26,12 +26,13 @@ test('no framework path set: Setup goes to ~/aios, as for every newcomer', () =>
 test('a framework path set on purpose is where Setup goes, even when it does not exist; never ~/aios', () => {
   const real = path.join(home, 'aios');
   const w = world({ [real]: 3 }, [path.join(real, 'CLAUDE.md'), path.join(real, 'hooks', 'context', 'whoami')]);
-  assert.deepEqual(planSetupCwd({ configured: '/tmp/aios-test-copy', home, ...w }), { dir: '/tmp/aios-test-copy' });
+  /* path.resolve: a configured absolute path is resolved, so on Windows /tmp/… is D:\tmp\… (the Windows leg caught it). */
+  assert.deepEqual(planSetupCwd({ configured: '/tmp/aios-test-copy', home, ...w }), { dir: path.resolve('/tmp/aios-test-copy') });
   assert.deepEqual(planSetupCwd({ configured: '~/dev/aios-scratch', home, ...w }), { dir: path.join(home, 'dev/aios-scratch') }, '~ is the home folder');
 });
 
 test('fail closed: any non-empty folder that is not a real framework is refused, in one sentence naming it', () => {
-  const d = '/Users/op/Notes';
+  const d = path.resolve('/Users/op/Notes');   // as planSetupCwd resolves it, on every platform
   for (const [what, w] of [
     ['an Obsidian vault', world({ [d]: 4, [path.join(d, '.obsidian')]: 3 })],
     ['a vault with its own CLAUDE.md (CLAUDE.md alone is not a framework)', world({ [d]: 5, [path.join(d, '.obsidian')]: 3 }, [path.join(d, 'CLAUDE.md')])],
@@ -40,13 +41,13 @@ test('fail closed: any non-empty folder that is not a real framework is refused,
   ] as const) {
     const r = planSetupCwd({ configured: d, home, ...w });
     assert.ok('refused' in r, `${what}: ${JSON.stringify(r)}`);
-    assert.match((r as { refused: string }).refused, /\/Users\/op\/Notes/);
+    assert.ok((r as { refused: string }).refused.includes(d), (r as { refused: string }).refused);
   }
   assert.deepEqual(planSetupCwd({ configured: d, home, ...world({ [d]: 0 }) }), { dir: d }, 'an empty folder is fine');
 });
 
 test('a path that exists but is not a folder is refused, never passed on to a failing mkdir', () => {
-  const f = '/Users/op/aios-file';
+  const f = path.resolve('/Users/op/aios-file');
   const r = planSetupCwd({ configured: f, home, isDir: () => false, exists: (p: string) => p === f, entries: () => 0 });
   assert.ok('refused' in r, JSON.stringify(r));
   assert.match((r as { refused: string }).refused, /aios-file/);
