@@ -81,7 +81,7 @@ test('the wiring: main refuses before it creates or trusts anything, and both Se
 });
 
 /* ── From the review: `~` is one folder everywhere, and an interrupted first Setup can be resumed ── */
-import { expandHome } from '../core/homePath';
+import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 
 test('`~`, `~/x` and, on Windows, `~\\x` are the home folder; anything else is resolved as given', () => {
   assert.equal(expandHome('~', '/Users/op', 'darwin'), '/Users/op');
@@ -110,4 +110,33 @@ test('frameworkRoot() reads `~/dev/aios` from Settings as the same folder Setup 
     }
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('an interrupted first Setup is resumed: a clone of the framework that stopped early, or only `.claude/`', () => {
+  const d = path.resolve('/Users/op/aios');
+  const git = path.join(d, '.git', 'config');
+  const cfg = (url: string) => `[core]\n\tbare = false\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+  const plan = (files: Record<string, string>, names: string[]) => planSetupCwd({
+    configured: d, home, isDir: (p) => p === d, exists: (p) => p === d || p in files, entries: () => names.length,
+    readText: (p) => files[p], names: () => names,
+  });
+  for (const url of ['https://github.com/The-AIOS/aios.git', 'https://github.com/the-aios/aios', 'git@github.com:The-AIOS/aios.git', 'ssh://git@github.com/The-AIOS/aios.git']) {
+    assert.deepEqual(plan({ [git]: cfg(url) }, ['.git']), { dir: d }, url);
+  }
+  assert.deepEqual(plan({}, ['.claude']), { dir: d }, 'only an "allow always" left behind');
+  for (const [what, files, names] of [
+    ['a clone of the App, not the framework', { [git]: cfg('https://github.com/The-AIOS/aios-app.git') }, ['.git']],
+    ['someone\'s fork', { [git]: cfg('https://github.com/someone/aios.git') }, ['.git']],
+    ['a vault with its own repo', { [git]: cfg('git@github.com:op/notes.git') }, ['.git', '.obsidian', 'Daily']],
+    ['.claude beside notes', {}, ['.claude', 'notes.md']],
+  ] as const) {
+    assert.ok('refused' in plan(files as Record<string, string>, [...names]), what);
+  }
+});
+
+test('origin is read from .git/config, and only the framework repository counts', () => {
+  assert.equal(originUrl('[remote "upstream"]\n\turl = a\n[remote "origin"]\n\turl = https://github.com/The-AIOS/aios.git\n'), 'https://github.com/The-AIOS/aios.git');
+  assert.equal(originUrl('[core]\n'), '');
+  for (const u of ['https://github.com/The-AIOS/aios-glass.git', 'https://evil.com/The-AIOS/aios.git', 'https://github.com/The-AIOS/aios.git.evil', ''])
+    assert.equal(isFrameworkRemote(u), false, u);
 });

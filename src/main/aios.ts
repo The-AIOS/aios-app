@@ -1,4 +1,4 @@
-import { expandHome } from '../core/homePath';
+import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 import { freshness, parseLsRemote } from '../core/freshness';
 import { quoteFor } from '../core/spawnShell';
 import { nudgeShort } from '../core/nudgeCommand';
@@ -3557,6 +3557,8 @@ export type SetupCwdPlan = { dir: string } | { refused: string };
 export function planSetupCwd(o: {
   configured: string | undefined; home: string;
   isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
+  /** A file's text, or undefined (read for `.git/config`). */ readText?: (p: string) => string | undefined;
+  /** A folder's entry names (`.DS_Store` aside). */ names?: (p: string) => string[];
 }): SetupCwdPlan {
   const c = (o.configured ?? '').trim();
   const target = c ? expandHome(c, o.home) : path.join(o.home, 'aios');
@@ -3564,7 +3566,16 @@ export function planSetupCwd(o: {
   if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
   const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
     && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
-  return isFramework ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+}
+
+/* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
+   Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
+   origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
+function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+  const names = o.names?.(target) ?? [];
+  return names.length > 0 && names.every((n) => n === '.claude');
 }
 
 export function prepareSetupCwd(): string | { refused: string } {
@@ -3573,6 +3584,8 @@ export function prepareSetupCwd(): string | { refused: string } {
     isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
     exists: (p) => fs.existsSync(p),
     entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 1; } },   // unreadable is not empty: fail closed
+    readText: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
+    names: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store'); } catch { return ['(unreadable)']; } },
   });
   if ('refused' in plan) return plan;
   try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
