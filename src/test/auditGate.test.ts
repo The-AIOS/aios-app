@@ -2,7 +2,8 @@
  * The release audit gate (Shipment 02): High or above in what the App ships stops a release.
  *
  * `npm audit --omit=dev` covers the runtime tree, but Electron is a devDependency here, so it never sees the runtime every
- * window runs on. Measured on the 0.18.0 lockfile: that command passed while the full audit listed Electron 42.4.0 at high.
+ * window runs on. Measured on the 0.18.0 lockfile: both halves fail there. The first for js-yaml 4.2.0, which the registry rates
+ * high (cleared by the override); only the second names Electron 42.4.0's advisories, which the first cannot see.
  * So scripts/audit-shipped.mjs reads the full audit and fails on Electron itself; its decision is src/core/auditGate.ts.
  */
 import { test } from 'node:test';
