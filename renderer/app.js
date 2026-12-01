@@ -2237,6 +2237,7 @@ function renderPulseRunning(m) {
         continue;                                // pre-id pane, still matching by label
       }
       pane.isSession = false;
+      pane.plainShell = true;   // claude has left: what remains is the operator's shell, and a session started there by hand is theirs (from the review)
       const was = pane.confirmedName;
       /* Whose tab this was. The tab is renamed "<name> (ended)" below, so a later `kill` for that
          session could not find it by name and left it open; closeTabsByName looks here. */

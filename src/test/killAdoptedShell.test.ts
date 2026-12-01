@@ -127,3 +127,11 @@ test('without an id, only a real session pane closes at once; a plain same-named
   await v.closeTabsByName({ name: 'ingest', ask: 'a7' });
   assert.deepEqual(v.closedIds, [1]);
 });
+
+test('from the review: a session that ends leaves the operator\'s shell, so a session started there by hand takes the idle check', () => {
+  /* A claude-launched tab (plainShell false) whose session ended is a shell now. Without this, a claude the operator then
+     starts by hand in it is adopted with plainShell still false, and a kill closes the tab at once, with no idle check. */
+  const i = app.indexOf('      pane.isSession = false;\n');
+  assert.ok(i > 0, 'the liveness pass ends a session here');
+  assert.match(app.slice(i, i + 200), /pane\.isSession = false;\n\s*pane\.plainShell = true;/);
+});
