@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { hasControlChar } from '../core/busPayload';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -117,7 +118,7 @@ export function resolveBusAddDirs(raw: unknown, home: string = os.homedir(), pla
 
 /* Why a path cannot be typed into the pane's shell, or '' when it can. */
 function typedProblem(p: string, platform: string): string {
-  if (/[\u0000-\u001f\u007f]/.test(p)) return 'it contains a control character';
+  if (hasControlChar(p)) return 'it contains a control character';
   if (platform === 'win32' && /['\u2018\u2019\u201a\u201b]/.test(p)) return 'it contains a quote, which cannot be passed safely to PowerShell';
   return '';
 }

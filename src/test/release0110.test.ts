@@ -259,7 +259,7 @@ test('#24 contrast: every text token clears 4.5:1 on every surface, in both them
      disabled controls, which WCAG exempts. Dimmed text uses --faint instead. */
   const NON_TEXT = ['button.tpick::after', '.ribtn.disabled', '.step.locked', '.prow:hover .prowact, .prow.on .prowact', '.xdot.ring',
     '.xroot:hover .xsort, .xsect:hover .xsort, .xrow:hover .xsort', '.pcell.has::after', '.phfix:disabled', '.phtrash:disabled',
-    '.wtag::before', '.mgo:disabled', '.pbemoji', '.tab.dragging', '.dirtymark', '.ovmark', '#dragCaffeine', '.tlabicon'];
+    '.wtag::before', '.mgo:disabled', '.pbemoji', '.tab.dragging', '.prow2.rowdragging', '.dirtymark', '.ovmark', '#dragCaffeine', '.tlabicon'];
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*[^}]*\}/g, '');
   for (const m of plain.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     const o = /(?:^|;)\s*opacity:\s*(0?\.\d+)/.exec(m[2]);
@@ -409,7 +409,7 @@ test('The App waits for the next idle, in order, superseding, aged — and verif
   assert.match(bus, /decideSend\(target, Date\.now\(\) - queuedAt, TIMINGS\.QUEUE_CEILING_MS\)/, 'a live busy target is held to the ceiling, from its FIRST queue time');
   assert.match(bus, /const me = \{ key: path\.basename\(heldPath\), target: sessionKey\(req\.name\), from: req\.from, queuedAt \};\s*const turn = queueTurn\(me, heldSends\(\)\);/);
   assert.match(bus, /for \(const old of supersedes\(me, heldSends\(\)\)\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), old\.key\), me\.key\);/, 'operator test 6.4: the correction retires what it replaces before typing');
-  assert.match(bus, /deliverText = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the stamped text');
+  assert.match(bus, /const stamped = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);[\s\S]{0,400}deliverText = needsPointer\(stamped\) && !needsPointer\(rawDeliver\) \? rawDeliver : stamped;\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the text actually typed (stamped, unless the stamp would cross the limit)');
   assert.match(bus, /heldMs: Date\.now\(\) - firstTypedAt,/, 'a message that queued for hours still gets its whole verification window');
   assert.doesNotMatch(bus, /Date\.now\(\) - claimedAt >= MAX_HOLD_MS/);
   const readme = fs.readFileSync(path.join(ROOT, 'src', 'core', 'inboxReadme.ts'), 'utf8');
@@ -561,6 +561,68 @@ test('blocker 6: tree membership maps pty descendants to session ids (injected p
     const ids = aios.paneSessionIdsFromTree(running, '100 1\n200 100\n300 200\n900 1\n');
     assert.deepEqual([...ids], ['s-a'], 'the grandchild of the pty is in a pane; the unrelated session is not');
   } finally { aios.setPtyPidSource(() => []); }
+});
+
+test('#223: the same walk says WHICH pane each session is under, for the tab (injected ps table)', () => {
+  aios.setPtyPidSource(() => [100, 500]);
+  aios.setPtyPaneLookup((pid) => ({ 100: 7, 500: 9 } as Record<number, number>)[pid]);
+  try {
+    const running = [{ pid: 300, sessionId: 's-a' }, { pid: 600, sessionId: 's-b' }, { pid: 900, sessionId: 's-c' }] as never;
+    const table = '100 1\n200 100\n300 200\n500 1\n600 500\n900 1\n';   // 300 under pty 100 (via its shell), 600 under 500
+    assert.deepEqual([...aios.paneOfSessions(running, table)], [['s-a', 7], ['s-b', 9]],
+      'each session maps to its own pane; the one outside every pty (Terminal.app) maps to none');
+    assert.deepEqual([...aios.paneSessionIdsFromTree(running, table)].sort(), ['s-a', 's-b'],
+      'and the panel\'s membership is the same walk read the other way');
+  } finally { aios.setPtyPidSource(() => []); aios.setPtyPaneLookup(() => undefined); }
+});
+
+/* #226, after #223: `session:under` was still a second method. It ran its own `ps` over EVERY registered session, while the
+   panel's walk counts operator sessions only, so the two could disagree about one pane. It now reads the panel's walk. */
+const op = (pid: number, sessionId: string, name: string, entrypoint = 'cli', kind = 'interactive') => ({ pid, sessionId, name, kind, entrypoint }) as never;
+test('session:under answers from the panel\'s walk: a session with an sdk child under one pane is still that session', () => {
+  aios.setPtyPidSource(() => [100, 500, 700]);
+  aios.setPtyPaneLookup((pid) => ({ 100: 7, 500: 9, 700: 11 } as Record<number, number>)[pid]);
+  try {
+    /* pane 7: a session (300) that started `claude -p` (350, sdk-cli) from a hook: two registered pids under one pty.
+       pane 9: only a headless run under it. pane 11: two operator sessions, one inside the other. 900: in no pane. */
+    const running = [op(300, 's-a', 'build'), op(350, 's-hook', 'build-1a', 'sdk-cli'), op(600, 's-sdk', 'review', 'sdk-py'),
+      op(800, 's-outer', 'outer'), op(850, 's-inner', 'inner'), op(900, 's-out', 'elsewhere')] as never;
+    const table = '100 1\n200 100\n300 200\n350 300\n500 1\n600 500\n700 1\n800 700\n850 800\n900 1\n';
+    assert.deepEqual(aios.sessionsUnderPanes([7, 9, 11, 42], running, table), { 7: { name: 'build', id: 's-a', pid: 300 } },
+      'pane 7 is the operator\'s session, as the panel says; a pane holding only a headless run binds to nothing; two operator sessions under one pty stay unanswered; an unknown pane is ignored');
+    assert.deepEqual([...aios.paneOfSessions((running as unknown as Array<{ kind: string; entrypoint: string }>).filter(aios.isOperatorSession) as never, table)], [['s-a', 7]],
+      'and that is exactly what the panel\'s rows carry: one method, read both ways');
+    assert.deepEqual(aios.sessionsUnderPanes([9], running, table), {}, 'asking only about the headless pane answers nothing');
+    /* Two processes, one session id (a resume of a session still live in another pane): each pane gets its own process. */
+    assert.deepEqual(aios.sessionsUnderPanes([7, 9], [op(300, 's-same', 'build'), op(600, 's-same', 'build')] as never, table),
+      { 7: { name: 'build', id: 's-same', pid: 300 }, 9: { name: 'build', id: 's-same', pid: 600 } });
+  } finally { aios.setPtyPidSource(() => []); aios.setPtyPaneLookup(() => undefined); }
+});
+
+test('session:under has no walk of its own', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'main.ts'), 'utf8');
+  const handler = main.slice(main.indexOf("ipcMain.handle('session:under'"), main.indexOf("ipcMain.handle('claude:permissionModes'"));
+  assert.match(handler, /aios\.sessionsUnderPanes\(/, 'the handler asks the shared walk');
+  assert.doesNotMatch(handler, /sessionPidsUnder|listRunningAgents|ptys\.get/, 'no `ps` and no registry read of its own: that was the second method');
+  const core = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'aios.ts'), 'utf8');
+  assert.match(core, /export function sessionsUnderPanes[\s\S]{0,700}?const ops = running\.filter\(isOperatorSession\);[\s\S]{0,600}?walkTree\(ops, procTable\)/,
+    'the same input the panel walks (operator sessions), so the memoized walk is reused');
+});
+
+test('/clear: the same pid under a new session id is answered at once, not after the walk\'s cache expires', async () => {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { stdio: 'ignore' });
+  aios.setPtyPidSource(() => [process.pid]);   // this test process plays the pty; the child is the session under it
+  aios.setPtyPaneLookup((pid) => (pid === process.pid ? 3 : undefined));
+  try {
+    await aios.refreshProcTable();   // Windows reads the table in the background (#131)
+    const pid = child.pid as number;
+    assert.deepEqual(aios.sessionsUnderPanes([3], [op(pid, 's-before', 'build')] as never), { 3: { name: 'build', id: 's-before', pid } }, 'control: found, and now memoized');
+    /* `/clear` replaces the session inside the running process: same pid, same pty, new id. The walk was memoized by pid alone,
+       so for 1.5 s it kept answering the id that no longer exists, and followRotatedId read that as "nothing changed". */
+    assert.deepEqual(aios.sessionsUnderPanes([3], [op(pid, 's-after', 'build')] as never), { 3: { name: 'build', id: 's-after', pid } });
+    assert.deepEqual([...aios.paneOfSessions([op(pid, 's-after', 'build')] as never)], [['s-after', 3]], 'the panel\'s row finds its pane on the same pulse too');
+  } finally { aios.setPtyPidSource(() => []); aios.setPtyPaneLookup(() => undefined); child.kill(); }
 });
 
 test('blocker 6: "(ended)" is judged against every registered session, not the filtered panel list', () => {

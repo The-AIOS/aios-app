@@ -2,7 +2,7 @@ import { usageChip, type ToolUsage } from '../core/toolUse';
 import { UsageReader } from '../core/usageReader';
 import { fsUsageIo } from './usageIo';
 import { latestSwitches, switchParts, type ModelSwitch } from '../core/modelSwitch';
-import { parseProgramStatus, overlayProgramStatus, type ProgramStatus } from '../core/programStatus';
+import { noteProgramStatus, forgetEndedSessions, effectiveSessions } from './sessionStatus';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -319,16 +319,9 @@ export class PanelHost {
     ]).catch(() => null);
   }
 
-  /** The latest OSC 7501 status per session id, as reported by the renderer. */
-  private readonly programStatus = new Map<string, ProgramStatus>();
-
+  /** A terminal's OSC 7501 status, as reported by the renderer. Kept in ./sessionStatus, the one store every list reads. */
   setProgramStatus(sessionId: string, data: string, at: number): void {
-    const id = String(sessionId || '').trim();
-    if (!id) return;
-    const s = parseProgramStatus(data, Number(at) || Date.now());
-    if (s === null || s === 'query') return;
-    if (s === 'clear') this.programStatus.delete(id); else this.programStatus.set(id, s);
-    this.postRunning();   // the point of the signal is that it is immediate — don't wait for the 2s poll
+    if (noteProgramStatus(sessionId, data, at)) this.postRunning();   // the point of the signal is that it is immediate — don't wait for the 2s poll
   }
 
   /** The model-switch log, re-read only when it changed. */
@@ -347,6 +340,8 @@ export class PanelHost {
   /** What each session used. The shared reader (core/usageReader) reads ASYNC, bounded per
    *  tick, prunes ended sessions and byte-splits at newlines (review should-fix 17). */
   private usage = new UsageReader(fsUsageIo);
+  /** The "framework sends no thresholds" line, said once per run. */
+  private toldNoSwapRule = false;
   /** Sessions already reported as "waiting but outside scope", so each is said once. */
   private toldHiddenWaiting = new Set<string>();
   /* A session the operator is waiting on that the scope filter HID never notifies — the
@@ -366,12 +361,18 @@ export class PanelHost {
 
   postRunning(): void {
     const registry = aios.listOperatorSessions();   // never a daemon spare
-    for (const id of this.programStatus.keys()) if (!registry.some((a) => a.sessionId === id)) this.programStatus.delete(id);
-    const running = overlayProgramStatus(registry, this.programStatus);
+    forgetEndedSessions(aios.listRunningAgents().map((a) => a.sessionId));   // every registered session: keep-awake reads ones the scope filter hides
+    const running = effectiveSessions(registry);
     lastShownStatuses = running.map((a) => a.status);
     this.attention.tick(running, aios.shellSettings().attention);
     try { this.onRunning?.(running); } catch { /* a listener never stops the pulse */ }
     const rl = aios.rateLimit();
+    const swap = rl ? aios.swapOfferNow(rl.fiveHourPct, rl.sevenDayPct) : undefined;
+    /* A framework that does not say its thresholds gets no button, as before; said once, so the reason is findable. */
+    if (swap && !swap.ruleKnown && swap.accounts > 1 && !this.toldNoSwapRule) {
+      this.toldNoSwapRule = true;
+      appLog('quota', 'the account answer carries no usable rotation thresholds (an older framework?), so the running card offers no account swap — update the framework to get it');
+    }
     const fwReal = aios.frameworkRoot() ?? '';
     const projOf = (cwd: string): string => {
       if (!cwd) return '';
@@ -382,6 +383,9 @@ export class PanelHost {
     const mem = aios.shellSettings().showMemory ? aios.sessionMemoryMB(running.map((a) => a.pid)) : {};
     const switches = this.modelSwitches();
     this.usage.prune(running.map((a) => a.sessionId));   // the cache follows the running list
+    /* #223: the pane each session runs under, so the TAB binds from the same tree walk the panel's list came from. Same input
+       listOperatorSessions() just walked, so this is its memoized answer, not a second `ps`. */
+    const paneOf = aios.paneOfSessions(aios.listRunningAgents().filter(aios.isOperatorSession));
     this.post({
       type: 'running',
       /* Review blocker 6: liveness ("(ended)") is judged against EVERY registered session,
@@ -396,10 +400,10 @@ export class PanelHost {
         this.noteHiddenWaiting(h, projOf);
         return h.map((a) => ({ name: a.name, id: a.sessionId, status: a.status, proj: projOf(a.cwd) }));
       })(),
-      running: running.map((a) => ({ name: a.name, pid: a.pid, id: a.sessionId, key: sessionKey(a), status: a.status, proj: projOf(a.cwd), startedAt: a.startedAt, updatedAt: a.updatedAt, mem: mem[a.pid], waitingFor: a.waitingFor, statusUpdatedAt: a.statusUpdatedAt, modelSwitch: switchParts(switches.get(a.sessionId), a.startedAt), used: (() => { const u = this.usageFor(a.sessionId); return u ? { chip: usageChip(u), skills: u.skills, agents: u.agents } : undefined; })() })),
+      running: running.map((a) => ({ name: a.name, pid: a.pid, id: a.sessionId, key: sessionKey(a), pane: paneOf.get(a.sessionId), status: a.status, proj: projOf(a.cwd), startedAt: a.startedAt, updatedAt: a.updatedAt, mem: mem[a.pid], waitingFor: a.waitingFor, statusUpdatedAt: a.statusUpdatedAt, modelSwitch: switchParts(switches.get(a.sessionId), a.startedAt), used: (() => { const u = this.usageFor(a.sessionId); return u ? { chip: usageChip(u), skills: u.skills, agents: u.agents } : undefined; })() })),
       quota: rl
-        ? { has: true, fiveHour: rl.fiveHourPct, sevenDay: rl.sevenDayPct, fr: rl.fiveHourResetsAt, sr: rl.sevenDayResetsAt, showSwap: false, to: '' }
-        : { has: false, fiveHour: 0, sevenDay: 0, showSwap: false, to: '' },
+        ? { has: true, fiveHour: rl.fiveHourPct, sevenDay: rl.sevenDayPct, fr: rl.fiveHourResetsAt, sr: rl.sevenDayResetsAt, showSwap: !!swap?.showSwap, to: swap?.to ?? '', pausedUntil: swap?.pausedUntil ?? null }
+        : { has: false, fiveHour: 0, sevenDay: 0, showSwap: false, to: '', pausedUntil: null },
     });
   }
 

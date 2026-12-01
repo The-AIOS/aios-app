@@ -521,7 +521,7 @@ test('PROTOCOL: the bus decisions are byte-identical across both fulfillers', ()
 /* The request BODY, byte-identical for the same reason: contract 2 has both surfaces racing, so a
    request must survive identically whichever one wins. This file carried a comment asking for
    byte-identity and drifted from its sibling anyway — a comment is not a guard. */
-const BUSPAYLOAD_SHA = '874d11d61dc3b8e1';
+const BUSPAYLOAD_SHA = 'f618dddcc50c5e72';
 
 test('PROTOCOL: the request payload is byte-identical across both fulfillers', () => {
   const src = fs.readFileSync('src/core/busPayload.ts', 'utf8');
