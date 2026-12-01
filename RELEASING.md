@@ -141,6 +141,8 @@ What the App does with it, on each framework check:
   the App says so once per required version and points to *Check for AIOS App Updates*. The grammar is
   the framework's (The-AIOS/aios#438); both repos test against one fixture,
   `src/test/fixtures/changelog-pairs.cases.json` here, hash-pinned. Change it in one PR per repo.
+- **There is no beta channel until #294 decides one.** Every release today is a plain `vX.Y.Z`; what follows
+  is what the gate already does if a beta is ever cut, and nothing here asks for one.
 - **A beta (`vX.Y.Z-beta.N`) goes public as a pre-release, never latest** (`scripts/release-gate.mjs`, its
   arguments in `src/core/releaseGate.ts` `publishArgs`), so the stable feed (`releases/latest`) never
   offers it; any other tag shape is refused. Before cutting one, dry-run its feed names:
