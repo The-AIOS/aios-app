@@ -40,3 +40,40 @@ export function frameworkLadder(listOut: string, judgmentLaunch: string | null):
   }
   return out;
 }
+
+/* The ladder's families, strongest first (MODEL-ROUTING: frontier → judgment → scale → fast). */
+const FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'];
+/** `claude-opus-5-5[1m]` → `opus 5-5`: one generation of one family, whatever its context variant. */
+function generation(id: string): string | null {
+  const m = /^claude-([a-z]+)-(\d+(?:-\d+)?)(?:-\d{8})?(\[1m\])?$/.exec(id);
+  return m ? `${m[1]} ${m[2]}` : null;
+}
+function rank(id: string): number {
+  const f = FAMILIES.indexOf((generation(id) ?? '').split(' ')[0]);
+  return (f < 0 ? FAMILIES.length : f) * 2 + (id.endsWith('[1m]') ? 0 : 1);
+}
+
+/**
+ * The picker's list. The current models are the framework's, plus every variant of the same generation the App names
+ * (Opus 5.5 beside Opus 5.5 — 1M context), ranked as the ladder ranks: family strongest first, the 1M-context variant
+ * before the plain one. Then the App's other names (previous generations, and its fallback frontier once the framework
+ * names a newer one) in the App's own order. With no framework answer, the App's list as it is.
+ */
+export function mergeLadder<T extends { label: string; value: string }>(framework: readonly T[], appLadder: readonly T[]): T[] {
+  const all: T[] = [];
+  for (const m of [...framework, ...appLadder]) if (!all.some((o) => o.value === m.value)) all.push(m);
+  const current = new Set(framework.map((m) => generation(m.value)).filter((g): g is string => !!g));
+  const isCurrent = (m: T) => current.has(generation(m.value) ?? '');
+  const ranked = all.filter(isCurrent).map((m, i) => ({ m, i })).sort((a, b) => rank(a.m.value) - rank(b.m.value) || a.i - b.i).map((x) => x.m);
+  return [...ranked, ...all.filter((m) => !isCurrent(m))];
+}
+
+/**
+ * The cached framework ladder after a refresh. A run that failed (null) or gave nothing readable keeps the previous
+ * models, so a timeout never empties a menu that was already showing the current family.
+ */
+export function ladderAfterRefresh<T extends { label: string; value: string }>(previous: readonly T[], listOut: string | null, judgmentLaunch: string | null): { label: string; value: string }[] {
+  if (listOut === null) return [...previous];
+  const next = frameworkLadder(listOut, judgmentLaunch);
+  return next.length ? next : [...previous];
+}

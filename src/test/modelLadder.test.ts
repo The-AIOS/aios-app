@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { frameworkLadder, modelLabel } from '../core/modelLadder';
+import { frameworkLadder, modelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
 
 test('the framework v0.8.21 ladder (real resolve-tier --list output) gives the current family, Fable 5.2 included', () => {
   const list = fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.21.txt', 'utf8');
@@ -36,16 +36,49 @@ test('labels come from the id', () => {
   assert.equal(modelLabel('claude-opus-5'), 'Opus 5');
 });
 
-test('the wiring: modelOptions puts the framework ladder first; the App list holds no current frontier model', () => {
+test('the wiring: modelOptions merges the framework ladder by the ladder\'s rank; a failed refresh keeps the menu; bash is found once', () => {
   const src = fs.readFileSync('src/main/aios.ts', 'utf8');
-  assert.match(src, /export function modelOptions\(\): \{ label: string; value: string \}\[\] \{\s*\n\s*refreshFrameworkLadder\(\);[\s\S]{0,200}const out = \[\.\.\.fwLadder\.models\];\s*\n\s*for \(const m of MODEL_LADDER\) if \(!out\.some/);
+  assert.match(src, /export function modelOptions\(\): \{ label: string; value: string \}\[\] \{\s*\n\s*refreshFrameworkLadder\(\);[\s\S]{0,300}const out = mergeLadder\(fwLadder\.models, MODEL_LADDER\);/);
   assert.match(src, /run\(\['--list'\]\)[\s\S]{0,120}run\(\['--launch-model', 'judgment'\]\)/);
+  const refresh = src.slice(src.indexOf('function refreshFrameworkLadder('), src.indexOf('export function modelOptions('));
+  assert.match(refresh, /models: ladderAfterRefresh\(fwLadder\.models, list, judgment\)/, 'the answer goes through ladderAfterRefresh');
+  assert.doesNotMatch(refresh, /models: \[\]/, 'no failure path empties the menu');
+  assert.match(refresh, /if \(ladderBash === undefined\) ladderBash = resolveBash\(\);/, 'Windows `where bash` runs once, not on every refresh');
   const ladder = src.slice(src.indexOf('const MODEL_LADDER = ['), src.indexOf('];', src.indexOf('const MODEL_LADDER = [')));
   assert.ok(ladder.indexOf("'claude-fable-5-1'") > ladder.indexOf("'claude-haiku-5-5'"), 'Fable 5.1 is listed only as a previous generation');
+});
+
+test('the first picker, before the framework answers, offers the current frontier model first (the fallback)', async () => {
+  const { MODEL_OPTIONS } = await import('../main/aios');
+  const app = MODEL_OPTIONS.filter((m) => m.value);
+  assert.equal(mergeLadder([], app)[0].value, 'claude-fable-5-2');
+});
+
+test('merged in the ladder\'s rank: with v0.8.21, the current generation strongest first, 1M before plain, then the previous', async () => {
+  const { MODEL_OPTIONS } = await import('../main/aios');
+  const app = MODEL_OPTIONS.filter((m) => m.value);
+  const fw = frameworkLadder(fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.21.txt', 'utf8'), 'claude-opus-5-5[1m]');
+  assert.deepEqual(mergeLadder(fw, app).map((m) => m.value), [
+    'claude-fable-5-2', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-sonnet-5-5', 'claude-haiku-5-5',
+    'claude-fable-5-1', 'claude-opus-5[1m]', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001',
+  ]);
+  /* A framework that moves on: its model leads, and the fallback drops to the previous generations. */
+  const next = frameworkLadder('frontier claude-fable-5-3\njudgment <inherit default>\nscale claude-sonnet-5-5\nfast claude-haiku-5-5\n', 'claude-opus-5-5[1m]');
+  const v = mergeLadder(next, app).map((m) => m.value);
+  assert.equal(v[0], 'claude-fable-5-3');
+  assert.ok(v.indexOf('claude-fable-5-2') > v.indexOf('claude-haiku-5-5'), 'the old fallback is a previous generation now');
+});
+
+test('a failed or unreadable refresh keeps the models already shown', () => {
+  const shown = [{ label: 'Fable 5.2', value: 'claude-fable-5-2' }];
+  assert.deepEqual(ladderAfterRefresh(shown, null, null), shown, 'a timeout or error');
+  assert.deepEqual(ladderAfterRefresh(shown, 'garbage\n', null), shown, 'nothing readable');
+  assert.deepEqual(ladderAfterRefresh(shown, 'frontier claude-fable-5-3\n', null).map((m) => m.value), ['claude-fable-5-3'], 'a real answer replaces it');
+  assert.deepEqual(ladderAfterRefresh([], null, null), [], 'and with nothing shown yet, nothing');
 });
 
 test('core/modelLadder.ts is byte-identical with AIOS Glass\'s copy (until the shared package carries it)', async () => {
   const crypto = await import('node:crypto');
   const sha = crypto.createHash('sha256').update(fs.readFileSync('src/core/modelLadder.ts')).digest('hex').slice(0, 16);
-  assert.equal(sha, '889354b5b6f2e214', 'core/modelLadder.ts changed: make the same edit in AIOS Glass and update the pin in both');
+  assert.equal(sha, '0163748cd64d69d5', 'core/modelLadder.ts changed: make the same edit in AIOS Glass and update the pin in both');
 });

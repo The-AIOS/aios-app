@@ -18,7 +18,7 @@ import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { resolveBash } from './resolveBash';
-import { frameworkLadder, modelLabel as coreModelLabel } from '../core/modelLadder';
+import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
 import { readSwapRule, swapOffer, type SwapRule, type SwapOffer } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
@@ -3227,12 +3227,16 @@ const MODEL_LADDER = [
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
      stays at the bottom so an operator pinned to it sees a name, not a raw id. */
+  /* #211, from the review: a FALLBACK for the current frontier model, so the first picker after launch, before the
+     framework has answered, still offers it. The framework's list decides (mergeLadder): once it names a newer one,
+     this entry drops to the previous generations. */
+  { label: 'Fable 5.2', value: 'claude-fable-5-2' },
   { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
   { label: 'Opus 5.5', value: 'claude-opus-5-5' },
   { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
   { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
-  /* #211: the current frontier model comes from the framework (frameworkLadder), never from here;
+  /* #211: the current frontier model is the framework's (the fallback at the top only stands in until it answers);
      Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
   { label: 'Fable 5.1', value: 'claude-fable-5-1' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
@@ -3307,12 +3311,17 @@ export function rankPinnedModel(pinned: string): PinRank {
 const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
 let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
 let fwLadderAsking = false;
+/* Found once per run: on Windows resolveBash() asks `where bash` synchronously, and the picker never waits on that
+   twice (from the review). A bash installed later is found after a restart. */
+let ladderBash: string | null | undefined;
 function refreshFrameworkLadder(): void {
   if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
   const root = frameworkRoot();
-  const bash = resolveBash();
+  if (ladderBash === undefined) ladderBash = resolveBash();
+  const bash = ladderBash;
   const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
-  if (!root || !bash || !rel) { fwLadder = { models: [], at: Date.now() }; return; }
+  /* Every failure keeps what the menu already shows (ladderAfterRefresh); nothing here empties it. */
+  if (!root || !bash || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
   fwLadderAsking = true;
   const hook = path.join(root, rel);
   const run = (args: string[]) => new Promise<string | null>((res) =>
@@ -3320,15 +3329,15 @@ function refreshFrameworkLadder(): void {
   void (async () => {
     const list = await run(['--list']);
     const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
-    fwLadder = { models: list === null ? [] : frameworkLadder(list, judgment), at: Date.now() };
-  })().catch(() => { fwLadder = { models: [], at: Date.now() }; }).finally(() => { fwLadderAsking = false; });
+    fwLadder = { models: ladderAfterRefresh(fwLadder.models, list, judgment), at: Date.now() };
+  })().catch(() => { fwLadder = { models: fwLadder.models, at: Date.now() }; }).finally(() => { fwLadderAsking = false; });
 }
 
 export function modelOptions(): { label: string; value: string }[] {
   refreshFrameworkLadder();
-  /* The framework's current models first, then the App's names for what it does not list. */
-  const out = [...fwLadder.models];
-  for (const m of MODEL_LADDER) if (!out.some((o) => o.value === m.value)) out.push(m);
+  /* The framework's current models and their variants, ranked as the ladder ranks, then the App's names for the
+     previous generations (core/modelLadder mergeLadder, the rule Glass uses too). */
+  const out = mergeLadder(fwLadder.models, MODEL_LADDER);
   const cj = readJson(claudeJsonPath()) as { additionalModelOptionsCache?: unknown };
   const extra = Array.isArray(cj.additionalModelOptionsCache) ? cj.additionalModelOptionsCache : [];
   for (const o of extra) {
