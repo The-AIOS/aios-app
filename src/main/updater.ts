@@ -11,7 +11,7 @@ import { heldSendCount } from './commandBus';
 import { installStep, mayAutoInstall, SAMPLE_MS, NEVER_QUIET_WARN_MS } from '../core/autoInstall';
 import { shouldNotifyUpdate, parseNotified } from '../core/updateNotice';
 import { formatUpdaterLine, shouldRotateUpdaterLog, quitInstallPlan, ownsQuitInstall } from '../core/updaterLog';
-import { updateMode, RELEASES_LATEST_URL } from '../core/updateMode';
+import { updateMode, applyUpdateMode, offerUrl } from '../core/updateMode';
 import { t } from '../i18n';
 
 /**
@@ -139,9 +139,8 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
 
   /* Linux only offers the download (src/core/updateMode.ts): nothing is fetched, nothing installs on quit, and the
      pill opens the releases page. macOS and Windows fetch in the background and install on the next quit. */
-  const mode = updateMode(process.platform);
-  autoUpdater.autoDownload = mode === 'install';                             // fetch in the background…
-  autoUpdater.autoInstallOnAppQuit = mode === 'install' && !ownQuit;         // …install on the next quit (no forced restart)
+  const mode = applyUpdateMode(autoUpdater, process.platform, ownQuit);   // install: fetch in the background, install on the next quit
+  const offered = { version: '' };                                          // offer: the version main last offered, read by openDownload
   ulog('info', mode === 'offer' ? 'updates on this platform: check and offer the download, never install' : 'updates: download and install on quit');
 
   const emit = send;
@@ -166,7 +165,10 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     },
   } as never;
   autoUpdater.on('checking-for-update', () => emit('checking'));
-  autoUpdater.on('update-available', (info) => emit(mode === 'offer' ? 'offer' : 'available', { version: info.version }));
+  autoUpdater.on('update-available', (info) => {
+    if (mode === 'offer') offered.version = String(info.version || '');
+    emit(mode === 'offer' ? 'offer' : 'available', { version: info.version });
+  });
   autoUpdater.on('update-not-available', () => emit('none'));
   autoUpdater.on('download-progress', (p) => emit('progress', { percent: Math.round(p.percent) }));
   autoUpdater.on('update-downloaded', (info) => {
@@ -191,8 +193,14 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     markQuitting(); autoUpdater.quitAndInstall();
   };
   ipcMain.handle('updater:quitAndInstall', install);
-  /* The offered download: the releases page, a fixed address. Nothing from the feed goes into it. */
-  ipcMain.handle('updater:openDownload', () => shell.openExternal(RELEASES_LATEST_URL));
+  /* The offered download: a release page built in core/updateMode.ts from the repository and the version main itself
+     was offered (a plain X.Y.Z, else the latest release page). The renderer passes nothing; https only. */
+  ipcMain.handle('updater:openDownload', () => {
+    const url = offerUrl(offered.version);
+    if (!/^https:\/\//.test(url)) return false;
+    void shell.openExternal(url);
+    return true;
+  });
   unattended.install = install;
 
   if (ownQuit) {

@@ -13,7 +13,9 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { updateMode, RELEASES_LATEST_URL } from '../core/updateMode';
+import * as path from 'node:path';
+import { updateMode, applyUpdateMode, offerUrl, RELEASES_LATEST_URL } from '../core/updateMode';
+import { ownsQuitInstall } from '../core/updaterLog';
 
 const updater = fs.readFileSync('src/main/updater.ts', 'utf8');
 const app = fs.readFileSync('renderer/app.js', 'utf8');
@@ -28,19 +30,25 @@ test('the rule: macOS and Windows install, Linux and anything else only offer', 
   assert.equal(updateMode(''), 'offer');
 });
 
-test('the download page is a fixed address, never built from the feed', () => {
+test('the download page is built here from the repository and a plain version; nothing else from the feed enters it', () => {
+  assert.equal(offerUrl('0.18.2'), 'https://github.com/The-AIOS/aios-app/releases/tag/v0.18.2');
   assert.equal(RELEASES_LATEST_URL, 'https://github.com/The-AIOS/aios-app/releases/latest');
-  const handler = /ipcMain\.handle\('updater:openDownload', [^\n]*\n/.exec(updater);
-  assert.ok(handler, 'main must answer updater:openDownload');
-  assert.match(handler![0], /shell\.openExternal\(RELEASES_LATEST_URL\)/, 'it opens the constant, and takes no argument');
-  assert.doesNotMatch(handler![0], /\(_e|\(e,|version/, 'nothing from the renderer or the feed reaches the address');
+  for (const bad of ['', '0.18.2-beta.1', '0.18.2/../../evil', 'https://evil.example/x', '0.18.2?x=1', ' 0.18', '1.2.3.4', 42, null, undefined]) {
+    assert.equal(offerUrl(bad), RELEASES_LATEST_URL, `${JSON.stringify(bad)} never reaches the address`);
+  }
+  const handler = /ipcMain\.handle\('updater:openDownload', \(\) => \{[\s\S]*?\n {2}\}\);/.exec(updater);
+  assert.ok(handler, 'main answers updater:openDownload, taking nothing from the renderer');
+  assert.match(handler![0], /const url = offerUrl\(offered\.version\);/, 'from the version main itself was offered');
+  assert.match(handler![0], /if \(!\/\^https:\\\/\\\/\/\.test\(url\)\) return false;/, 'https only');
+  assert.match(handler![0], /shell\.openExternal\(url\)/);
+  assert.match(updater, /if \(mode === 'offer'\) offered\.version = String\(info\.version \|\| ''\);/);
 });
 
 test('main: in offer mode nothing downloads, nothing installs on quit, and the event is an offer', () => {
-  assert.match(updater, /const mode = updateMode\(process\.platform\);/);
-  assert.match(updater, /autoUpdater\.autoDownload = mode === 'install';/, 'no background download in offer mode');
-  assert.match(updater, /autoUpdater\.autoInstallOnAppQuit = mode === 'install' && !ownQuit;/, 'no install on quit in offer mode');
-  assert.match(updater, /autoUpdater\.on\('update-available', \(info\) => emit\(mode === 'offer' \? 'offer' : 'available'/);
+  assert.match(updater, /const mode = applyUpdateMode\(autoUpdater, process\.platform, ownQuit\);/, 'the switches come from the platform');
+  assert.match(updater, /emit\(mode === 'offer' \? 'offer' : 'available', \{ version: info\.version \}\)/);
+  assert.doesNotMatch(updater, /autoUpdater\.(autoDownload|autoInstallOnAppQuit)\s*=/, 'no other line sets the switches');
+  assert.doesNotMatch(updater, /APPIMAGE|package-type|DebUpdater|AppImageUpdater/, 'the gate is the platform, never the package type');
   // The two places that could still install: the pill's handler and unattended mode both call `install`.
   const install = /const install = \(\): void => \{[\s\S]*?\n {2}\};/.exec(updater);
   assert.ok(install, 'install must be findable');
@@ -50,6 +58,74 @@ test('main: in offer mode nothing downloads, nothing installs on quit, and the e
   assert.match(updater, /unattended\.install = install;/);
   // The menu's check says which kind of update it found.
   assert.match(updater, /offer: updateMode\(process\.platform\) === 'offer'/);
+});
+
+test('applyUpdateMode sets both switches: offer turns both off, install keeps the library quit-install only where ours is absent', () => {
+  const u = () => ({ autoDownload: true, autoInstallOnAppQuit: true });
+  const linux = u(); assert.equal(applyUpdateMode(linux, 'linux', false), 'offer');
+  assert.deepEqual(linux, { autoDownload: false, autoInstallOnAppQuit: false });
+  const mac = u(); assert.equal(applyUpdateMode(mac, 'darwin', false), 'install');
+  assert.deepEqual(mac, { autoDownload: true, autoInstallOnAppQuit: true });
+  const win = u(); assert.equal(applyUpdateMode(win, 'win32', true), 'install');
+  assert.deepEqual(win, { autoDownload: true, autoInstallOnAppQuit: false }, 'Windows installs on quit through its own handler');
+});
+
+/* electron-updater's own Linux updaters, run through its own checkForUpdates with only the feed's answer stubbed.
+   main.js picks one by resources/package-type: deb → DebUpdater, rpm → RpmUpdater, pacman → PacmanUpdater, anything
+   else or none → AppImageUpdater. Each one, configured the way updater.ts configures it on Linux, must report the
+   update and never download it, never register a quit-time install, and never install. */
+const EU = path.dirname(require.resolve('electron-updater/out/main.js'));
+const PICKS: Array<[string, string]> = [['AppImage', 'AppImageUpdater'], ['deb', 'DebUpdater'], ['rpm', 'RpmUpdater'], ['pacman', 'PacmanUpdater'], ['(none)', 'AppImageUpdater']];
+
+test("the package-type table matches electron-updater's own selection", () => {
+  const main = fs.readFileSync(path.join(EU, 'main.js'), 'utf8');
+  for (const [type, cls] of PICKS.filter(([t]) => ['deb', 'rpm', 'pacman'].includes(t))) {
+    assert.match(main, new RegExp(`case "${type}":\\s*_autoUpdater = new \\(require\\("\\./${cls}"\\)\\.${cls}\\)\\(\\);`));
+  }
+  assert.match(main, /else \{\s*_autoUpdater = new \(require\("\.\/AppImageUpdater"\)\.AppImageUpdater\)\(\);/, 'the default on Linux, with no package type');
+});
+
+async function runLinuxUpdater(cls: string, platform: string) {
+  const quitHandlers: unknown[] = [];
+  const app = {
+    version: '0.18.2', name: 'AIOS', isPackaged: true, appUpdateConfigPath: '/nonexistent/app-update.yml',
+    userDataPath: '/nonexistent', baseCachePath: '/nonexistent',
+    whenReady: async () => {}, relaunch: () => {}, quit: () => {}, onQuit: (h: unknown) => { quitHandlers.push(h); },
+  };
+  const Klass = require(path.join(EU, `${cls}.js`))[cls];
+  const u = new Klass(null, app);
+  u.logger = null;
+  u.forceDevUpdateConfig = true;   // active whether or not APPIMAGE is set: the gate must hold on its own
+  const calls = { download: 0, quitAndInstall: 0, install: 0, doInstall: 0 };
+  u.downloadUpdate = () => { calls.download++; return Promise.resolve([]); };
+  u.quitAndInstall = () => { calls.quitAndInstall++; };
+  u.install = () => { calls.install++; return true; };
+  u.doInstall = () => { calls.doInstall++; return true; };
+  const files = [{ url: 'AIOS-x86_64.AppImage', sha512: 'a', size: 1 }, { url: 'AIOS-amd64.deb', sha512: 'b', size: 1 }];
+  u.getUpdateInfoAndProvider = async () => ({ info: { version: '9.9.9', files, path: files[0].url, sha512: 'a', releaseDate: '2026-12-04T00:00:00Z' }, provider: {} });
+  const offered: string[] = [];
+  u.on('update-available', (i: { version: string }) => offered.push(i.version));
+  applyUpdateMode(u, platform, ownsQuitInstall(platform));
+  const r = await u.checkForUpdates();
+  return { r, calls, offered, quitHandlers, u };
+}
+
+for (const [type, cls] of PICKS) {
+  test(`Linux, package type ${type} (${cls}): the update is offered, never downloaded, never installed`, async () => {
+    const { r, calls, offered, quitHandlers, u } = await runLinuxUpdater(cls, 'linux');
+    assert.deepEqual(offered, ['9.9.9'], 'the update is reported, so the pill can offer it');
+    assert.equal(r.isUpdateAvailable, true);
+    assert.equal(r.downloadPromise, null, 'nothing downloads');
+    assert.deepEqual(calls, { download: 0, quitAndInstall: 0, install: 0, doInstall: 0 });
+    assert.equal(quitHandlers.length, 0, 'no install is registered for the quit');
+    assert.equal(u.autoInstallOnAppQuit, false);
+  });
+}
+
+test('control: the same harness sees the download when the platform installs (the gate reverted reads like this)', async () => {
+  const { r, calls } = await runLinuxUpdater('DebUpdater', 'darwin');
+  assert.ok(r.downloadPromise, 'with install mode the library downloads');
+  assert.equal(calls.download, 1);
 });
 
 /** The pill, executed: a fake DOM and a stubbed bridge that records what a click does. */
