@@ -2035,6 +2035,10 @@ function adoptUnidentified(m) {
     /* confirmedName is what the liveness pass above keys on to notice a session ENDING, so an
        adopted pane needs it too — taken from the registry, the same authority as the id. */
     if (!p.confirmedName && a.name) p.confirmedName = a.name;
+    /* #277: the tab takes the session's registry name, the one the panel shows, so a session typed by hand into a plain tab
+       reads one name in both places and the Running card lists it once. A name the operator gave the plain tab by hand
+       (`manualName`) is theirs and stays; it is never replaced by the session's. */
+    if (!p.manualName && a.name) renamePane(a.pane, a.name);
     changed = true;
   }
   if (changed) persistSessions();
@@ -2224,7 +2228,7 @@ function renderPulseRunning(m) {
         if (entry) {
           if (entry.name && entry.name !== pane.confirmedName) {
             pane.confirmedName = entry.name;     // followed a /rename
-            renamePane(pid, entry.name);
+            if (!pane.manualName) renamePane(pid, entry.name);   // #277: a name the operator set by hand wins, as on the title path
           }
           pane.idLostChecked = false;
           continue;                              // alive under this id — nothing to declare
@@ -2255,10 +2259,12 @@ function renderPulseRunning(m) {
   trackTheater(sessions);
   // Terminals = plain-shell panes only. A pane whose name matches a live registry
   // session is a claude SESSION (already shown in the Sessions section above), not a
-  // terminal — exclude it here so sessions don't double-show as terminals (#2).
+  // terminal — exclude it here so sessions don't double-show as terminals (#2). #277: a pane that
+  // holds a live session's id is that session too, so a tab that kept the operator's own name
+  // after adopting a session is listed once, under Sessions, not again here.
   /* name-ok: a set-membership test ("is this pane's name any live session's?"), not a
      resolution — it never picks one session, so duplicates cannot mislead it. */
-  const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name));
+  const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name || (!!p.sessionId && a.id === p.sessionId)));
   /* #219: a row is being dragged. Rebuilding the card now would destroy it and cancel the drag, so hold the repaint until dragend. */
   if (dragRow) { runRepaintHeld = true; return; }
   const R = document.getElementById('pRun');
