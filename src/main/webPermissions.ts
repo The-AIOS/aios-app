@@ -34,3 +34,58 @@ export function installWebPermissionPolicy(s: Session): void {
   s.setPermissionRequestHandler((_wc, permission, cb) => cb(webPermissionAllowed(permission)));
   s.setPermissionCheckHandler((_wc, permission) => webPermissionAllowed(permission));
 }
+
+/* ── The in-App browser pane: an allowlist ──
+   A browser pane (`<webview partition="persist:aios-browser">`, renderer/app.js) shows pages the App does not
+   control, so its session grants only what a page needs in order to be read: fullscreen (a video) and writing to
+   the clipboard (a copy button). A link to another app is handed to the OS only for https: and mailto:. Everything
+   else is refused, including permissions Electron adds later. The App's own interface is not on this session. */
+export const BROWSER_PARTITION = 'persist:aios-browser';
+export const BROWSER_ALLOWED_PERMISSIONS = new Set<string>(['fullscreen', 'clipboard-sanitized-write']);
+
+/** An external link the browser pane may hand to the OS: https: and mailto: only. */
+export function browserExternalAllowed(url: string | undefined): boolean {
+  try {
+    const p = new URL(String(url ?? '')).protocol;
+    return p === 'https:' || p === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+/** The browser pane's decision. `openExternal` carries the URL it would open; without one it is refused. */
+export function browserPermissionAllowed(permission: string, externalURL?: string): boolean {
+  if (permission === 'openExternal') return browserExternalAllowed(externalURL);
+  return BROWSER_ALLOWED_PERMISSIONS.has(permission);
+}
+
+type PermissionSession = Pick<Session, 'setPermissionRequestHandler' | 'setPermissionCheckHandler'>;
+
+/** Install on the browser pane's session, after the general policy: both paths, deny by default. */
+export function installBrowserPermissionPolicy(s: PermissionSession): void {
+  s.setPermissionRequestHandler((_wc, permission, cb, details) =>
+    cb(browserPermissionAllowed(permission, (details as { externalURL?: string } | undefined)?.externalURL)));
+  s.setPermissionCheckHandler((_wc, permission) => browserPermissionAllowed(permission));
+}
+
+/**
+ * Before a `<webview>` attaches (will-attach-webview): only the browser pane's partition, loading an http(s) page, may
+ * attach, and whatever the tag asked for, the guest gets no preload, no Node (in the page, its subframes or its
+ * workers), an isolated context and the sandbox. Returns false to refuse the attach; mutates the preferences
+ * Electron is about to use.
+ */
+export function hardenWebviewAttach(webPreferences: Record<string, unknown>, params: Record<string, unknown>): boolean {
+  delete webPreferences.preload;
+  delete webPreferences.preloadURL;
+  webPreferences.nodeIntegration = false;
+  webPreferences.nodeIntegrationInSubFrames = false;
+  webPreferences.nodeIntegrationInWorker = false;
+  webPreferences.contextIsolation = true;
+  webPreferences.sandbox = true;
+  webPreferences.webSecurity = true;                  // a webpreferences attribute cannot turn these off either
+  webPreferences.allowRunningInsecureContent = false;
+  webPreferences.webviewTag = false;                  // no <webview> inside the page
+  let scheme = '';
+  try { scheme = new URL(String(params.src ?? '')).protocol; } catch { scheme = ''; }
+  return params.partition === BROWSER_PARTITION && (scheme === 'https:' || scheme === 'http:');
+}

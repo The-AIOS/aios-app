@@ -25,9 +25,17 @@ function grab(re: RegExp, what: string): string {
 }
 
 type Pane = { kind: string; name: string; cmd?: string; sessionId?: string | null; exited?: boolean;
-              isSession?: boolean; confirmedName?: string | null; manualName?: boolean; cwd?: string };
+              isSession?: boolean; confirmedName?: string | null; manualName?: boolean; cwd?: string;
+              endedName?: string | null; tab?: { querySelector: (sel: string) => { textContent: string } | null } };
 
 function harness(panesIn: Array<[number, Pane]>, lookup: (ids: number[]) => Record<number, { id: string; name: string; pid: number }>) {
+  /* #277: adoption renames the tab through the real renamePane, which writes the tab's label; each pane gets a label to write. */
+  const labels = new Map<number, { textContent: string }>();
+  for (const [id, p] of panesIn) {
+    const label = { textContent: p.name };
+    labels.set(id, label);
+    p.tab = { querySelector: (sel: string) => (sel === '.tname' ? label : null) };
+  }
   const panes = new Map<number, Pane>(panesIn);
   const tabOrder = { main: [] as number[], term: panesIn.map(([id]) => id) };
   const active: Record<string, number | null> = { main: null, term: panesIn[0]?.[0] ?? null };
@@ -46,6 +54,8 @@ function harness(panesIn: Array<[number, Pane]>, lookup: (ids: number[]) => Reco
     grab(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/, 'sessionsSnapshot'),
     grab(/function persistSessions\(\) \{[\s\S]*?\n\}/, 'persistSessions'),
     grab(/function adoptUnidentified\(m\) \{[\s\S]*?\n\}/, 'adoptUnidentified'),
+    'const t = (k) => k; function paintRunning() {}',
+    grab(/function renamePane\(id, name\) \{[\s\S]*?\n\}/, 'renamePane'),
     'return { adoptUnidentified, sessionsSnapshot };',
   ].join('\n');
   // Timers fire at once: persistSessions debounces by 250ms, which a test must not wait for.
@@ -54,7 +64,7 @@ function harness(panesIn: Array<[number, Pane]>, lookup: (ids: number[]) => Reco
     panes, tabOrder, active, localStorage, { glassShell }, now, () => { /* */ });
   const stored = () => JSON.parse(store.shellSessions || '{"sessions":[]}').sessions as Array<{ sessionId: string; name: string }>;
   const settle = () => new Promise((r) => setImmediate(r));
-  return { ...api, panes, calls, stored, settle };
+  return { ...api, panes, calls, stored, settle, labels };
 }
 
 const fresh = (name: string): Pane => ({ kind: 'term', name, cmd: `claude --name ${name}`, sessionId: null, isSession: true });
@@ -94,6 +104,42 @@ test('#223: a session typed by hand into a plain terminal tab is bound to that t
   assert.equal(h.panes.get(1)?.sessionId, ids[1], 'the tab holds the session main found beneath its pty');
   assert.equal(h.panes.get(1)?.confirmedName, 'm-lectura', 'and is confirmed, so the liveness pass notices when it ends');
   assert.equal(h.panes.get(1)?.isSession, true);
+});
+
+test('#277: an adopted plain tab takes the session\'s registry name, on the tab and in what is stored', () => {
+  /* The operator typed `claude` in a plain tab. The panel names the session by its registry name; the tab said "terminal". */
+  const h = harness([[1, { kind: 'term', name: 'terminal', cmd: '', isSession: false, sessionId: null }]], none);
+  h.adoptUnidentified(pulseOf([{ id: ids[1], name: 'aios-k3f9', pane: 1 }]));
+  assert.equal(h.panes.get(1)?.name, 'aios-k3f9', 'the tab reads the name the panel shows');
+  assert.equal(h.labels.get(1)?.textContent, 'aios-k3f9', 'and its label on the strip says so');
+  assert.equal(h.stored()[0]?.name, 'aios-k3f9', 'a relaunch offers it back under that name');
+});
+
+test('#277: a name the operator gave the plain tab by hand stays when it adopts a session', () => {
+  const h = harness([[1, { kind: 'term', name: 'build', cmd: '', isSession: false, sessionId: null, manualName: true }]], none);
+  h.adoptUnidentified(pulseOf([{ id: ids[1], name: 'aios-k3f9', pane: 1 }]));
+  assert.equal(h.panes.get(1)?.name, 'build', 'manualName: the operator\'s name, never the session\'s');
+  assert.equal(h.labels.get(1)?.textContent, 'build');
+  assert.equal(h.panes.get(1)?.sessionId, ids[1], 'the tab is still bound to its session');
+  assert.equal(h.panes.get(1)?.confirmedName, 'aios-k3f9', 'and confirmed by the registry name, so its ending is still noticed');
+});
+
+test('#277: the Running card lists an adopted tab once, under Sessions, whatever the tab is called', () => {
+  /* The real filter line, executed: a pane is a terminal row only if no live session claims it by name OR by id. */
+  const line = grab(/  const terms = \[\.\.\.panes\.entries\(\)\][^\n]*\n/, 'the Terminals filter');
+  const terms = new Function('panes', 'sessions', line + 'return terms.map(([id]) => id);') as
+    (panes: Map<number, Pane>, sessions: Array<{ id: string; name: string }>) => number[];
+  const panes = new Map<number, Pane>([
+    [1, { kind: 'term', name: 'build', sessionId: ids[1], isSession: true, manualName: true }],   // adopted, kept its manual name
+    [2, { kind: 'term', name: 'aios-k3f9', sessionId: ids[2], isSession: true }],               // adopted, took the session's name
+    [3, { kind: 'term', name: 'terminal', sessionId: null }],                                    // a plain shell
+  ]);
+  const sessions = [{ id: ids[1], name: 'aios-p2q8' }, { id: ids[2], name: 'aios-k3f9' }];
+  assert.deepEqual(terms(panes, sessions), [3], 'only the plain shell is a terminal row');
+});
+
+test('#277: a /rename followed by the liveness pass leaves a manual tab name alone, as the title path does', () => {
+  assert.match(app, /pane\.confirmedName = entry\.name;\s+\/\/ followed a \/rename\n\s+if \(!pane\.manualName\) renamePane\(pid, entry\.name\);/);
 });
 
 test('the binding never overwrites, and only a live terminal pane is bound', () => {
@@ -136,4 +182,15 @@ test('#223: main sends each row\'s pane from the SAME tree walk the panel\'s lis
 test('the adoption runs from the same poll that reconciles panes', () => {
   assert.match(app, /function renderPulseRunning\(m\) \{[\s\S]*?adoptUnidentified\(pulse\.lastRunning\);/,
     'wired into the 2s pulse — a function nobody calls fixes nothing');
+});
+
+test('#278 (review): renaming an adopted tab renames the session, and the tab follows it: manualName is cleared', () => {
+  const at = app.indexOf("submitToPty(id, '/rename ' + next);");
+  assert.ok(at > 0);
+  assert.match(app.slice(at - 200, at), /if \(pane\.isSession && !pane\.exited\) \{\s*pane\.manualName = false;/);
+});
+
+test('#278 (review): a session ending in a tab the operator named keeps the name and is not marked as left by it', () => {
+  assert.match(app, /if \(!pane\.manualName\) pane\.endedName = was;/, 'no endedName, so a later kill for that session never closes the operator\'s tab');
+  assert.match(app, /if \(!pane\.manualName\) renamePane\(pid, t\('tab\.endedSession', \{ name: was \}\)\);/, 'and no "(ended)" over the operator\'s name');
 });

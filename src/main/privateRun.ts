@@ -14,7 +14,10 @@
  * fallback is the vulnerability with extra steps. A file is written fresh: an old one this user
  * owns is removed first, anything else at the path (a symlink, a directory, another user's file)
  * is refused, and the write uses 'wx' (fails if something appeared in between) with mode 0600.
- * Windows keeps os.tmpdir(), which is per-user there, with the same fresh-write rule.
+ * Windows uses the same folder (%USERPROFILE%\.aios\run) and the same checks where they apply (no
+ * symlink or junction, a directory; ownership is not a uid there). It used to keep os.tmpdir(), which
+ * made every handoff folder a direct child of %TEMP%: the one-time trust for the run folder
+ * (aios#323) could not cover them, and the trust prompt came back on every spawn and resume (#195).
  *
  * Every function throws on refusal. The caller decides what a refusal means — for a task, the
  * request is dead-lettered with the reason, never delivered some other way.
@@ -37,12 +40,7 @@ function ensurePrivateDir(dir: string): void {
 
 /** The directory for run files, created and checked. `sub` names a private subfolder (e.g. 'setup'). */
 export function runDir(sub?: string, opts: { home?: string; platform?: NodeJS.Platform } = {}): string {
-  const platform = opts.platform ?? process.platform;
-  if (platform === 'win32') {
-    const d = sub ? path.join(os.tmpdir(), `aios-${sub}`) : os.tmpdir();
-    fs.mkdirSync(d, { recursive: true });
-    return d;
-  }
+  void opts.platform;   // one folder on every platform since #195; kept so callers and tests can say which they mean
   const aios = path.join(opts.home ?? os.homedir(), '.aios');
   fs.mkdirSync(aios, { recursive: true, mode: 0o700 });
   const base = path.join(aios, 'run');
