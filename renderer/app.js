@@ -2053,12 +2053,18 @@ function adoptUnidentified(m) {
    the bus addresses say one thing. It is typed as `/rename <name>`, the dance the tab's Rename menu already does for a live
    session, and only while the operator is not writing in that pane (#81, the rule a bus send follows): each pulse tries again
    until the box is free. The tab stays the operator's (`manualName` is kept): when the session ends it keeps its name, with no
-   "(ended)", and a kill for that session never closes it (#278). If the rename never lands, the name simply stays on the tab. */
-function renameAdoptedSessions() {
+   "(ended)", and a kill for that session never closes it (#278). If the rename never lands, the name simply stays on the tab.
+   Typed only while the registry says the session is idle at its prompt box: an operator who stepped away is exactly when a
+   permission or trust prompt waits, and an Enter typed there would answer it for them (a `2` in the name would pick "don't ask
+   again"). An absent or unknown status is not idle here: the rename waits, and the name stays on the tab. */
+function renameAdoptedSessions(m) {
+  const running = (m && m.running) || [];
   for (const [id, p] of panes) {
     if (!p.renameSessionTo) continue;
     if (p.exited || !p.isSession || !p.sessionId) { p.renameSessionTo = null; continue; }
     if (p.composing || Date.now() - (p.lastKeyAt || 0) < 8000) continue;
+    const a = running.find((r) => r.id === p.sessionId);
+    if (!a || String(a.status || '').toLowerCase() !== 'idle') continue;
     const name = p.renameSessionTo;
     p.renameSessionTo = null;
     submitToPty(id, '/rename ' + name);
@@ -2277,7 +2283,7 @@ function renderPulseRunning(m) {
     }
   }
   adoptUnidentified(pulse.lastRunning);
-  renameAdoptedSessions();
+  renameAdoptedSessions(pulse.lastRunning);
   const data = pulse.lastRunning || {};
   const sessions = data.running || [];
   trackTheater(sessions);

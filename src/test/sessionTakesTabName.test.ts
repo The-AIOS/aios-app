@@ -23,24 +23,25 @@ function harness(pane: Pane) {
   const renamed: string[] = [];
   const src = [
     grab(/function adoptUnidentified\(m\) \{[\s\S]*?\n\}/, 'adoptUnidentified'),
-    grab(/function renameAdoptedSessions\(\) \{[\s\S]*?\n\}/, 'renameAdoptedSessions'),
+    grab(/function renameAdoptedSessions\(m\) \{[\s\S]*?\n\}/, 'renameAdoptedSessions'),
     'return { adoptUnidentified, renameAdoptedSessions };',
   ].join('\n');
   const api = new Function('panes', 'renamePane', 'persistSessions', 'submitToPty', src)(
     panes, (_id: number, n: string) => { renamed.push(n); }, () => { /* */ }, (id: number, text: string) => { typed.push([id, text]); },
-  ) as { adoptUnidentified: (m: unknown) => void; renameAdoptedSessions: () => void };
+  ) as { adoptUnidentified: (m: unknown) => void; renameAdoptedSessions: (m: unknown) => void };
   return { ...api, pane, typed, renamed };
 }
-const pulse = { running: [{ id: 'aaaaaaaa-0000-4000-8000-000000000007', name: 'obsidian-0b', pane: 7 }] };
+const pulse = { running: [{ id: 'aaaaaaaa-0000-4000-8000-000000000007', name: 'obsidian-0b', pane: 7, status: 'idle' }] };
+const withStatus = (status?: string) => ({ running: [{ ...pulse.running[0], status }] });
 
 test('a session in a hand-named tab is renamed to the tab, and the tab stays the operator\'s', () => {
   const h = harness({ kind: 'term', name: 'my tab', sessionId: null, manualName: true });
   h.adoptUnidentified(pulse);
   assert.deepEqual(h.renamed, [], 'the tab is not renamed to the session');
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.typed, [[7, '/rename my tab']]);
   h.pane.confirmedName = 'my tab';   // the liveness pass follows the /rename
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.equal(h.pane.manualName, true, 'the tab stays the operator\'s: no "(ended)" over it, and a kill never closes it (#278)');
   assert.equal(h.typed.length, 1, 'typed once');
 });
@@ -48,20 +49,20 @@ test('a session in a hand-named tab is renamed to the tab, and the tab stays the
 test('nothing is typed while the operator is writing in that pane; the next pulse tries again', () => {
   const h = harness({ kind: 'term', name: 'my tab', sessionId: null, manualName: true, lastKeyAt: Date.now() });
   h.adoptUnidentified(pulse);
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.typed, [], 'a key in the last seconds: wait');
   h.pane.lastKeyAt = Date.now() - 9000; h.pane.composing = true;
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.typed, [], 'a draft in the box: wait');
   h.pane.composing = false;
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.typed, [[7, '/rename my tab']]);
 });
 
 test('a tab nobody named takes the session name as before, and nothing is typed', () => {
   const h = harness({ kind: 'term', name: 'terminal', sessionId: null });
   h.adoptUnidentified(pulse);
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.renamed, ['obsidian-0b']);
   assert.deepEqual(h.typed, []);
 });
@@ -70,11 +71,25 @@ test('a session that ended before the box was free is not renamed', () => {
   const h = harness({ kind: 'term', name: 'my tab', sessionId: null, manualName: true, lastKeyAt: Date.now() });
   h.adoptUnidentified(pulse);
   h.pane.exited = true;
-  h.renameAdoptedSessions();
+  h.renameAdoptedSessions(pulse);
   assert.deepEqual(h.typed, []);
   assert.equal(h.pane.renameSessionTo, null);
 });
 
 test('every pulse runs it, right after adoption', () => {
-  assert.match(app, /  adoptUnidentified\(pulse\.lastRunning\);\n  renameAdoptedSessions\(\);\n/);
+  assert.match(app, /  adoptUnidentified\(pulse\.lastRunning\);\n  renameAdoptedSessions\(pulse\.lastRunning\);\n/);
+});
+
+test('nothing is typed while the session is working or waiting on the operator (a permission or trust prompt); idle again, it is', () => {
+  const h = harness({ kind: 'term', name: 'build 2', sessionId: null, manualName: true, lastKeyAt: Date.now() - 9000 });
+  h.adoptUnidentified(pulse);
+  for (const st of ['waiting', 'busy', 'needs-input', '', undefined]) {
+    h.renameAdoptedSessions(withStatus(st));
+    assert.deepEqual(h.typed, [], `status ${JSON.stringify(st)}: nothing typed, an Enter there would answer the prompt`);
+  }
+  h.renameAdoptedSessions({ running: [] });
+  assert.deepEqual(h.typed, [], 'not in the registry: nothing typed');
+  assert.equal(h.pane.renameSessionTo, 'build 2', 'still owed: a later pulse tries again');
+  h.renameAdoptedSessions(withStatus('idle'));
+  assert.deepEqual(h.typed, [[7, '/rename build 2']]);
 });
