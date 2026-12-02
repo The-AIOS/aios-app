@@ -462,6 +462,8 @@
   "setupCheck.claudeInstallHint": "Installs Claude Code and adds it to your PATH, then checks that it works",
   "setup.phase1": "Install what I need",
   "setup.phase1Hint": "Installs everything listed above and skips what you already have — safe to run again.",
+  "setup.phase1Running": "Installing… each step shows in the terminal below",
+  "setup.phase1RunningHint": "Still working: downloads can take a few minutes. Click to show the terminal.",
   "setup.phase1Note": "Step 1 of 2. This installs the tools; a Claude session does the AIOS itself once Claude is running.",
   "setup.phase2": "Set up my AIOS",
   "setup.phase2Hint": "Opens a guided conversation — plain words, nothing to install by hand, and it asks before it changes anything",

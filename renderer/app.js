@@ -14864,12 +14864,22 @@ function openSetupTab() {
              between them has to guess, and guessing is what this screen exists to remove.
              It is the primary action — one press covers Homebrew, the toolchain, Obsidian and
              Claude — so the per-tool buttons become the fallback for when it cannot. */
-          mkBtn(acts, t('setup.phase1'), async () => {
+          /* While the install runs, the button says so and spins (0.18.1 hand test, operator: "it is very hard to know something
+             is still running"). A download or a silent installer can print nothing for minutes, and the terminal's last line
+             then looks like the end. The install pane is the authority: it exits when the script ends (onPtyExit repaints this
+             panel), so nothing here can claim work that is over. Clicking shows the terminal instead of starting a second run. */
+          const installing = [...onboardingFixPanes].find((id) => { const p = panes.get(id); return p && !p.exited && p.name === PANE_NAME.phase1; });
+          if (installing != null) {
+            const b = mkBtn(acts, t('setup.phase1Running'), () => setActive(installing), { primary: true, title: t('setup.phase1RunningHint') });
+            b.classList.add('busy');
+            b.prepend(el('span', 'vspin'));
+          } else mkBtn(acts, t('setup.phase1'), async () => {
             const script = await window.glassShell.phase1Script().catch(() => '');
             if (!script) { toast(t('setup.phase1Missing')); return; }
             // win32: phase1Script() already returns a full `powershell … -File '…ps1'` invocation,
             // so run it as-is; POSIX gets the .sh path run through bash.
-            void fixPane('phase1', IS_WIN ? script : `bash ${xQuote(script)}`);
+            await fixPane('phase1', IS_WIN ? script : `bash ${xQuote(script)}`);
+            if (onboardingRepaint) void onboardingRepaint();   // the button turns into "Installing…" at once
           }, { primary: true, title: t('setup.phase1Hint') });
           /* The per-tool fixes live in ADVANCED, not beside the primary. Two buttons — one
              saying "install what I need", one naming a single tool — force a choice the operator

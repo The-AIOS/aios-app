@@ -2538,3 +2538,10 @@ body.light .chatskin .cs-sticky { background: color-mix(in srgb, var(--chat-user
 .pcard.pdrop-after { box-shadow: 0 2px 0 0 var(--ink); }
 body.pcard-dragging #panel iframe { pointer-events: none; }
 
+
+/* Setup's "Installing…" button (0.18.1): a spinner says the install is still working while the terminal is quiet. */
+.vbtn .vspin { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border: 2px solid currentColor;
+  border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: vspin .8s linear infinite; }
+.vbtn.busy { cursor: pointer; }
+@keyframes vspin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .vbtn .vspin { animation-duration: 2.4s; } }

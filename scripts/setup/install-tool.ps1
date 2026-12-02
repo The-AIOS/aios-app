@@ -126,6 +126,7 @@ function Is-Elevated {
 # file left by a stopped job is never taken for a finished one.
 function Wait-Download {
   param($Job, [string]$Part, [string]$Name, [int]$QuietSec = 180)
+  Write-Host ("  downloading " + $Name + " (it can take a few minutes; a line every minute says how much has arrived)...")
   $last = -1; $quietSince = Get-Date; $said = Get-Date
   while (-not (Wait-Job $Job -Timeout 5)) {
     $size = 0
@@ -391,6 +392,7 @@ function Run-Release {
       if (-not (Verify $f $a.Sha)) { return $false }
       $target = Join-Path $Root 'Git'
       # a self-extracting 7-Zip archive: -y answers yes, -o<dir> (no space) is where it goes
+      Write-Host '  unpacking Git for your user (about a minute, nothing to answer)...'
       $p = Start-Process -FilePath $f -ArgumentList @('-y', "-o`"$target`"") -Wait -PassThru -WindowStyle Hidden
       if ($p.ExitCode -ne 0) { return $false }
       Add-UserPath (Join-Path $target 'cmd')
@@ -425,6 +427,7 @@ function Run-Release {
       $f = Join-Path $Tmp $a.Name; Fetch $a.Url $f
       if (-not (Verify $f $a.Sha)) { return $false }
       # the per-user installer: /S is silent, and it installs under %LOCALAPPDATA% without elevation
+      Write-Host '  running the Obsidian installer, silently (about a minute)...'
       $p = Start-Process -FilePath $f -ArgumentList '/S' -Wait -PassThru
       return ($p.ExitCode -eq 0)
     }
