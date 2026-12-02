@@ -3319,6 +3319,9 @@ function urlCandidates(text) {
   const out = [];
   for (const m of String(text || '').matchAll(URL_RE)) {
     let v = m[0];
+    /* The trimming below re-splits the address per character it drops, quadratic in its length: a line of one address and
+       20 000 ")" took ~1.8 s per hover pass. No real address is near this long; a longer run is not offered as a link. */
+    if (v.length > 2048) continue;
     for (;;) {
       const last = v.slice(-1);
       if (/[.,;:!?'"]/.test(last)) { v = v.slice(0, -1); continue; }

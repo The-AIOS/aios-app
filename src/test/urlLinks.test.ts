@@ -43,3 +43,10 @@ test('every terminal gets the provider, and a link opens only on ⌘/Ctrl-click 
   const body = grab(/^function attachUrlLinks\(term\) \{[\s\S]*?\n\}/m, 'attachUrlLinks');
   assert.match(body, /if \(!ev\.metaKey && !ev\.ctrlKey\) return;\n\s*void window\.glassShell\.openExternal\(u\.value\);/);
 });
+
+test('a run longer than any real address is not offered, and a line of brackets stays fast', () => {
+  const t0 = Date.now();
+  assert.deepEqual(vals('https://example.org/' + ')'.repeat(20000)), []);
+  assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0} ms`);
+  assert.deepEqual(vals('https://example.org/' + 'a'.repeat(2000)), ['https://example.org/' + 'a'.repeat(2000)]);
+});
