@@ -105,11 +105,14 @@ export function setFrameworkPath(value: string): void {
 }
 
 /** What Settings shows in the row: the override if set, else where we resolved to. */
-export function frameworkPathSetting(): { value: string; resolved: string; source: 'setting' | 'env' | 'default' } {
+export function frameworkPathSetting(): { value: string; resolved: string; shown: string; source: 'setting' | 'env' | 'default' } {
   const stored = storedFrameworkPath();
+  const resolved = frameworkRoot() || '';
   return {
     value: stored,
-    resolved: frameworkRoot() || '',
+    resolved,
+    /* What the Settings row says: the framework's folder, or where Setup will put it while it does not exist yet. */
+    shown: tildeHome(resolved || frameworkTarget()),
     source: stored ? 'setting' : process.env.GLASS_FRAMEWORK_PATH ? 'env' : 'default',
   };
 }

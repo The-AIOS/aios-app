@@ -14556,7 +14556,7 @@ function openSettingsTab() {
        to override" — an operator who needs to move it cannot reach an env var from here.
        Empty falls back to GLASS_FRAMEWORK_PATH, then ~/aios; the row shows what actually
        resolved so a typo is visible immediately rather than as an empty app. */
-    const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', source: 'default' }));
+    const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', shown: '', source: 'default' }));
     const vpIn = document.createElement('input');
     vpIn.className = 'tinput';
     vpIn.value = fp.value;
@@ -14566,7 +14566,11 @@ function openSettingsTab() {
       if (!next) return;
       toast(next.resolved ? t('settings.vaultSaved', { path: next.resolved }) : t('settings.vaultUnresolved'));
     });
-    row(wrapAdv, t('settings.vault'), vpIn, t('settings.vaultHint', { resolved: fp.resolved || '—', source: fp.source }));
+    /* 0.18.1 hand test: the hint named GLASS_FRAMEWORK_PATH to everyone and read "Currently: — (default)" on a new computer,
+       an internal variable and an untranslated word. It says where the vault is, or where Setup will put it; the variable is
+       named only on a computer where it is actually set. */
+    const where = fp.resolved ? (fp.shown || fp.resolved) : t('settings.vaultNotYet', { dir: fp.shown || '~/aios' });
+    row(wrapAdv, t('settings.vault'), vpIn, t('settings.vaultHint', { where }) + (fp.source === 'env' ? ' ' + t('settings.vaultFromEnv') : ''));
 
     // The Claude CLI command closes out Advanced. The Glass extension keeps it out of the
     // cog entirely (config-only) because an IDE terminal inherits your shell PATH, so
@@ -14587,6 +14591,7 @@ function openSettingsTab() {
    the alternate lane, auto-advance on verified success. Idempotent by
    construction — re-opening re-VERIFIES; it never re-does a completed step. */
 const onboardingFixPanes = new Set(); // pty ids of Onboarding fix terminals → re-verify on exit
+let installPaneId = null;            // the pty running "Install what I need": the button follows THIS pane, whatever its tab is called
 const fixPaneStartedAt = new Map();   // pty id → when its "Installing…" button was first drawn (right after the click): the clock reads it
 /* The "Installing…" button's clock. Under reduced motion (a remote desktop session turns it on) the App stops every animation,
    spinner included, and a still button read as stuck: the time changing each second shows the install is alive without
@@ -14882,7 +14887,8 @@ function openSetupTab() {
              is still running"). A download or a silent installer can print nothing for minutes, and the terminal's last line
              then looks like the end. The install pane is the authority: it exits when the script ends (onPtyExit repaints this
              panel), so nothing here can claim work that is over. Clicking shows the terminal instead of starting a second run. */
-          const installing = [...onboardingFixPanes].find((id) => { const p = panes.get(id); return p && !p.exited && p.name === PANE_NAME.phase1; });
+          const ip = installPaneId != null ? panes.get(installPaneId) : null;
+          const installing = ip && !ip.exited && onboardingFixPanes.has(installPaneId) ? installPaneId : null;
           if (installing != null) {
             const b = mkBtn(acts, t('setup.phase1Running'), () => setActive(installing), { primary: true, title: t('setup.phase1RunningHint') });
             b.classList.add('busy');
@@ -14899,6 +14905,11 @@ function openSetupTab() {
             // win32: phase1Script() already returns a full `powershell … -File '…ps1'` invocation,
             // so run it as-is; POSIX gets the .sh path run through bash.
             await fixPane('phase1', IS_WIN ? script : `bash ${xQuote(script)}`);
+            /* The newest fix pane is this one. It keeps its name: Claude Code's installer sets the terminal's title, which
+               renamed the tab "claude" mid-install (0.18.1 hand test, Windows), and a name the App chose is as good as one the
+               operator typed. Nothing interactive runs here, so manualName asks no session to rename itself. */
+            const fresh = [...onboardingFixPanes].pop();
+            if (fresh != null && panes.get(fresh)) { installPaneId = fresh; panes.get(fresh).manualName = true; }
             if (onboardingRepaint) void onboardingRepaint();   // the button turns into "Installing…" at once
           }, { primary: true, title: t('setup.phase1Hint') });
           /* The per-tool fixes live in ADVANCED, not beside the primary. Two buttons — one
