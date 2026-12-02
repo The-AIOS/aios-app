@@ -2052,17 +2052,16 @@ function adoptUnidentified(m) {
 /* A session started by hand in a tab the operator named takes the tab's name, so the tab, the Running card and the registry
    the bus addresses say one thing. It is typed as `/rename <name>`, the dance the tab's Rename menu already does for a live
    session, and only while the operator is not writing in that pane (#81, the rule a bus send follows): each pulse tries again
-   until the box is free. The tab keeps the operator's name meanwhile; once the registry carries it, the tab follows what the
-   session announces again, as any session tab does. If the rename never lands, the operator's name simply stays on the tab. */
+   until the box is free. The tab stays the operator's (`manualName` is kept): when the session ends it keeps its name, with no
+   "(ended)", and a kill for that session never closes it (#278). If the rename never lands, the name simply stays on the tab. */
 function renameAdoptedSessions() {
   for (const [id, p] of panes) {
-    if (p.awaitSessionName && p.confirmedName === p.awaitSessionName) { p.manualName = false; p.awaitSessionName = null; }
     if (!p.renameSessionTo) continue;
     if (p.exited || !p.isSession || !p.sessionId) { p.renameSessionTo = null; continue; }
     if (p.composing || Date.now() - (p.lastKeyAt || 0) < 8000) continue;
-    p.awaitSessionName = p.renameSessionTo;
+    const name = p.renameSessionTo;
     p.renameSessionTo = null;
-    submitToPty(id, '/rename ' + p.awaitSessionName);
+    submitToPty(id, '/rename ' + name);
   }
 }
 

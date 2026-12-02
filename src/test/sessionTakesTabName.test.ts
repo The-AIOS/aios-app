@@ -15,7 +15,7 @@ function grab(re: RegExp, what: string): string {
 }
 
 type Pane = { kind: string; name: string; sessionId?: string | null; isSession?: boolean; exited?: boolean; manualName?: boolean;
-  confirmedName?: string | null; renameSessionTo?: string | null; awaitSessionName?: string | null; composing?: boolean; lastKeyAt?: number };
+  confirmedName?: string | null; renameSessionTo?: string | null; composing?: boolean; lastKeyAt?: number };
 
 function harness(pane: Pane) {
   const panes = new Map<number, Pane>([[7, pane]]);
@@ -33,16 +33,15 @@ function harness(pane: Pane) {
 }
 const pulse = { running: [{ id: 'aaaaaaaa-0000-4000-8000-000000000007', name: 'obsidian-0b', pane: 7 }] };
 
-test('a session in a hand-named tab is renamed to the tab, and the tab keeps its name meanwhile', () => {
+test('a session in a hand-named tab is renamed to the tab, and the tab stays the operator\'s', () => {
   const h = harness({ kind: 'term', name: 'my tab', sessionId: null, manualName: true });
   h.adoptUnidentified(pulse);
   assert.deepEqual(h.renamed, [], 'the tab is not renamed to the session');
   h.renameAdoptedSessions();
   assert.deepEqual(h.typed, [[7, '/rename my tab']]);
-  assert.equal(h.pane.manualName, true, 'the operator name holds until the registry carries it');
   h.pane.confirmedName = 'my tab';   // the liveness pass follows the /rename
   h.renameAdoptedSessions();
-  assert.equal(h.pane.manualName, false, 'then the tab follows the session again, like any session tab');
+  assert.equal(h.pane.manualName, true, 'the tab stays the operator\'s: no "(ended)" over it, and a kill never closes it (#278)');
   assert.equal(h.typed.length, 1, 'typed once');
 });
 
