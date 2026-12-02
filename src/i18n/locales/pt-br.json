@@ -1330,7 +1330,7 @@
   "onboarding.githubSkipped": "Pulado por enquanto. Para fazer backup do seu cofre depois, diga a qualquer sessão: \"conecte meu cofre ao GitHub\".",
   "report.alreadyOpen": "Já há um relatório aberto — termine esse primeiro.",
   "update.explain": "O que tem?",
-  "update.explainTip": "Um agente explica o que mudou na {version}, em uma página, antes de você instalar.",
+  "update.explainTip": "As notas da versão no GitHub: o que mudou na {version} e nas versões anteriores.",
   "running.used": "· usou: {what}",
   "running.usedTip": "Esta sessão usou: {names}. Habilidades e agentes carregam sozinhos quando o seu pedido combina; você também pode pedir um pelo nome.",
   "tab.readAloudOn": "Ler respostas em voz alta",

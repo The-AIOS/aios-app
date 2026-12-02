@@ -1330,7 +1330,7 @@
   "onboarding.githubSkipped": "Omitido por ahora. Para respaldar tu bóveda después, dile a cualquier sesión: \"conecta mi bóveda a GitHub\".",
   "report.alreadyOpen": "Ya hay un reporte abierto — termínalo primero.",
   "update.explain": "¿Qué trae?",
-  "update.explainTip": "Un agente explica qué cambió en {version}, en una sola página, antes de que instales.",
+  "update.explainTip": "Las notas de la versión en GitHub: qué cambió en {version} y en las versiones anteriores.",
   "running.used": "· usó: {what}",
   "running.usedTip": "Esta sesión usó: {names}. Las habilidades y los agentes se cargan solos cuando tu pedido encaja; también puedes pedir uno por su nombre.",
   "tab.readAloudOn": "Leer respuestas en voz alta",
