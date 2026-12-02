@@ -65,3 +65,7 @@ test('the App opens on Setup whenever no session could start: no framework, no v
   assert.ok(!app.includes('if (!r.framework || !r.vault) { openSetupTab(); return; }'));
   assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /ready: claude && framework && vault && signedIn/, 'ready is those four facts');
 });
+
+test('under reduced motion the still ring is hidden, and the clock carries the signal', () => {
+  assert.match(fs.readFileSync('renderer/theme.css', 'utf8'), /@media \(prefers-reduced-motion: reduce\) \{ \.vbtn \.vspin \{ display: none; \} \}/);
+});

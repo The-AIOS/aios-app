@@ -2544,5 +2544,7 @@ body.pcard-dragging #panel iframe { pointer-events: none; }
   border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: vspin .8s linear infinite; }
 .vbtn.busy { cursor: pointer; }
 @keyframes vspin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .vbtn .vspin { animation-duration: 2.4s; } }
+/* Reduced motion (a remote desktop session turns it on) stops every animation, so the ring would stand still and read as stuck;
+   it goes, and the button's running clock says the install is alive (0.18.1 hand test, Windows over RDP). */
+@media (prefers-reduced-motion: reduce) { .vbtn .vspin { display: none; } }
 .vbtn .vel { margin-left: 10px; font-variant-numeric: tabular-nums; }
