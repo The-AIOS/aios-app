@@ -1,3 +1,4 @@
+import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 import { freshness, parseLsRemote } from '../core/freshness';
 import { quoteFor } from '../core/spawnShell';
 import { nudgeShort } from '../core/nudgeCommand';
@@ -55,7 +56,8 @@ export function frameworkRoot(): string | undefined {
   // Settings wins because it is the surface they can actually reach; the env var stays
   // for scripted/CI runs. Read lazily each call, so editing the row takes effect without
   // a restart for everything that resolves paths on demand.
-  const configured = storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios');
+  /* #208: `~/dev/aios` is the same folder here as in Setup (core/homePath). */
+  const configured = expandHome(storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios'), os.homedir());
   try { return fs.realpathSync(configured); } catch { return undefined; }
 }
 
@@ -3567,13 +3569,57 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export function prepareSetupCwd(): string {
-  const existing = frameworkRoot();
-  if (existing) { trustDirForClaude(existing); return existing; }
-  const target = path.join(os.homedir(), 'aios');
-  try { fs.mkdirSync(target, { recursive: true }); } catch { /* fall through — trust it regardless */ }
-  let real = target;
-  try { real = fs.realpathSync(target); } catch { /* the literal path is the best we have */ }
+export type SetupCwdPlan = { dir: string } | { refused: string };
+
+/**
+ * Where Setup runs, decided before anything is created (#208). Two guards:
+ *  - A framework path set on purpose (Settings, or GLASS_FRAMEWORK_PATH) is where Setup goes, created
+ *    if missing. It never falls back to ~/aios: a copy of the App pointed at a missing framework, on a
+ *    machine that already has a vault, would otherwise "set up" the operator's real vault.
+ *  - Fail closed: Setup runs only in a folder that is missing, empty, or a real AIOS framework (its
+ *    CLAUDE.md AND a file only the framework has: hooks/context/whoami or .claude-plugin/marketplace.json;
+ *    many Obsidian vaults keep a CLAUDE.md of their own). Any other non-empty folder is refused, with one
+ *    plain sentence: a notes folder needs no .obsidian to be someone's vault. The framework is never
+ *    refused: Setup's later steps (GitHub help, the handover) run there.
+ * Pure: the file system is passed in, so both guards are tested without touching a disk.
+ */
+export function planSetupCwd(o: {
+  configured: string | undefined; home: string;
+  isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
+  /** A file's text, or undefined (read for `.git/config`). */ readText?: (p: string) => string | undefined;
+  /** A folder's entry names (`.DS_Store` aside). */ names?: (p: string) => string[];
+}): SetupCwdPlan {
+  const c = (o.configured ?? '').trim();
+  const target = c ? expandHome(c, o.home) : path.join(o.home, 'aios');
+  if (o.exists(target) && !o.isDir(target)) return { refused: t('setup.refusedNotFolder', { dir: target }) };   // a file, or a path that will not stat as a folder
+  if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
+  const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
+    && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
+  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+}
+
+/* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
+   Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
+   origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
+function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+  const names = o.names?.(target) ?? [];
+  return names.length > 0 && names.every((n) => n === '.claude');
+}
+
+export function prepareSetupCwd(): string | { refused: string } {
+  const plan = planSetupCwd({
+    configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
+    isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+    exists: (p) => fs.existsSync(p),
+    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 1; } },   // unreadable is not empty: fail closed
+    readText: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
+    names: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store'); } catch { return ['(unreadable)']; } },
+  });
+  if ('refused' in plan) return plan;
+  try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
+  let real = plan.dir;
+  try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
   return real;
 }

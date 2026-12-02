@@ -364,7 +364,7 @@ function spawnSetupBody(): string {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
   assert.doesNotMatch(stripped, /produced the exact opposite/, 'the comment stripper did not strip');
-  assert.match(stripped, /prepareSetupCwd/, 'the comment stripper ate the code too');
+  assert.match(stripped, /setupCwdOrSay\(\)/, 'the comment stripper ate the code too (the launcher asks setupCwdOrSay, which calls prepareSetupCwd)');
   return stripped;
 }
 

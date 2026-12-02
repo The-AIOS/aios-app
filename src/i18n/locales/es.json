@@ -1695,5 +1695,7 @@
   "term.recordBroken": "La grabación se detuvo: no se pudo escribir ({name}). Lo que se escribió antes se conserva.",
   "update.readyTitle": "Hay una actualización lista para instalar",
   "update.readyBody": "{name} {version} ya se descargó y se instalará cuando salgas.",
-  "run.refusedControl": "No se ejecutó: contiene un carácter de control, que nunca se escribe en una terminal."
+  "run.refusedControl": "No se ejecutó: contiene un carácter de control, que nunca se escribe en una terminal.",
+  "setup.refusedVault": "{dir} no está vacía y no es un framework AIOS, así que la configuración no se instalará encima. Elige una carpeta vacía en Ajustes → Bóveda, o mueve primero lo que contiene.",
+  "setup.refusedNotFolder": "{dir} existe pero no es una carpeta, así que la configuración no puede usarla. Elige una carpeta en Ajustes → Bóveda."
 }
