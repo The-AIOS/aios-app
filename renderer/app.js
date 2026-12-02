@@ -2237,6 +2237,7 @@ function renderPulseRunning(m) {
         continue;                                // pre-id pane, still matching by label
       }
       pane.isSession = false;
+      pane.plainShell = true;   // claude has left: what remains is the operator's shell, and a session started there by hand is theirs (from the review)
       const was = pane.confirmedName;
       /* Whose tab this was. The tab is renamed "<name> (ended)" below, so a later `kill` for that
          session could not find it by name and left it open; closeTabsByName looks here. */
@@ -4823,7 +4824,9 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);
   attachPaneDropTarget(p, id);   // any pane is a split drop target
   const snap = background ? snapshotFocus() : null;
@@ -8271,6 +8274,16 @@ const paneOf = (name, id) => {
   return name && !ambiguous(name) ? byName(name) : undefined;
 };
 
+/* A session pane that does not hold its registry id yet: a fresh spawn the poll has not bound (no sessionId), or one whose id has
+   left the registry because /clear or /resume replaced the session inside the same claude (followRotatedId catches up on the next
+   pulse). The operator's own shell is never one: its kill goes by id, through the idle check. */
+function awaitingId(id, q) {
+  if (!q || q.kind !== 'term' || !q.isSession || q.exited || q.plainShell) return false;
+  if (!q.sessionId) return true;
+  const alive = (pulse.lastRunning && (pulse.lastRunning.alive || pulse.lastRunning.running)) || [];
+  return rotateInFlight.has(id) || !alive.some((a) => a.id === q.sessionId);
+}
+
 /* The tabs a finished session of that name left behind: its Claude is gone, a shell remains, and the
    tab is now called "<name> (ended)". A tab that became a session again is not one of them. */
 function tabsLeftBy(name) {
@@ -8295,8 +8308,31 @@ async function closeTabsByName(m) {
       refused = true;
       return;
     }
-    const hit = byName(m.name, m.id);
-    if (hit) { closePane(hit[0]); closed++; }
+    /* #261: with a session id, the id alone decides: no pane holds it means nothing here to close. A
+       name fallback could return an operator's own terminal that merely shares the name. Without an id,
+       only a real session pane is closed at once; any other name match is left alone. */
+    /* From the review: an id no pane holds YET still names a session here when its pane has not caught up: a fresh spawn the
+       poll has not bound (about 2 s), or a /clear or /resume before followRotatedId moves the pane. Only then, and only for an
+       unambiguous name on a session pane that is not the operator's own shell (awaitingId), does the name decide. */
+    const byId = m.id ? [...panes.entries()].find(([, q]) => q.kind === 'term' && q.sessionId === m.id) : undefined;
+    const hit = m.id
+      ? byId || (() => { if (ambiguous(m.name)) return undefined; const h = byName(m.name); return h && awaitingId(h[0], panes.get(h[0])) ? h : undefined; })()
+      : (() => { const h = byName(m.name); return h && panes.get(h[0]).isSession ? h : undefined; })();
+    if (hit && panes.get(hit[0]).plainShell) {
+      /* #261: a session typed by hand into a plain terminal tab, adopted by the App. The tab is the
+         operator's shell, so it takes the same idle check as a tab an ended session left: wait (up to
+         ~5 s) for the killed claude to leave it, then close it only when nothing runs there. */
+      const id = hit[0];
+      let s = null;
+      for (let i = 0; i < 20; i++) {
+        try { s = (await window.glassShell.ptyBusy([id]))[id]; } catch { s = null; }
+        if (!s || s.child === 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const p = panes.get(id);
+      if (p && (p.exited || (s && s.child === 0))) { closePane(id); closed++; }
+      else if (p) busy.push(s ? { shell: s.shell, child: s.child } : { shell: 0, child: 0 });   // running, or unknown: leave it
+    } else if (hit) { closePane(hit[0]); closed++; }
     const left = tabsLeftBy(m.name);
     if (left.length) {
       const live = left.filter((id) => !panes.get(id).exited);   // a tab whose shell already exited has nothing running

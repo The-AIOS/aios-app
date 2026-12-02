@@ -1218,7 +1218,9 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
       const ask = `close-${process.pid}-${++closeAsks}`;
       const w = win();
       const windowOpen = !!w && !w.isDestroyed() && !w.webContents.isDestroyed();
-      emit(w, 'closeByName', { name: t ? t.name : req.name, ask });
+      /* The session id rides along (#261): a session the App adopted in a plain terminal tab carries a tab
+         name that is not the session's, so the name alone found nothing and its tab stayed. */
+      emit(w, 'closeByName', { name: t ? t.name : req.name, id: t ? t.sessionId : undefined, ask });
       /* The request is settled when the window says what it did with the tabs: settleKill owns the
          held file from here. */
       void settleKill(heldPath, req, t ? { name: t.name, pid: t.pid, renamed: !!renamed } : undefined, windowOpen ? ask : undefined);
