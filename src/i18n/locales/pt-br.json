@@ -1250,7 +1250,7 @@
   "whatsnew.h2": "Os modelos que o framework nomeia",
   "whatsnew.b2": "O seletor de modelo, no compositor e nas Configurações, lista os modelos atuais do framework, então um modelo novo aparece sem atualizar o App. Um modelo que você escolheu antes continua na lista.",
   "whatsnew.h3": "As sessões mantêm o nome",
-  "whatsnew.b3": "Uma aba comum que assume uma sessão recebe o nome da sessão, e o cartão de sessões ativas a lista uma só vez. Fechar uma sessão fecha a aba que a contém; um terminal que você mesmo abriu continua aberto enquanto você o usa. “O que tem?”, ao lado da pílula de atualização, agora abre as notas da versão no GitHub. Uma aba que você nomeou dá o nome à sessão que você inicia nela, e um endereço web exibido no terminal abre com ⌘-clique (Ctrl+clique no Windows).",
+  "whatsnew.b3": "Uma aba comum que assume uma sessão recebe o nome da sessão, e o cartão de sessões ativas a lista uma só vez. Fechar uma sessão fecha a aba que a contém; um terminal que você mesmo abriu continua aberto enquanto você o usa. “O que tem?”, ao lado da pílula de atualização, agora abre as notas da versão no GitHub. Uma aba que você nomeou dá o nome à sessão que você inicia nela, e um endereço web exibido no terminal abre com ⌘-clique (Ctrl+clique no Windows e no Linux).",
   "whatsnew.h4": "A configuração não mexe no seu vault",
   "whatsnew.b4": "A configuração só roda em uma pasta vazia ou no framework do AIOS, e nomeia a pasta que recusa. Uma pasta que você escolheu é onde ela instala; nunca recorre a ~/aios se essa pasta não existir. O conector do Obsidian é registrado em uma versão fixa, e o cartão de Saúde encontra o comando spawn em um Mac que usa bash.",
   "whatsnew.h5": "Mais estável no Windows",
