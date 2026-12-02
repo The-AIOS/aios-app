@@ -203,6 +203,52 @@ function Claude-PathFix {
 # PowerShell: an exit ends it, never this script, and a non-zero exit is a failure the caller sees.
 # Never elevated: the saved file sits in a folder this user can write, so another process of the
 # same user could swap it before an administrator runs it (both install per-user anyway).
+# A download runs in a job and is stopped only when NOTHING has arrived for 3 minutes (#257, from the review). An
+# honest slow link keeps going however long it takes and says so every minute; a download held by security software
+# stops, and the cause is named. It is written to <file>.part and moved into place only when complete, so a partial
+# file left by a stopped job is never taken for a finished one.
+function Wait-Download {
+  param($Job, [string]$Part, [string]$Name, [int]$QuietSec = 180)
+  $last = -1; $quietSince = Get-Date; $said = Get-Date
+  while (-not (Wait-Job $Job -Timeout 5)) {
+    $size = 0
+    try { $size = (Get-Item -LiteralPath $Part -ErrorAction Stop).Length } catch { $size = 0 }
+    if ($size -ne $last) { $last = $size; $quietSince = Get-Date }
+    elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSec) { Stop-Download $Job $Part; return ('nothing arrived for ' + [math]::Round($QuietSec / 60, 1) + ' minutes') }
+    if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Write-Host ("  still downloading " + $Name + ": " + [math]::Round($size / 1MB, 1) + " MB so far") }
+  }
+  return $null
+}
+
+# Ending a stalled download (measured on the Windows CI leg): Stop-Job waits for the job's pipeline to stop, and a
+# download blocked in a socket read never does, so setup hung. The job wrote its own process id first; that process is
+# ended instead. Only a job that never got that far is stopped the ordinary way.
+function Stop-Download {
+  param($Job, [string]$Part)
+  $jobPid = 0
+  try { $jobPid = [int](Get-Content -LiteralPath ($Part + '.pid') -ErrorAction Stop | Select-Object -First 1) } catch { $jobPid = 0 }
+  # The .pid file is the user's to write, and setup can run elevated, so the pid is ended only if it is what a job is:
+  # a PowerShell whose parent is this setup process (from the review). Anything else is stopped the ordinary way.
+  if ($jobPid -gt 0) {
+    $proc = $null
+    try { $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $jobPid" -ErrorAction Stop } catch { $proc = $null }
+    if ($proc -and $proc.ParentProcessId -eq $PID -and $proc.Name -match '^(powershell|pwsh)\.exe$') {
+      Stop-Process -Id $jobPid -Force -ErrorAction SilentlyContinue
+      return
+    }
+  }
+  Stop-Job $Job
+}
+
+function Remove-Partial {
+  param([string]$Part)
+  Remove-Item -LiteralPath ($Part + '.pid') -Force -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 10; $i++) {
+    if (-not (Test-Path -LiteralPath $Part)) { return }
+    try { Remove-Item -LiteralPath $Part -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 500 }   # the stopped job may still hold it
+  }
+}
+
 function Invoke-Installer {
   param([string]$Url, [string]$Name)
   $admin = $false
@@ -212,10 +258,32 @@ function Invoke-Installer {
   $dir = Join-Path $HOME '.aios\run\setup-installers'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $file = Join-Path $dir $Name
-  $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -ErrorAction Stop
+  # A real deadline, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
+  # with no message at all. So the download runs in a job, watched by Wait-Download: stopped and named
+  # when nothing has arrived for 3 minutes, never while it is still arriving.
+  $part = "$file.part"
+  Remove-Partial $part
+  $job = Start-Job -ScriptBlock {
+    param($u, $o)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
+    Set-Content -LiteralPath ($o + '.pid') -Value $PID -Encoding ASCII   # its own process, so a stalled download can be ended (Stop-Download)
+    $ProgressPreference = 'SilentlyContinue'
+    $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -ErrorAction Stop
+    $f = $null
+    try { $f = $r.BaseResponse.ResponseUri.AbsoluteUri } catch { $f = $null }                       # Windows PowerShell 5.1
+    if (-not $f) { try { $f = $r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $f = $null } }   # PowerShell 7
+    $f
+  } -ArgumentList $Url, $part
+  $why = Wait-Download $job $part $Name
   $final = $null
-  try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
-  if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7
+  if (-not $why) { try { $final = Receive-Job $job -ErrorAction Stop | Select-Object -Last 1 } catch { $why = $_.Exception.Message } }
+  Remove-Job $job -Force -ErrorAction SilentlyContinue
+  if ($why) {
+    Remove-Partial $part
+    throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $why + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.")
+  }
+  Move-Item -LiteralPath $part -Destination $file -Force
+  Remove-Partial $part   # its .pid
   if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
   $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
   if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
