@@ -1279,7 +1279,8 @@ async function refreshHealth() {
       const r = el('div', 'phrow');   // same rule as the checks above
       const dot = j.status === 'ok' ? 'st-ok' : j.status === 'waiting' ? 'st-mute' : j.status === 'fail' ? 'st-error' : 'st-warn';
       r.appendChild(el('span', 'phdot ' + dot));
-      const lab = el('span', 'phlab', j.name); lab.title = t('health.jobTip'); r.appendChild(lab);
+      /* A job's file name (`quota-watch`) read as a label, like the rows above it: first letter up, hyphens as spaces. */
+      const lab = el('span', 'phlab', j.name.charAt(0).toUpperCase() + j.name.slice(1).replace(/-/g, ' ')); lab.title = t('health.jobTip'); r.appendChild(lab);
       const msg = el('span', 'phmsg', routineHealthText(j));
       msg.title = [routineHealthText(j), j.detail].filter(Boolean).join('\n');
       r.appendChild(msg);

@@ -768,7 +768,7 @@
   "setupCheck.plugin": "AIOS plugin",
   "setupCheck.pluginOk": "installed ({v})",
   "setupCheck.pluginMissing": "not installed — install from the marketplace",
-  "setupCheck.spawn": "spawn wrapper",
+  "setupCheck.spawn": "Spawn wrapper",
   "setupCheck.spawnOk": "installed",
   "setupCheck.spawnMissing": "not installed — run the wrapper installer",
   "setupCheck.hooks": "Hooks",

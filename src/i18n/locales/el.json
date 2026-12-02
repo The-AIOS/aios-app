@@ -768,7 +768,7 @@
   "setupCheck.plugin": "AIOS plugin",
   "setupCheck.pluginOk": "εγκατεστημένο ({v})",
   "setupCheck.pluginMissing": "μη εγκατεστημένο — εγκατάστησε από το marketplace",
-  "setupCheck.spawn": "spawn wrapper",
+  "setupCheck.spawn": "Spawn wrapper",
   "setupCheck.spawnOk": "εγκατεστημένο",
   "setupCheck.spawnMissing": "μη εγκατεστημένο — τρέξε τον installer του wrapper",
   "setupCheck.hooks": "Hooks",
