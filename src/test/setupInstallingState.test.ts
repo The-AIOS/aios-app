@@ -59,3 +59,9 @@ test('Settings → Vault says where the vault is, or will be, and names GLASS_FR
   assert.match(app, /t\('settings\.vaultHint', \{ where \}\) \+ \(fp\.source === 'env' \? ' ' \+ t\('settings\.vaultFromEnv'\) : ''\)/);
   assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /shown: tildeHome\(resolved \|\| frameworkTarget\(\)\),/);
 });
+
+test('the App opens on Setup whenever no session could start: no framework, no vault, no Claude Code, or signed out', () => {
+  assert.match(app, /const r = await window\.glassShell\.readiness\(\);[\s\S]{0,500}?if \(!r\.ready\) \{ openSetupTab\(\); return; \}/);
+  assert.ok(!app.includes('if (!r.framework || !r.vault) { openSetupTab(); return; }'));
+  assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /ready: claude && framework && vault && signedIn/, 'ready is those four facts');
+});

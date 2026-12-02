@@ -16636,7 +16636,7 @@ void initLocale().then(async () => {
        prevent. readiness() applies the same markers the doctor does — CLAUDE.md for the framework,
        a real vault dir for the vault — so all three surfaces now agree. */
     const r = await window.glassShell.readiness();
-    if (!r.framework || !r.vault) { openSetupTab(); return; }
+    if (!r.ready) { openSetupTab(); return; }   // 0.18.1: no Claude Code or signed out counts too; the four facts the session gate checks
     /* AFTER readiness, and only when the workbench is actually usable. A "what's new" tab in front
        of an operator whose framework is missing is noise on top of a real problem — Setup owns
        that screen, and returning above keeps this out of its way. */
