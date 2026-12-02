@@ -146,10 +146,29 @@ const PARSE_GRACE_MS = 2_000;
  * must not be reachable in production.
  */
 export function inboxDir(): string {
-  const override = (process.env.AIOS_BUS_DIR || '').trim();
+  /* A leading `~` is the home folder (from the review: set from PowerShell or cmd it is not expanded, and path.resolve
+     made it <cwd>\~\.aios\spawn-inbox, which the dev copy then watched without a word). */
+  const raw = (process.env.AIOS_BUS_DIR || '').trim();
+  const override = /^~(?=$|[\\/])/.test(raw) ? path.join(os.homedir(), raw.slice(1)) : raw;
   if (override && !app.isPackaged) return path.resolve(override);
   if (override) log(`ignoring AIOS_BUS_DIR in a packaged build — the real inbox is not overridable`);
+  /* #283: a dev build never claims from the real inbox. It runs beside the installed App
+     (`npm run start:isolated`, every hand test) and announces no presence, so a request it claimed
+     was invisible: measured, it held a send addressed to a live session until it was closed, and it
+     rewrote the real README's contract stamp from its own branch. Its own folder, under its own
+     user data, unless AIOS_BUS_DIR names one; `AIOS_BUS_DIR=~/.aios/spawn-inbox` opts back in. */
+  if (!app.isPackaged) return devInboxDir();
   return path.join(os.homedir(), '.aios', 'spawn-inbox');
+}
+
+let devInboxNamed = false;
+function devInboxDir(): string {
+  const dir = path.join(app.getPath('userData'), 'spawn-inbox');
+  if (!devInboxNamed) {
+    devInboxNamed = true;
+    log(`dev build: its own inbox ${dir}, never ~/.aios/spawn-inbox (AIOS_BUS_DIR chooses another)`);
+  }
+  return dir;
 }
 
 /**
