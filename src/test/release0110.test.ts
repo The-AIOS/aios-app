@@ -301,8 +301,13 @@ test('The picker carries the current generation, ordered by the ladder; effort i
   const aiosMod = await import('../main/aios');
   const { CLAUDE_KEYS, coerce } = await import('../core/claudeConfig');
   const values = aiosMod.MODEL_OPTIONS.map((m) => m.value);
-  assert.deepEqual(values.slice(0, 6), ['claude-fable-5-1', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-    'frontier → judgment → scale → fast, the 5.x generation first');
+  /* #211: the current frontier model is the framework's (resolve-tier, modelLadder); the App's own list carries it
+     only as a fallback at the top, for the first picker before the framework answers, and keeps Fable 5.1 only as a
+     previous generation. */
+  assert.deepEqual(values.slice(0, 6), ['claude-fable-5-2', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    'frontier (fallback) → judgment → scale → fast, the current generation first');
+  assert.ok(values.indexOf('claude-fable-5-1') > values.indexOf('claude-haiku-5-5'), 'Fable 5.1 only as a previous generation');
+  assert.equal(aiosMod.modelLabel('claude-fable-5-2'), 'Fable 5.2', 'a model only the framework names is named from its id, never shown raw');
   assert.ok(values.includes('claude-opus-5'), 'an operator pinned to the previous generation still sees a name');
   assert.equal(values[values.length - 1], '', 'and Default clears the override');
   assert.equal(aiosMod.modelLabel('claude-haiku-5-5'), 'Haiku 5.5', 'labels come from the same list (no stale twin)');
