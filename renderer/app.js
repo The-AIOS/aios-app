@@ -2040,9 +2040,30 @@ function adoptUnidentified(m) {
        reads one name in both places and the Running card lists it once. A name the operator gave the plain tab by hand
        (`manualName`) is theirs and stays; it is never replaced by the session's. */
     if (!p.manualName && a.name) renamePane(a.pane, a.name);
+    /* 0.18.1 hand test (operator): a tab named by hand kept its name while the Running card and the registry the bus
+       addresses carried the session's, two names for one session. The session takes the tab's name instead
+       (renameAdoptedSessions, below). */
+    else if (p.manualName && a.name && a.name !== p.name) p.renameSessionTo = p.name;
     changed = true;
   }
   if (changed) persistSessions();
+}
+
+/* A session started by hand in a tab the operator named takes the tab's name, so the tab, the Running card and the registry
+   the bus addresses say one thing. It is typed as `/rename <name>`, the dance the tab's Rename menu already does for a live
+   session, and only while the operator is not writing in that pane (#81, the rule a bus send follows): each pulse tries again
+   until the box is free. The tab keeps the operator's name meanwhile; once the registry carries it, the tab follows what the
+   session announces again, as any session tab does. If the rename never lands, the operator's name simply stays on the tab. */
+function renameAdoptedSessions() {
+  for (const [id, p] of panes) {
+    if (p.awaitSessionName && p.confirmedName === p.awaitSessionName) { p.manualName = false; p.awaitSessionName = null; }
+    if (!p.renameSessionTo) continue;
+    if (p.exited || !p.isSession || !p.sessionId) { p.renameSessionTo = null; continue; }
+    if (p.composing || Date.now() - (p.lastKeyAt || 0) < 8000) continue;
+    p.awaitSessionName = p.renameSessionTo;
+    p.renameSessionTo = null;
+    submitToPty(id, '/rename ' + p.awaitSessionName);
+  }
 }
 
 /* A session's id is not for life. `/clear` and `/resume` replace the session INSIDE the running claude process: the pty, the pid and
@@ -2257,6 +2278,7 @@ function renderPulseRunning(m) {
     }
   }
   adoptUnidentified(pulse.lastRunning);
+  renameAdoptedSessions();
   const data = pulse.lastRunning || {};
   const sessions = data.running || [];
   trackTheater(sessions);
