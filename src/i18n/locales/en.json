@@ -757,7 +757,7 @@
   "setupCheck.claudeMissing": "not found — install below",
   "setupCheck.winRestartHint": "Already installed it? Windows needs AIOS restarted before it can see newly installed tools — quit and reopen. (The Claude desktop app needs this too.)",
   "setupCheck.framework": "AIOS framework",
-  "setupCheck.frameworkMissing": "no framework at ~/aios — clone or create below",
+  "setupCheck.frameworkMissing": "no framework at {dir} — clone or create below",
   "setupCheck.vault": "Vault",
   "setupCheck.vaultMissing": "no vault/00 - notes under the framework root",
   "setupCheck.account": "Claude account",

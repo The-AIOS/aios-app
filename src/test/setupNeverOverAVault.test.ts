@@ -140,3 +140,24 @@ test('origin is read from .git/config, and only the framework repository counts'
   for (const u of ['https://github.com/The-AIOS/aios-glass.git', 'https://evil.com/The-AIOS/aios.git', 'https://github.com/The-AIOS/aios.git.evil', ''])
     assert.equal(isFrameworkRemote(u), false, u);
 });
+
+test('a missing framework is named where Setup will put it, not as ~/aios', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-208-target-'));
+  fs.mkdirSync(path.join(home, '.aios'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.aios', 'app.json'), JSON.stringify({ frameworkPath: '~/dev/aios' }));
+  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, G: process.env.GLASS_FRAMEWORK_PATH };
+  process.env.HOME = home; process.env.USERPROFILE = home; delete process.env.GLASS_FRAMEWORK_PATH;
+  try {
+    assert.equal(aios.frameworkRoot(), undefined, 'the chosen folder does not exist yet');
+    assert.equal(aios.frameworkTarget(), path.join(home, 'dev', 'aios'), 'but it is still where the framework goes');
+  } finally {
+    for (const [k, v] of [['HOME', before.HOME], ['USERPROFILE', before.USERPROFILE], ['GLASS_FRAMEWORK_PATH', before.G]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+  for (const loc of ['en', 'es', 'fr', 'pt-br', 'el']) {
+    const msg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'i18n', 'locales', `${loc}.json`), 'utf8'))['setupCheck.frameworkMissing'];
+    assert.ok(msg.includes('{dir}') && !msg.includes('~/aios'), `${loc}: the message names the folder in use`);
+  }
+});

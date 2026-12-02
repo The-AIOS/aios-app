@@ -757,7 +757,7 @@
   "setupCheck.claudeMissing": "no encontrado — instálalo abajo",
   "setupCheck.winRestartHint": "¿Ya lo instalaste? Windows necesita que reinicies AIOS para que detecte las herramientas recién instaladas — ciérrala y vuelve a abrirla. (La app de escritorio de Claude también lo necesita.)",
   "setupCheck.framework": "Framework AIOS",
-  "setupCheck.frameworkMissing": "no hay framework en ~/aios — clónalo o créalo abajo",
+  "setupCheck.frameworkMissing": "no hay framework en {dir} — clónalo o créalo abajo",
   "setupCheck.vault": "Bóveda",
   "setupCheck.vaultMissing": "no hay vault/00 - notes bajo la raíz del framework",
   "setupCheck.account": "Cuenta de Claude",

@@ -59,8 +59,20 @@ export function frameworkRoot(): string | undefined {
   // for scripted/CI runs. Read lazily each call, so editing the row takes effect without
   // a restart for everything that resolves paths on demand.
   /* #208: `~/dev/aios` is the same folder here as in Setup (core/homePath). */
+  try { return fs.realpathSync(frameworkTarget()); } catch { return undefined; }
+}
+
+/** The folder the framework is meant to be in, whether or not it exists yet: what the operator set,
+ *  the env override, or ~/aios. frameworkRoot() is this folder once it exists. */
+export function frameworkTarget(): string {
   const configured = expandHome(storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios'), os.homedir());
-  try { return fs.realpathSync(configured); } catch { return undefined; }
+  return configured;
+}
+
+/** A path under the home folder written from `~`, as the operator typed it in Settings. */
+function tildeHome(p: string): string {
+  const h = os.homedir();
+  return p === h || p.startsWith(h + path.sep) ? '~' + p.slice(h.length) : p;
 }
 
 /**
@@ -2579,7 +2591,7 @@ function doctorChecks(): DoctorCheck[] {
         const ok = !!root && fs.existsSync(path.join(root, 'CLAUDE.md'));
         return ok
           ? { id: 'framework', label: t('setupCheck.framework'), status: 'pass', message: root as string, canRepair: false }
-          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing'), canRepair: false };
+          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing', { dir: tildeHome(frameworkTarget()) }), canRepair: false };
       },
     },
     {

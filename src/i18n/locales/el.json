@@ -757,7 +757,7 @@
   "setupCheck.claudeMissing": "δεν βρέθηκε — εγκατάστησε παρακάτω",
   "setupCheck.winRestartHint": "Το εγκατέστησες ήδη; Τα Windows απαιτούν επανεκκίνηση του AIOS για να δουν τα νέα εργαλεία — κλείσε το και ξανάνοιξέ το. (Το ίδιο χρειάζεται και η εφαρμογή desktop του Claude.)",
   "setupCheck.framework": "AIOS framework",
-  "setupCheck.frameworkMissing": "δεν υπάρχει framework στο ~/aios — κάνε clone ή δημιούργησε παρακάτω",
+  "setupCheck.frameworkMissing": "δεν υπάρχει framework στο {dir} — κάνε clone ή δημιούργησε παρακάτω",
   "setupCheck.vault": "Vault",
   "setupCheck.vaultMissing": "δεν υπάρχει vault/00 - notes κάτω από το root του framework",
   "setupCheck.account": "Λογαριασμός Claude",
