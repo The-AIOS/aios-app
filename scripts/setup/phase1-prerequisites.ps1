@@ -72,9 +72,8 @@ $winget = Have 'winget'
 if ($winget) {
   Ok "winget is available"
 } else {
-  Warn "winget not found. It ships as 'App Installer' from the Microsoft Store."
-  Warn "Install it from https://aka.ms/getwinget, then run this again."
-  Warn "Everything below will be checked but cannot be installed without it."
+  # Not a dead end since install-tool.ps1: every tool below has other ways in, tried in order.
+  Skip "winget not found; each tool below is installed another way (Scoop, Chocolatey, or the official download for your user only)"
 }
 
 # Install one winget package, but only if the command it provides is missing.

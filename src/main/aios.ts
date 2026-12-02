@@ -2425,15 +2425,21 @@ function ghNoAuth(loginCmd: string): CheckResult {
  * TODO(windows): 'ghWinNotInstalled' / 'ghWinNoWinget' have no i18n key yet (locales are outside
  * this change's scope), and a missing key renders as the key itself.
  */
+/* A github.com credential in Windows' Credential Manager, read per line of `cmdkey /list:git:https://github.com`. The header
+   ("Currently stored credentials for git:https://github.com:") names github.com whether or not anything is stored, so matching
+   "github" anywhere passed every machine with no login at all (0.18.1 hand test, a fresh Windows user). Only an indented
+   Target line ending in the address is a stored credential; the header ends in a colon and "* NONE *" names nothing. No
+   word of the output is matched, so a Windows in another language reads the same. */
+export const CMDKEY_GITHUB_TARGET = '^\\s+\\S.*git:https://github\\.com\\s*$';
 async function ghCheckWin(): Promise<CheckResult> {
   /* `gh --version` as well as Get-Command, for the same reason as GH_PROBE_POSIX: a gh that is
      found but does not run is not installed. */
   const probe = 'if ((Get-Command gh -ErrorAction SilentlyContinue) -and (gh --version 2>$null)) { '
     + 'gh auth status *> $null; if ($?) { "AUTHED" } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'elseif ((Test-Path "$HOME\\.git-credentials") -and (Select-String -Quiet -Path "$HOME\\.git-credentials" -Pattern "github.com")) { "PATOK" } '
     + 'else { "NOAUTH" } } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'else { "NOGH" }';
   const out = await psOnce(probe);
   const loginCmd = 'gh auth login --web --git-protocol https';
