@@ -194,6 +194,37 @@ function Claude-PathFix {
   else { Warn "a new terminal still cannot run claude - the app's Setup will show this and offer the fix" }
 }
 
+# -- Remote installers: saved, then run as a file (#216) ------------------------
+# Never "download | Invoke-Expression": antivirus engines (AVG, Avast) read that as a dropper, and
+# what ran cannot be looked at afterwards. Neither claude.ai/install.ps1 nor astral.sh/uv/install.ps1
+# carries an Authenticode signature (measured), so there is no signature to check; TLS to the
+# vendor stays the trust root, so the download must end on https after redirects. Claude's installer
+# verifies its binary's SHA-256 itself. The installers call `exit`, so each runs in a child
+# PowerShell: an exit ends it, never this script, and a non-zero exit is a failure the caller sees.
+# Never elevated: the saved file sits in a folder this user can write, so another process of the
+# same user could swap it before an administrator runs it (both install per-user anyway).
+function Invoke-Installer {
+  param([string]$Url, [string]$Name)
+  $admin = $false
+  try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $admin = $false }
+  if ($admin) { throw "not run from an administrator terminal: open a normal terminal and run setup again ($Name installs for your user only)" }
+  if ($Url -notmatch '^https://') { throw "refusing a non-https installer URL: $Url" }
+  $dir = Join-Path $HOME '.aios\run\setup-installers'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $file = Join-Path $dir $Name
+  $resp = Invoke-WebRequest -Uri $Url -OutFile $file -UseBasicParsing -PassThru -ErrorAction Stop
+  $final = $null
+  try { $final = $resp.BaseResponse.ResponseUri.AbsoluteUri } catch { $final = $null }                       # Windows PowerShell 5.1
+  if (-not $final) { try { $final = $resp.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $final = $null } }   # PowerShell 7
+  if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
+  $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
+  if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
+  try {
+    powershell -NoProfile -ExecutionPolicy Bypass -File $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "the installer from $Url exited with $LASTEXITCODE" }
+  } finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+}
+
 $onDisk = @("$HOME\.local\bin\claude.exe", "$HOME\.local\bin\claude.cmd", "$env:APPDATA\npm\claude.cmd", "$HOME\.claude\local\claude.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1
 
@@ -207,10 +238,16 @@ if (Have 'claude') {
   # 3. the official Windows installer, preferred: it needs neither node nor npm.
   Write-Host "  installing via the official installer..."
   try {
-    Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+    Invoke-Installer -Url 'https://claude.ai/install.ps1' -Name 'claude-install.ps1'
   } catch {
-    Warn "the official installer failed - falling back to npm"
-    if (Have 'npm') { npm install -g @anthropic-ai/claude-code | Out-Null }
+    Warn ("the official installer failed: " + $_.Exception.Message + " - falling back to npm")
+    if (Have 'npm') {
+      $elevated = $false
+      try { $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $elevated = $false }
+      # Refused, as Invoke-Installer refuses (from the review): npm install -g from an administrator terminal would run elevated.
+      if ($elevated) { Warn "not installing Claude Code from this administrator terminal: npm install -g would run elevated. Close this terminal, open a normal one and run setup again." }
+      else { npm install -g @anthropic-ai/claude-code | Out-Null }
+    }
     else { Warn "npm is not available either - install Claude Code from https://claude.ai/download" }
   }
   Claude-PathFix
