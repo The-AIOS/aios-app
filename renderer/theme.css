@@ -2545,3 +2545,4 @@ body.pcard-dragging #panel iframe { pointer-events: none; }
 .vbtn.busy { cursor: pointer; }
 @keyframes vspin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .vbtn .vspin { animation-duration: 2.4s; } }
+.vbtn .vel { margin-left: 10px; font-variant-numeric: tabular-nums; }

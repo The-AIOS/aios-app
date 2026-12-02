@@ -14587,6 +14587,20 @@ function openSettingsTab() {
    the alternate lane, auto-advance on verified success. Idempotent by
    construction — re-opening re-VERIFIES; it never re-does a completed step. */
 const onboardingFixPanes = new Set(); // pty ids of Onboarding fix terminals → re-verify on exit
+const fixPaneStartedAt = new Map();   // pty id → when its "Installing…" button was first drawn (right after the click): the clock reads it
+/* The "Installing…" button's clock. Under reduced motion (a remote desktop session turns it on) the App stops every animation,
+   spinner included, and a still button read as stuck: the time changing each second shows the install is alive without
+   moving anything. One timer, alive only while such a button is on screen. */
+let installClock = null;
+const elapsedLabel = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function tickInstallClock() {
+  if (installClock) return;
+  installClock = setInterval(() => {
+    const els = document.querySelectorAll('.vbtn.busy .vel');
+    if (!els.length) { clearInterval(installClock); installClock = null; return; }
+    for (const e of els) e.textContent = elapsedLabel(Date.now() - Number(e.dataset.since));
+  }, 1000);
+}
 /* Step ids whose PRIMARY action the operator has run this session — the signal that Advanced has
    become relevant. Deliberately session-scoped rather than persisted: on a fresh launch the primary
    path deserves a clean first attempt, and a stale "you tried this once" would resurface the noise. */
@@ -14873,6 +14887,12 @@ function openSetupTab() {
             const b = mkBtn(acts, t('setup.phase1Running'), () => setActive(installing), { primary: true, title: t('setup.phase1RunningHint') });
             b.classList.add('busy');
             b.prepend(el('span', 'vspin'));
+            if (!fixPaneStartedAt.has(installing)) fixPaneStartedAt.set(installing, Date.now());   // first drawn right after the click
+            const since = fixPaneStartedAt.get(installing);
+            const clock = el('span', 'vel', elapsedLabel(Date.now() - since));
+            clock.dataset.since = String(since);
+            b.append(clock);
+            tickInstallClock();
           } else mkBtn(acts, t('setup.phase1'), async () => {
             const script = await window.glassShell.phase1Script().catch(() => '');
             if (!script) { toast(t('setup.phase1Missing')); return; }

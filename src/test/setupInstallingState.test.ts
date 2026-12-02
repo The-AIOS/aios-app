@@ -14,6 +14,7 @@ test('the button reads "Installing…" with a spinner while the install pane is 
   assert.match(s, /const installing = \[\.\.\.onboardingFixPanes\]\.find\(\(id\) => \{ const p = panes\.get\(id\); return p && !p\.exited && p\.name === PANE_NAME\.phase1; \}\);/);
   assert.match(s, /mkBtn\(acts, t\('setup\.phase1Running'\), \(\) => setActive\(installing\)/, 'a second click shows the running install, never starts another');
   assert.match(s, /b\.prepend\(el\('span', 'vspin'\)\)/);
+  assert.match(s, /const clock = el\('span', 'vel', elapsedLabel\(Date\.now\(\) - since\)\);[\s\S]*b\.append\(clock\);\s*\n\s*tickInstallClock\(\);/, 'an elapsed clock, alive under reduced motion');
   assert.match(s, /await fixPane\('phase1'[^\n]*\n\s*if \(onboardingRepaint\) void onboardingRepaint\(\);/, 'the button turns at once, not at the next poll');
   assert.match(app, /if \(onboardingFixPanes\.delete\(m\.id\) && onboardingRepaint\)/, 'and turns back when the pane exits');
   assert.match(fs.readFileSync('renderer/theme.css', 'utf8'), /@keyframes vspin/);
@@ -35,4 +36,13 @@ test('each download and the two silent installers are named as they start', () =
   const it = fs.readFileSync('scripts/setup/install-tool.ps1', 'utf8');
   assert.match(it, /unpacking Git for your user[^\n]*\n\s*\$p = Start-Process -FilePath \$f -ArgumentList @\('-y'/);
   assert.match(it, /running the Obsidian installer, silently[^\n]*\n\s*\$p = Start-Process -FilePath \$f -ArgumentList '\/S'/);
+});
+
+test('the clock reads minutes and seconds, and its timer stops once no such button is on screen', () => {
+  const grab = (re: RegExp) => { const m = re.exec(app); assert.ok(m); return m![0]; };
+  const elapsedLabel = new Function(grab(/^const elapsedLabel = .*$/m) + '\nreturn elapsedLabel;')() as (ms: number) => string;
+  assert.equal(elapsedLabel(0), '0:00');
+  assert.equal(elapsedLabel(134_400), '2:14');
+  assert.equal(elapsedLabel(-5), '0:00');
+  assert.match(grab(/^function tickInstallClock\(\) \{[\s\S]*?\n\}/m), /if \(!els\.length\) \{ clearInterval\(installClock\); installClock = null; return; \}/);
 });
