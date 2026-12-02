@@ -30,7 +30,7 @@
   "devDependencies": {
     "@electron/rebuild": "^4.0.4",
     "@types/node": "^25.9.3",
-    "electron": "^42.4.0",
+    "electron": "42.11.18",
     "electron-builder": "^26.15.2",
     "typescript": "^6.0.3"
   },
@@ -185,5 +185,8 @@
     "terminal",
     "obsidian",
     "second-brain"
-  ]
+  ],
+  "overrides": {
+    "js-yaml": "^4.3.2"
+  }
 }

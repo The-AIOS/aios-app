@@ -6,7 +6,7 @@ import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
-import { installWebPermissionPolicy } from './webPermissions';
+import { installWebPermissionPolicy, installBrowserPermissionPolicy, hardenWebviewAttach, BROWSER_PARTITION } from './webPermissions';
 import { withDefaultLocale } from './termLocale';
 import { createTranscriptTail, isSessionId } from './transcriptTail';
 import { createPromptMonitor, answeredBy, QUESTION_MAX, DESC_MAX, type PromptMonitor, type TuiPrompt } from '../core/tuiPrompt';
@@ -2017,6 +2017,10 @@ ipcMain.handle('aios:plugins', () => ({
    the HTML viewer and boards cannot open popups at all (no allowpopups / allow-popups), before and after.
    Nothing but web and mail links is ever handed to the OS. */
 app.on('web-contents-created', (_e, wc) => {
+  /* A <webview> attaches only on the browser pane's partition, with no preload, no Node and an isolated context (webPermissions.ts). */
+  wc.on('will-attach-webview', (ev, webPreferences, params) => {
+    if (!hardenWebviewAttach(webPreferences as unknown as Record<string, unknown>, params as unknown as Record<string, unknown>)) ev.preventDefault();
+  });
   wc.setWindowOpenHandler(({ url }) => {
     if (windowOpenAction(url) === 'external') void shell.openExternal(url);
     return { action: 'deny' };
@@ -2849,6 +2853,8 @@ registerBoardScheme(protocol);
 const boardProbeHooks: { onServe?: (file: string) => void; onBlock?: (from: string, to: string) => void } = {};
 app.whenReady().then(() => {
   installWebPermissionPolicy(session.defaultSession);
+  /* The browser pane's session: an allowlist, set before any pane can load a page (webPermissions.ts). */
+  installBrowserPermissionPolicy(session.fromPartition(BROWSER_PARTITION));
   installBoardProtocol(protocol, (f) => boardProbeHooks.onServe?.(f));
   aios.setSystemLocale(app.getLocale());  // capture the OS language so `auto` can resolve to it
   aios.applyLocale();            // load the resolved UI locale before building the menu
