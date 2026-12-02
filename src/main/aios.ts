@@ -2026,6 +2026,29 @@ export function probeShell(platform: string = process.platform, envShell: string
   return '/bin/sh';
 }
 
+/**
+ * The shell and rc file the spawn-wrapper installer writes to, mirrored exactly (#210):
+ * install-wrappers.sh takes the base name of $SHELL (default /bin/zsh); bash means ~/.bashrc, anything
+ * else ~/.zshrc. The spawn check reads the same pair, so on a bash Mac it no longer asks a zsh that
+ * the installer never wrote to. Only this check uses it; every other probe keeps probeShell().
+ */
+export function wrapperShell(envShell: string | undefined = process.env.SHELL, home: string = os.homedir(),
+  exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }): { shell: string; rc: string } {
+  const base = path.basename(envShell || '/bin/zsh');
+  if (base === 'bash') {
+    const shell = envShell && exists(envShell) ? envShell : (['/bin/bash', '/usr/bin/bash'].find(exists) ?? '/bin/bash');
+    return { shell, rc: path.join(home, '.bashrc') };
+  }
+  const shell = base === 'zsh' && envShell && exists(envShell) ? envShell : (['/bin/zsh', '/usr/bin/zsh'].find(exists) ?? probeShell());
+  return { shell, rc: path.join(home, '.zshrc') };
+}
+
+function shellOnce(shell: string, snippet: string, flags: string): Promise<string | null> {
+  return new Promise((res) => {
+    execFile(shell, [flags, snippet], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim()));
+  });
+}
+
 function zshOnce(snippet: string, flags: string): Promise<string | null> {
   return new Promise((res) => {
     execFile(probeShell(), [flags, snippet], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim()));
@@ -2654,14 +2677,14 @@ function doctorChecks(): DoctorCheck[] {
     {
       id: 'spawn', severity: 'warn',
       run: async (): Promise<CheckResult> => {
-        // `type spawn` needs an INTERACTIVE zsh (the wrapper lives in ~/.zshrc);
-        // fall back to reading the rc file when -ic is blocked (no tty).
+        // `type spawn` needs an INTERACTIVE shell, the one the installer wrote its rc file for
+        // (wrapperShell: bash → ~/.bashrc, else ~/.zshrc); fall back to reading that rc file when -ic is blocked (no tty).
         /* On Windows the same wrapper is a PowerShell FUNCTION in the operator's $PROFILE, so
            the probe has to load that profile (psProfileOnce) and the fallback reads the profile
            files instead of ~/.zshrc — same two-step shape, different shell. */
         let ok = process.platform === 'win32'
           ? !!(await psProfileOnce('if (Get-Command spawn -ErrorAction SilentlyContinue) { "HAVESPAWN" }'))?.includes('HAVESPAWN')
-          : !!(await zshOut('type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');
+          : !!(await shellOnce(wrapperShell().shell, 'type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');   // #210: the shell the installer wrote to
         if (!ok && process.platform === 'win32') {
           const written = psProfileFiles().some((f) => {
             try { return /(^|\n)\s*function\s+spawn\b/i.test(fs.readFileSync(f, 'utf8')); } catch { return false; }
@@ -2685,7 +2708,7 @@ function doctorChecks(): DoctorCheck[] {
             ok = true;
           }
         } else if (!ok) {
-          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(path.join(os.homedir(), '.zshrc'), 'utf8')); } catch { /* absent */ }
+          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(wrapperShell().rc, 'utf8')); } catch { /* absent */ }   // the rc file the installer wrote
         }
         if (ok) return { id: 'spawn', label: t('setupCheck.spawn'), status: 'pass', message: t('setupCheck.spawnOk'), canRepair: false };
         const script = repairScript(path.join('hooks', 'claude-identity', 'install-wrappers.sh'));
