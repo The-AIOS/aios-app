@@ -3282,6 +3282,49 @@ function linkBase(paneId, startCwd) {
   if (paneId == null || !window.glassShell.ptyCwd) return Promise.resolve(startCwd);
   return window.glassShell.ptyCwd(paneId).then((c) => c || startCwd).catch(() => startCwd);
 }
+/* A web address printed as plain text (`echo https://…`, a log line, a tool's output) is a link too, like in any other
+   terminal; before 0.18.1 only marked links (OSC 8, which Claude Code prints) and real files were (operator, 0.18.1 hand
+   test). ⌘/Ctrl-click opens it in the default browser through the same main-process route as a marked link, which takes
+   http(s) only; a plain click still selects text. Trailing sentence punctuation is not part of the address, and a closing
+   bracket only when the address opened none. */
+const URL_RE = /https?:\/\/[^\s<>"'`]+/g;
+function urlCandidates(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(URL_RE)) {
+    let v = m[0];
+    for (;;) {
+      const last = v.slice(-1);
+      if (/[.,;:!?'"]/.test(last)) { v = v.slice(0, -1); continue; }
+      const pair = { ')': '(', ']': '[', '}': '{' }[last];
+      if (pair && v.split(pair).length <= v.split(last).length - 1) { v = v.slice(0, -1); continue; }
+      break;
+    }
+    if (/^https?:\/\/[^/?#\s]+/.test(v)) out.push({ index: m.index, value: v });
+  }
+  return out;
+}
+function attachUrlLinks(term) {
+  term.registerLinkProvider({
+    provideLinks(y, cb) {
+      if (!term.buffer.active.getLine(y - 1)) { cb(undefined); return; }
+      const L = logicalLine(term, y);
+      const at = (i) => ({ x: (i % L.cols) + 1, y: L.startRow + Math.floor(i / L.cols) + 1 });
+      const links = urlCandidates(L.text).map((u) => ({
+        range: { start: at(u.index), end: at(u.index + u.value.length - 1) },
+        text: u.value,
+        decorations: { pointerCursor: true, underline: true },
+        hover(ev) { showPathTip(ev.clientX, ev.clientY, u.value + '  ·  ' + t(IS_WIN ? 'term.cmdClickOpenWin' : 'term.cmdClickOpen')); },
+        leave() { hidePathTip(); },
+        activate(ev) {
+          hidePathTip();
+          if (!ev.metaKey && !ev.ctrlKey) return;
+          void window.glassShell.openExternal(u.value);
+        },
+      }));
+      cb(links.length ? links : undefined);
+    },
+  });
+}
 function attachPathLinks(term, startCwd, paneId) {
   term.registerLinkProvider({
     provideLinks(y, cb) {
@@ -5009,6 +5052,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   attachTabDragDwell(p.tab, id);
   term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
   attachPathLinks(term, cwd, id);
+  attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
   /* Titles CONFIRM a session; only the REGISTRY can declare one over.
      My last two attempts both got this wrong in opposite directions. Keying off the launch
