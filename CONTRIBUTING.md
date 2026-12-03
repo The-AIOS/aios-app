@@ -55,6 +55,11 @@ Already have the AIOS App installed? Use `npm run start:isolated` instead of `np
 are working on then keeps its own settings folder, so it can run beside the installed App without
 the two fighting over the same settings or the single-instance lock.
 
+A dev copy (`npm start` or `npm run start:isolated`) also keeps its own spawn inbox, under its settings
+folder, and never takes requests from `~/.aios/spawn-inbox/`: those belong to the installed App and to
+Glass (#283). Its log names the folder it watches. To drive a dev copy through the bus, drop requests
+there, or set `AIOS_BUS_DIR` to a folder of your choosing. A packaged App ignores `AIOS_BUS_DIR`.
+
 `npm run rebuild` is not optional. `node-pty` is a native module, and a mismatched ABI fails at
 terminal-spawn time rather than at install time — a confusing place to learn it.
 

@@ -1,7 +1,7 @@
 {
   "name": "aios-app",
   "productName": "AIOS",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "desktopName": "aios.desktop",
   "description": "AIOS App — the one-for-all AIOS desktop application. Glass, not engine.",
   "license": "GPL-2.0-or-later",
@@ -30,7 +30,7 @@
   "devDependencies": {
     "@electron/rebuild": "^4.0.4",
     "@types/node": "^25.9.3",
-    "electron": "^42.4.0",
+    "electron": "42.11.18",
     "electron-builder": "^26.15.2",
     "typescript": "^6.0.3"
   },
@@ -68,7 +68,8 @@
       "scripts/setup/**/*"
     ],
     "asarUnpack": [
-      "**/node_modules/node-pty/**"
+      "**/node_modules/node-pty/**",
+      "scripts/setup/**"
     ],
     "mac": {
       "category": "public.app-category.productivity",
@@ -93,7 +94,8 @@
         }
       ],
       "extendInfo": {
-        "CFBundleDisplayName": "AIOS"
+        "CFBundleDisplayName": "AIOS",
+        "NSPhotoLibraryUsageDescription": "Lets tools you run in the App read your Photos library, for example to import screenshots."
       },
       "identity": "Pulsar Labs (DY7C5S7Z56)",
       "artifactName": "AIOS-${arch}.${ext}"
@@ -186,5 +188,8 @@
     "terminal",
     "obsidian",
     "second-brain"
-  ]
+  ],
+  "overrides": {
+    "js-yaml": "^4.3.2"
+  }
 }
