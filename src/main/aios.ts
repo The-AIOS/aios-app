@@ -11,6 +11,7 @@ import { identityNamesIn } from '../core/sessionName';
 import { identityRowsIn, choosePrimaryIdentity, type IdentityRow } from '../core/primaryIdentity';
 import { routineRows, type RoutineRow } from '../core/routineHealth';
 import { runDir, writePrivateFile } from './privateRun';
+import { SETUP_EXECUTION_POLICY, SIGNED_SETUP_SCRIPTS, authenticodeSnippet, parseAuthenticode, setupSignatureVerdict, setupPolicyBlocks, type SetupSignatureVerdict } from '../core/setupSignature';
 import * as fs from 'fs';
 import * as os from 'os';
 import {
@@ -2207,6 +2208,8 @@ async function cmdCheck(cmd: string): Promise<string | null> {
 /** How a PowerShell repair script is invoked, verbatim — shown to the operator, and run as-is.
  *  psq, not shq: this string is handed to PowerShell, where the POSIX quote idiom is malformed. */
 const psRunHint = (script: string): string => `powershell -NoProfile -ExecutionPolicy Bypass -File ${psq(script)}`;
+/** The App's own two setup scripts (#265): signed and checked by the App before this runs, so never Bypass. */
+const psSetupRun = (script: string): string => `powershell -NoProfile -ExecutionPolicy ${SETUP_EXECUTION_POLICY} -File ${psq(script)}`;
 
 /** Run a repair script headless (bash, generous timeout, output discarded). */
 function runScript(script: string, cwd?: string): Promise<void> {
@@ -2216,7 +2219,7 @@ function runScript(script: string, cwd?: string): Promise<void> {
        keeps the POSIX path exactly; on win32 a `.sh` never reaches here (see repairScript). */
     const isPs = process.platform === 'win32' && /\.ps1$/i.test(script);
     const bin = isPs ? 'powershell.exe' : 'bash';
-    const args = isPs ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];
+    const args = isPs ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];   // the framework's own scripts, not the App's (#265 covers the App's two)
     execFile(bin, args, { windowsHide: true, timeout: 120000, cwd }, (err, stdout, stderr) =>
       (err ? reject(Object.assign(err, { output: `${String(stdout || '')}\n${String(stderr || '')}` })) : resolve()));
   });
@@ -2914,6 +2917,7 @@ function doctorChecks(): DoctorCheck[] {
  * which is the sentence an operator can actually act on.
  */
 export async function setupChecks(): Promise<CheckResult[]> {
+  warmSetupSignatures();   // #265: the repair buttons below find the verdicts kept
   const all = await Promise.all(doctorChecks().map((c) => c.run()));
   /* A PASS that cannot be trusted is downgraded BEFORE anything reads it. `account` answers from
      the credential file alone, so with Claude missing or off PATH it reported "signed in" and the
@@ -2957,10 +2961,10 @@ const CHECK_TOOL: Readonly<Record<string, InstallableTool>> = {
 
 /** Run one ladder in PLAN mode. Never mutates; failure is silent and simply yields no plan. */
 export async function toolPlan(tool: InstallableTool): Promise<ToolPlan | undefined> {
-  const script = setupScriptPath(process.platform === 'win32' ? 'install-tool.ps1' : 'install-tool.sh');
+  const script = process.platform === 'win32' ? await trustedSetupScriptAsync('install-tool.ps1') : setupScriptPath('install-tool.sh');
   if (!script) return undefined;
   const [bin, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Tool', tool, '-Plan']]
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', SETUP_EXECUTION_POLICY, '-File', script, '-Tool', tool, '-Plan']]
     : ['bash', [script, tool, '--plan']];
   return new Promise((resolve) => {
     execFile(bin, args, { windowsHide: true, timeout: 20000 }, (err, stdout) => {
@@ -3940,7 +3944,7 @@ fi
  * needs a win32 branch that runs this string as-is. Out of scope here (renderer/ is not this
  * change's to touch), so the Windows button stays wired only once that lands.
  */
-const phase1Invocation = (p: string): string => (process.platform === 'win32' ? psRunHint(p) : p);
+const phase1Invocation = (p: string): string => (process.platform === 'win32' ? psSetupRun(p) : p);
 
 /**
  * A script from scripts/setup/ as a REAL path on disk, or '' when this build does not carry it.
@@ -3980,10 +3984,69 @@ function setupScriptPath(file: string): string {
   } catch { return ''; }
 }
 
-export function phase1Script(): string {
-  // Windows runs the PowerShell provisioner; everything else keeps the bash one.
-  const p = setupScriptPath(process.platform === 'win32' ? 'phase1-prerequisites.ps1' : 'phase1-prerequisites.sh');
-  return p ? phase1Invocation(p) : '';
+/**
+ * The phase-1 command, or why Setup will not run it. Windows runs the PowerShell provisioner only when it and the
+ * install-tool script beside it carry our signature (#265), and not when a group policy leaves PowerShell no way to
+ * run a script at all; everything else keeps the bash one. `refused` is a sentence for the operator.
+ */
+/* ── #265: the App's own setup scripts run only with OUR signature ──
+   Windows is asked (Get-AuthenticodeSignature) about the very file that will run: Valid AND the pinned thumbprint
+   (core/setupSignature). The verdict is kept per file until its size or mtime changes, so a doctor run asks once and an
+   edited or replaced file is asked again. A refusal is said in words (lastSetupRefusal) and the file is never run. */
+const setupSigCache = new Map<string, { key: string; v: SetupSignatureVerdict }>();
+let lastSetupRefusal = '';
+function sigKey(p: string): string { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return ''; } }
+function noteVerdict(file: string, p: string, key: string, v: SetupSignatureVerdict): string {
+  if (v !== 'unknown' && key) setupSigCache.set(p, { key, v });
+  if (v === 'ok') return p;
+  lastSetupRefusal = t(`setup.scriptRefused.${v}`, { file });
+  console.warn(`[setup] ${file} not run: ${v}`);
+  return '';
+}
+const isSignedSetupScript = (file: string): boolean => process.platform === 'win32' && (SIGNED_SETUP_SCRIPTS as readonly string[]).includes(file);
+/** The path to run, or '' (with lastSetupRefusal set) when Windows does not vouch for it. Async: a PowerShell start. */
+async function trustedSetupScriptAsync(file: string): Promise<string> {
+  const p = setupScriptPath(file);
+  if (!p || !isSignedSetupScript(file)) return p;
+  const key = sigKey(p);
+  const hit = setupSigCache.get(p);
+  if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
+  const out = await new Promise<string | null>((res) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { windowsHide: true, timeout: 20000 },
+      (err, o) => res(err ? null : String(o)));
+  });
+  return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
+}
+/** The same, for the synchronous command builders (installToolCmd): the doctor run has usually asked already, so this
+ *  reads the kept verdict; only a cold cache starts PowerShell here, once, hidden. */
+function trustedSetupScript(file: string): string {
+  const p = setupScriptPath(file);
+  if (!p || !isSignedSetupScript(file)) return p;
+  const key = sigKey(p);
+  const hit = setupSigCache.get(p);
+  if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
+  let out: string | null = null;
+  try { out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { out = null; }
+  return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
+}
+/** Ask about both scripts in the background, so the command builders find the verdicts kept. */
+export function warmSetupSignatures(): void {
+  if (process.platform !== 'win32') return;
+  for (const f of SIGNED_SETUP_SCRIPTS) void trustedSetupScriptAsync(f);
+}
+
+export async function phase1Script(): Promise<string | { refused: string }> {
+  if (process.platform !== 'win32') {
+    const p = setupScriptPath('phase1-prerequisites.sh');
+    return p ? phase1Invocation(p) : '';
+  }
+  const pol = await psPolicyProbe();
+  if (pol && setupPolicyBlocks(pol.policy, pol.managed)) return { refused: t('setup.scriptPolicyManaged') };
+  const p = await trustedSetupScriptAsync('phase1-prerequisites.ps1');
+  if (!p) return lastSetupRefusal ? { refused: lastSetupRefusal } : '';
+  const tool = await trustedSetupScriptAsync('install-tool.ps1');   // phase 1 runs it from the same folder
+  if (!tool) return lastSetupRefusal ? { refused: lastSetupRefusal } : '';
+  return phase1Invocation(p);
 }
 
 /** The tools the installer ladder knows how to install. */
@@ -4008,8 +4071,8 @@ export type InstallableTool = 'gh' | 'git' | 'node' | 'uv' | 'python' | 'obsidia
  */
 export function installToolCmd(tool: InstallableTool, then?: string): string | undefined {
   if (process.platform === 'win32') {
-    const script = setupScriptPath('install-tool.ps1');
-    return script ? `${psRunHint(script)} -Tool ${tool}${then ? ` -Then ${psq(then)}` : ''}` : undefined;
+    const script = trustedSetupScript('install-tool.ps1');   // #265: refused unless Windows says it is ours
+    return script ? `${psSetupRun(script)} -Tool ${tool}${then ? ` -Then ${psq(then)}` : ''}` : undefined;
   }
   const script = setupScriptPath('install-tool.sh');
   return script ? `bash ${shq(script)} ${tool}${then ? ` --then ${shq(then)}` : ''}` : undefined;

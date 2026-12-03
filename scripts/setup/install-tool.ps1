@@ -1,7 +1,7 @@
 ﻿# -----------------------------------------------------------------------------
 # AIOS - install ONE missing tool on Windows, trying every way this PC allows.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File install-tool.ps1 -Tool gh [-Then "<command>"]
+#   powershell -NoProfile -ExecutionPolicy RemoteSigned -File install-tool.ps1 -Tool gh [-Then "<command>"]
 #
 # The Windows counterpart of install-tool.sh, for the same reason. Each tool had
 # exactly one way in - winget - and a real first install still ended with gh
@@ -354,7 +354,7 @@ function Run-Rung {
     'uvpython' {
       if (-not (Have 'uv')) {
         Say 'python needs uv first'
-        $args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Tool', 'uv')
+        $args2 = @('-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', $PSCommandPath, '-Tool', 'uv')   # itself, signed (#265)
         if ($NoPersist) { $args2 += '-NoPersist' }
         & powershell @args2 | Out-Host
         $script:SessionPaths = @((Join-Path $HOME '.local\bin')) + @($script:SessionPaths)

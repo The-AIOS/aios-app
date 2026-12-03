@@ -86,7 +86,8 @@ function Install-Any {
   param([string]$Tool)
   $it = Join-Path $PSScriptRoot 'install-tool.ps1'
   if (-not (Test-Path $it)) { Warn "$Tool - the fallback installer is missing from this build"; return }
-  & powershell -NoProfile -ExecutionPolicy Bypass -File $it -Tool $Tool | Out-Host
+  # Our own signed script (#265): RemoteSigned, never Bypass. Third-party installers below keep Bypass: they are not ours to sign.
+  & powershell -NoProfile -ExecutionPolicy RemoteSigned -File $it -Tool $Tool | Out-Host
   $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
 }
 
