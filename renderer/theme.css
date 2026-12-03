@@ -998,6 +998,11 @@ body.dragging #panes.dropok::after, body.dragging #tpanes.dropok::after {
 
 /* a setting that cannot take effect says why, in the row itself */
 .thint.twarn { color: var(--st-warn-ink); }
+/* #430 account rotation: a percent field, the number and its unit kept together */
+.tnumwrap { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.tinput.tnum { width: 64px; text-align: right; }
+.tunit { color: var(--subtle); font-size: 12.5px; }
+.trotation > .thint { padding: 8px 2px 0; }
 /* the question after the App's language changed: should Claude match? (0.17.0) */
 .tlang-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -4px 0 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 12.5px; }
 .tlang-ask[hidden] { display: none; }
@@ -1011,6 +1016,11 @@ body.dragging #panes.dropok::after, body.dragging #tpanes.dropok::after {
 .qrow { display: flex; align-items: center; gap: 8px; }
 .qrow .qbar { flex: 1; }
 .qlabel { color: var(--subtle); font-size: 10.5px; font-family: var(--mono); white-space: nowrap; }
+.qswaprow { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.vbtn.qswap { font-size: 11px; padding: 2px 9px; }
+.vbtn.qswap:disabled { cursor: default; color: var(--faint); }
+#pRun .qswapwrap { margin: 4px 0 11px; }
+#pRun .qswapwrap .qrow { margin: 0; }
 
 /* sessions (registry-wide, beyond this window's dock) */
 .prow2 { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 7px; cursor: pointer;
@@ -1301,6 +1311,11 @@ body.no-hints .xsectsub { display: none; }
 .prow2 .rowmove button { background: transparent; border: 0; color: var(--subtle); cursor: pointer; font-size: 9px;
   line-height: 1; padding: 1px 4px; border-radius: 3px; }
 .prow2 .rowmove button:hover { color: var(--accent-ink); background: var(--surface); }
+/* #219: dragging a row in the Running card, like a tab. The line shows where it will land; a heading shows it will join. */
+.prow2.rowdragging { opacity: .45; }
+.prow2.drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
+.prow2.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
+.pgroup-head.drop-into { box-shadow: inset 0 0 0 1px var(--tg, var(--accent)); border-radius: 4px; }
 .pmove button { background: transparent; border: 0; color: var(--subtle); cursor: pointer; font-size: 11px;
                 line-height: 1; padding: 1px 3px; border-radius: 4px; font-family: var(--font); }
 .pmove button:hover { color: var(--accent-ink); background: var(--surface-2); }
@@ -2522,3 +2537,14 @@ body.light .chatskin .cs-sticky { background: color-mix(in srgb, var(--chat-user
 .pcard.pdrop-before { box-shadow: 0 -2px 0 0 var(--ink); }
 .pcard.pdrop-after { box-shadow: 0 2px 0 0 var(--ink); }
 body.pcard-dragging #panel iframe { pointer-events: none; }
+
+
+/* Setup's "Installing…" button (0.18.1): a spinner says the install is still working while the terminal is quiet. */
+.vbtn .vspin { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border: 2px solid currentColor;
+  border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: vspin .8s linear infinite; }
+.vbtn.busy { cursor: pointer; }
+@keyframes vspin { to { transform: rotate(360deg); } }
+/* Reduced motion (a remote desktop session turns it on) stops every animation, so the ring would stand still and read as stuck;
+   it goes, and the button's running clock says the install is alive (0.18.1 hand test, Windows over RDP). */
+@media (prefers-reduced-motion: reduce) { .vbtn .vspin { display: none; } }
+.vbtn .vel { margin-left: 10px; font-variant-numeric: tabular-nums; }

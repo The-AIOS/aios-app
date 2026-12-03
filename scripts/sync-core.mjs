@@ -8,6 +8,10 @@
  * at that folder at all. `sort.ts` lives in Glass's `src/files/` and is not in the package yet. It
  * is the next file to move there, and this script goes away when it does.
  *
+ * `src/core/spawnShell.ts` is also one file in two repos (it came after the package). It is pinned
+ * by hash in src/test/powershellQuoting.test.ts and this script never copies it, so a difference
+ * there is always a contract break to fix by hand in both repos, never "glass is ahead".
+ *
  * REPORTS BEFORE IT WRITES, AND REFUSES TO CLOBBER SILENTLY — which it did not do until
  * 2026-09-15, when running it mid-branch reverted 276 lines of this repo's newer core and said
  * only `core synced from …`. A one-way copy whose direction is an assumption is a footgun, because

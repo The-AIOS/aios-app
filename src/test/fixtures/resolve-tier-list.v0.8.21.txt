@@ -1,0 +1,5 @@
+frontier    claude-fable-5-2
+judgment    <inherit default>
+scale       claude-sonnet-5-5
+fast        claude-haiku-5-5
+mechanical  claude-sonnet-4-6
