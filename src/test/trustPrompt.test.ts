@@ -51,7 +51,7 @@ test('the reason names the session, what to do now, and the one-time fix', () =>
   const r = trustBlockedReason('accountant-q1');
   assert.match(r, /'accountant-q1'/);
   assert.match(r, /has not started/);
-  assert.match(r, /cd ~\/\.aios\/run && claude/);
+  assert.match(r, /cd ~\/\.aios\/run; claude/);   // moved from the && form (#195 review: PowerShell 5.1)
 });
 
 test('the question drawn with cursor moves instead of spaces is still recognised', () => {
@@ -87,4 +87,10 @@ test('third review of #182: the letter clears only for the session that tab star
   assert.equal(trustSessionStarted([row('w', T + 1000, 's2')], 'w', T, mt({ s2: T - 86_400_000 })), false, 'a resumed session whose old transcript has not grown');
   assert.equal(trustSessionStarted([row('x', T + 1000, 's3')], 'w', T, mt({ s3: T + 9000 })), false, 'a different name');
   assert.equal(trustSessionStarted([row('w', T, 's4')], 'w', T, mt({ s4: T })), true, 'on the boundary: written the moment the tab opened counts (a >= turned > fails here)');
+});
+
+test('#195 review: the trust instruction is one line every shell the App opens can run, Windows PowerShell 5.1 included', () => {
+  const cmd = /run `([^`]+)`/.exec(trustBlockedReason('x'))?.[1] ?? '';
+  assert.equal(cmd, 'cd ~/.aios/run; claude');
+  assert.doesNotMatch(cmd, /&&|\|\|/, 'PowerShell 5.1 has no && or ||: the instruction would fail to parse there');
 });

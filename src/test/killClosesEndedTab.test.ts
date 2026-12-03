@@ -225,7 +225,7 @@ test('the bus settles a kill on what the window reports, and never claims a tab 
   const branch = main.slice(k, main.indexOf("} else if (req.action === 'resume')", k));
   assert.ok(branch.indexOf('decideKill(') > 0 && branch.indexOf('decideKill(') < branch.indexOf("emit(w, 'closeByName'"), 'the expect guard still comes first');
   assert.match(branch, /const ask = `close-\$\{process\.pid\}-\$\{\+\+closeAsks\}`;/, 'a token per request');
-  assert.match(branch, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, ask \}\);/);
+  assert.match(branch, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, id: t \? t\.sessionId : undefined, ask \}\);/);
   assert.match(branch, /void settleKill\(heldPath, req, [\s\S]{0,120}, windowOpen \? ask : undefined\);\s*\n\s*return;/);
 });
 

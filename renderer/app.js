@@ -1279,7 +1279,8 @@ async function refreshHealth() {
       const r = el('div', 'phrow');   // same rule as the checks above
       const dot = j.status === 'ok' ? 'st-ok' : j.status === 'waiting' ? 'st-mute' : j.status === 'fail' ? 'st-error' : 'st-warn';
       r.appendChild(el('span', 'phdot ' + dot));
-      const lab = el('span', 'phlab', j.name); lab.title = t('health.jobTip'); r.appendChild(lab);
+      /* A job's file name (`quota-watch`) read as a label, like the rows above it: first letter up, hyphens as spaces. */
+      const lab = el('span', 'phlab', j.name.charAt(0).toUpperCase() + j.name.slice(1).replace(/-/g, ' ')); lab.title = t('health.jobTip'); r.appendChild(lab);
       const msg = el('span', 'phmsg', routineHealthText(j));
       msg.title = [routineHealthText(j), j.detail].filter(Boolean).join('\n');
       r.appendChild(msg);
@@ -2035,9 +2036,39 @@ function adoptUnidentified(m) {
     /* confirmedName is what the liveness pass above keys on to notice a session ENDING, so an
        adopted pane needs it too — taken from the registry, the same authority as the id. */
     if (!p.confirmedName && a.name) p.confirmedName = a.name;
+    /* #277: the tab takes the session's registry name, the one the panel shows, so a session typed by hand into a plain tab
+       reads one name in both places and the Running card lists it once. A name the operator gave the plain tab by hand
+       (`manualName`) is theirs and stays; it is never replaced by the session's. */
+    if (!p.manualName && a.name) renamePane(a.pane, a.name);
+    /* 0.18.1 hand test (operator): a tab named by hand kept its name while the Running card and the registry the bus
+       addresses carried the session's, two names for one session. The session takes the tab's name instead
+       (renameAdoptedSessions, below). */
+    else if (p.manualName && a.name && a.name !== p.name) p.renameSessionTo = p.name;
     changed = true;
   }
   if (changed) persistSessions();
+}
+
+/* A session started by hand in a tab the operator named takes the tab's name, so the tab, the Running card and the registry
+   the bus addresses say one thing. It is typed as `/rename <name>`, the dance the tab's Rename menu already does for a live
+   session, and only while the operator is not writing in that pane (#81, the rule a bus send follows): each pulse tries again
+   until the box is free. The tab stays the operator's (`manualName` is kept): when the session ends it keeps its name, with no
+   "(ended)", and a kill for that session never closes it (#278). If the rename never lands, the name simply stays on the tab.
+   Typed only while the registry says the session is idle at its prompt box: an operator who stepped away is exactly when a
+   permission or trust prompt waits, and an Enter typed there would answer it for them (a `2` in the name would pick "don't ask
+   again"). An absent or unknown status is not idle here: the rename waits, and the name stays on the tab. */
+function renameAdoptedSessions(m) {
+  const running = (m && m.running) || [];
+  for (const [id, p] of panes) {
+    if (!p.renameSessionTo) continue;
+    if (p.exited || !p.isSession || !p.sessionId) { p.renameSessionTo = null; continue; }
+    if (p.composing || Date.now() - (p.lastKeyAt || 0) < 8000) continue;
+    const a = running.find((r) => r.id === p.sessionId);
+    if (!a || String(a.status || '').toLowerCase() !== 'idle') continue;
+    const name = p.renameSessionTo;
+    p.renameSessionTo = null;
+    submitToPty(id, '/rename ' + name);
+  }
 }
 
 /* A session's id is not for life. `/clear` and `/resume` replace the session INSIDE the running claude process: the pty, the pid and
@@ -2224,7 +2255,7 @@ function renderPulseRunning(m) {
         if (entry) {
           if (entry.name && entry.name !== pane.confirmedName) {
             pane.confirmedName = entry.name;     // followed a /rename
-            renamePane(pid, entry.name);
+            if (!pane.manualName) renamePane(pid, entry.name);   // #277: a name the operator set by hand wins, as on the title path
           }
           pane.idLostChecked = false;
           continue;                              // alive under this id — nothing to declare
@@ -2237,27 +2268,33 @@ function renderPulseRunning(m) {
         continue;                                // pre-id pane, still matching by label
       }
       pane.isSession = false;
+      pane.plainShell = true;   // claude has left: what remains is the operator's shell, and a session started there by hand is theirs (from the review)
       const was = pane.confirmedName;
       /* Whose tab this was. The tab is renamed "<name> (ended)" below, so a later `kill` for that
-         session could not find it by name and left it open; closeTabsByName looks here. */
-      pane.endedName = was;
+         session could not find it by name and left it open; closeTabsByName looks here.
+         #278 (review): a tab the operator named by hand keeps its name and is not marked as left by the session, so a later
+         kill for that session never closes it: it is the operator's tab. */
+      if (!pane.manualName) pane.endedName = was;
       pane.confirmedName = null;
       pane.sessionId = null;
       pane.chatEnded = true;   // Claude is gone and a shell is left: the chat view has nothing to show
       chatSkinSessionChanged(pid, pane);
-      renamePane(pid, t('tab.endedSession', { name: was }));
+      if (!pane.manualName) renamePane(pid, t('tab.endedSession', { name: was }));
     }
   }
   adoptUnidentified(pulse.lastRunning);
+  renameAdoptedSessions(pulse.lastRunning);
   const data = pulse.lastRunning || {};
   const sessions = data.running || [];
   trackTheater(sessions);
   // Terminals = plain-shell panes only. A pane whose name matches a live registry
   // session is a claude SESSION (already shown in the Sessions section above), not a
-  // terminal — exclude it here so sessions don't double-show as terminals (#2).
+  // terminal — exclude it here so sessions don't double-show as terminals (#2). #277: a pane that
+  // holds a live session's id is that session too, so a tab that kept the operator's own name
+  // after adopting a session is listed once, under Sessions, not again here.
   /* name-ok: a set-membership test ("is this pane's name any live session's?"), not a
      resolution — it never picks one session, so duplicates cannot mislead it. */
-  const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name));
+  const terms = [...panes.entries()].filter(([, p]) => p.kind === 'term' && !sessions.some((a) => a.name === p.name || (!!p.sessionId && a.id === p.sessionId)));
   /* #219: a row is being dragged. Rebuilding the card now would destroy it and cancel the drag, so hold the repaint until dragend. */
   if (dragRow) { runRepaintHeld = true; return; }
   const R = document.getElementById('pRun');
@@ -3272,6 +3309,52 @@ function linkBase(paneId, startCwd) {
   if (paneId == null || !window.glassShell.ptyCwd) return Promise.resolve(startCwd);
   return window.glassShell.ptyCwd(paneId).then((c) => c || startCwd).catch(() => startCwd);
 }
+/* A web address printed as plain text (`echo https://…`, a log line, a tool's output) is a link too, like in any other
+   terminal; before 0.18.1 only marked links (OSC 8, which Claude Code prints) and real files were (operator, 0.18.1 hand
+   test). ⌘/Ctrl-click opens it in the default browser through the same main-process route as a marked link, which takes
+   http(s) only; a plain click still selects text. Trailing sentence punctuation is not part of the address, and a closing
+   bracket only when the address opened none. */
+const URL_RE = /https?:\/\/[^\s<>"'`]+/g;
+function urlCandidates(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(URL_RE)) {
+    let v = m[0];
+    /* The trimming below re-splits the address per character it drops, quadratic in its length: a line of one address and
+       20 000 ")" took ~1.8 s per hover pass. No real address is near this long; a longer run is not offered as a link. */
+    if (v.length > 2048) continue;
+    for (;;) {
+      const last = v.slice(-1);
+      if (/[.,;:!?'"]/.test(last)) { v = v.slice(0, -1); continue; }
+      const pair = { ')': '(', ']': '[', '}': '{' }[last];
+      if (pair && v.split(pair).length <= v.split(last).length - 1) { v = v.slice(0, -1); continue; }
+      break;
+    }
+    if (/^https?:\/\/[^/?#\s]+/.test(v)) out.push({ index: m.index, value: v });
+  }
+  return out;
+}
+function attachUrlLinks(term) {
+  term.registerLinkProvider({
+    provideLinks(y, cb) {
+      if (!term.buffer.active.getLine(y - 1)) { cb(undefined); return; }
+      const L = logicalLine(term, y);
+      const at = (i) => ({ x: (i % L.cols) + 1, y: L.startRow + Math.floor(i / L.cols) + 1 });
+      const links = urlCandidates(L.text).map((u) => ({
+        range: { start: at(u.index), end: at(u.index + u.value.length - 1) },
+        text: u.value,
+        decorations: { pointerCursor: true, underline: true },
+        hover(ev) { showPathTip(ev.clientX, ev.clientY, u.value + '  ·  ' + t(IS_WIN ? 'term.cmdClickOpenWin' : 'term.cmdClickOpen')); },
+        leave() { hidePathTip(); },
+        activate(ev) {
+          hidePathTip();
+          if (!ev.metaKey && !ev.ctrlKey) return;
+          void window.glassShell.openExternal(u.value);
+        },
+      }));
+      cb(links.length ? links : undefined);
+    },
+  });
+}
 function attachPathLinks(term, startCwd, paneId) {
   term.registerLinkProvider({
     provideLinks(y, cb) {
@@ -4217,14 +4300,17 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   pill.dataset.version = version || '';
   pill.dataset.state = state;
   /* "What's in it?" sits beside the pill, so understanding a release never requires
-     installing it first. */
+     installing it first. A click opens the release notes on GitHub, the same list the What's New
+     footer opens (#258); it used to start a whole explainer session to answer that question. The
+     LIST, never one tag: it opens on the newest release with the ones before it right below, so an
+     operator several versions behind sees everything the update brings. */
   let ex = document.getElementById('updExplain');
   if (!ex) {
     ex = document.createElement('button');
     ex.id = 'updExplain';
     ex.className = 'updexplain';
     acts.insertBefore(ex, pill);
-    ex.addEventListener('click', () => explainRelease(pill.dataset.version));
+    ex.addEventListener('click', () => void window.glassShell.openExternal('https://github.com/The-AIOS/aios-app/releases'));
   }
   ex.textContent = t('update.explain');
   ex.title = t('update.explainTip', { version: version || '' });
@@ -4257,12 +4343,10 @@ function hideUpdatePill() {
   if (ex) ex.hidden = true;
 }
 
-/* Two doors into canonical's agents, from the two moments an operator needs them.
-   "Report this" (a terminal tab's menu) hands `aios-feedback` the tab's recent lines in a LOCAL
-   file and lets it interview the operator; the agent scrubs private details and shows the issue
-   before creating it. "What's in it?" (beside the update pill) asks `explainer` for a one-page
-   explanation of the release, written into the vault's export folder — which the App already
-   opens in its viewer when it appears. Both open as named sessions; nothing is sent anywhere. */
+/* A door into canonical's agents, from the moment an operator needs it. "Report this" (a terminal
+   tab's menu) hands `aios-feedback` the tab's recent lines in a LOCAL file and lets it interview the
+   operator; the agent scrubs private details and shows the issue before creating it. It opens as a
+   named session; nothing is sent anywhere. */
 /* Review 12: "Report this" is offered only when the framework actually ships `aios-feedback` —
    without it the menu item opened a session that could not do what the row promised. Cached
    briefly; the lists call walks the framework. */
@@ -4308,18 +4392,6 @@ async function reportThis(id) {
     + 'For a pull request, work in a separate contribution clone exactly as CONTRIBUTING.md says, never in my AIOS folder. '
     + 'Before drafting, run hooks/security/issue-scrub.py (hooks/issue-scrub.py on a framework older than v0.8.19) over everything you will include. Show me the exact repository and text (and for a pull request, the diff), '
     + 'and do not run gh issue create, gh pr create, git push or post any comment until I approve.', undefined, 'default', undefined, [file]);
-}
-function explainRelease(version) {
-  const v = String(version || '').replace(/[^0-9a-z.\-]/gi, '');
-  if (!v) return;
-  /* A MINUTE OR TWO, NOT TWENTY-THREE. Measured: the open brief sent the explainer into the
-     source and a page took 23 m 33 s. The release notes already say what changed and why in plain
-     words, so they are the material; the code is only for a claim the notes leave unexplained, and
-     one verification pass keeps that from becoming a tour. */
-  spawnNamed('explainer', `Explain AIOS App ${v} to me as a non-technical operator: what changed and what it means for my day. `
-    + `Work from the release notes: https://github.com/The-AIOS/aios-app/releases/tag/v${v} (they include the What's New text the App shows). `
-    + 'Build the page from them, then do ONE verification pass. Open the source code only for a claim the notes do not explain, and say on the page which claims you checked that way. '
-    + `Aim to finish in a minute or two. Write it as one HTML page at "03 - export/explainers/aios-app-${v}.html" in my vault, then tell me it is there.`);
 }
 
 if (window.glassShell.onUpdater) {
@@ -4555,6 +4627,7 @@ function makeTab(id, name, iconName) {
            `manualName` is therefore set ONLY here, never for a session: setting it on a session
            would block the forward dance and re-create the mismatch from the other side. */
         if (pane.isSession && !pane.exited) {
+          pane.manualName = false;   // #278 (review): the operator renamed the SESSION, so the tab follows the name it announces
           submitToPty(id, '/rename ' + next);
           toast(t('tab.renameSession', { name: next }));
         } else {
@@ -4830,7 +4903,9 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);
   attachPaneDropTarget(p, id);   // any pane is a split drop target
   const snap = background ? snapshotFocus() : null;
@@ -5014,6 +5089,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   attachTabDragDwell(p.tab, id);
   term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
   attachPathLinks(term, cwd, id);
+  attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
   /* Titles CONFIRM a session; only the REGISTRY can declare one over.
      My last two attempts both got this wrong in opposite directions. Keying off the launch
@@ -8278,6 +8354,16 @@ const paneOf = (name, id) => {
   return name && !ambiguous(name) ? byName(name) : undefined;
 };
 
+/* A session pane that does not hold its registry id yet: a fresh spawn the poll has not bound (no sessionId), or one whose id has
+   left the registry because /clear or /resume replaced the session inside the same claude (followRotatedId catches up on the next
+   pulse). The operator's own shell is never one: its kill goes by id, through the idle check. */
+function awaitingId(id, q) {
+  if (!q || q.kind !== 'term' || !q.isSession || q.exited || q.plainShell) return false;
+  if (!q.sessionId) return true;
+  const alive = (pulse.lastRunning && (pulse.lastRunning.alive || pulse.lastRunning.running)) || [];
+  return rotateInFlight.has(id) || !alive.some((a) => a.id === q.sessionId);
+}
+
 /* The tabs a finished session of that name left behind: its Claude is gone, a shell remains, and the
    tab is now called "<name> (ended)". A tab that became a session again is not one of them. */
 function tabsLeftBy(name) {
@@ -8302,8 +8388,31 @@ async function closeTabsByName(m) {
       refused = true;
       return;
     }
-    const hit = byName(m.name, m.id);
-    if (hit) { closePane(hit[0]); closed++; }
+    /* #261: with a session id, the id alone decides: no pane holds it means nothing here to close. A
+       name fallback could return an operator's own terminal that merely shares the name. Without an id,
+       only a real session pane is closed at once; any other name match is left alone. */
+    /* From the review: an id no pane holds YET still names a session here when its pane has not caught up: a fresh spawn the
+       poll has not bound (about 2 s), or a /clear or /resume before followRotatedId moves the pane. Only then, and only for an
+       unambiguous name on a session pane that is not the operator's own shell (awaitingId), does the name decide. */
+    const byId = m.id ? [...panes.entries()].find(([, q]) => q.kind === 'term' && q.sessionId === m.id) : undefined;
+    const hit = m.id
+      ? byId || (() => { if (ambiguous(m.name)) return undefined; const h = byName(m.name); return h && awaitingId(h[0], panes.get(h[0])) ? h : undefined; })()
+      : (() => { const h = byName(m.name); return h && panes.get(h[0]).isSession ? h : undefined; })();
+    if (hit && panes.get(hit[0]).plainShell) {
+      /* #261: a session typed by hand into a plain terminal tab, adopted by the App. The tab is the
+         operator's shell, so it takes the same idle check as a tab an ended session left: wait (up to
+         ~5 s) for the killed claude to leave it, then close it only when nothing runs there. */
+      const id = hit[0];
+      let s = null;
+      for (let i = 0; i < 20; i++) {
+        try { s = (await window.glassShell.ptyBusy([id]))[id]; } catch { s = null; }
+        if (!s || s.child === 0) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const p = panes.get(id);
+      if (p && (p.exited || (s && s.child === 0))) { closePane(id); closed++; }
+      else if (p) busy.push(s ? { shell: s.shell, child: s.child } : { shell: 0, child: 0 });   // running, or unknown: leave it
+    } else if (hit) { closePane(hit[0]); closed++; }
     const left = tabsLeftBy(m.name);
     if (left.length) {
       const live = left.filter((id) => !panes.get(id).exited);   // a tab whose shell already exited has nothing running
@@ -8396,9 +8505,9 @@ window.glassShell.onIntent(async (m) => {
       if (!p.isSession) { window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)'); return; }
       /* #81: the last word is the pane's, with no gap: if its operator is writing now, say so and type
          nothing. The bus keeps the request and does not spend an attempt on it. */
-      const sinceKey = Date.now() - (p.lastKeyAt || 0);
       const staleMs = Number(m.staleMs) > 0 ? Number(m.staleMs) : BUS_COMPOSE_STALE_MS;   // the bus decides by the target's Claude Code
-      if ((p.composing && sinceKey < staleMs) || sinceKey < 8000) {
+      const typingNow = () => { const sinceKey = Date.now() - (p.lastKeyAt || 0); return (p.composing && sinceKey < staleMs) || sinceKey < 8000; };
+      if (typingNow()) {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
@@ -8408,6 +8517,22 @@ window.glassShell.onIntent(async (m) => {
          submitted as the message's first words; with it, the message went alone and the draft came
          back. On an empty box Ctrl+S does nothing, so a stale flag (a lone Esc) is harmless. Only when
          the bus says the target's Claude Code has the stash (m.stash); otherwise the old 3 min limit. */
+      /* #278 (from the review): `isSession` clears only at the liveness pass, a pulse or two after claude exits. A send in that
+         window typed the prompt and Enter into the shell left behind, which ran it. So ask the process table, fresh, whether
+         anything still runs under the pane's shell: nothing (child 0) is a shell at its prompt, and nothing is typed. An
+         unreadable table (null) keeps the old behaviour, the isSession check above. */
+      let under = null;
+      try { under = (await window.glassShell.ptyBusy([hit[0]]))[hit[0]]; } catch { under = null; }
+      if (panes.get(hit[0]) !== p || p.exited || (under && under.child === 0)) {
+        window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)');
+        return;
+      }
+      /* #81 again, after the read (from the review): on Windows the process read is a fresh scan that takes seconds, and a keystroke
+         in that time would be merged into the bus prompt. The last word stays the pane's. */
+      if (typingNow()) {
+        window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
+        return;
+      }
       if (p.composing && m.stash) { window.glassShell.ptyWrite(hit[0], '\x13'); await new Promise((r) => setTimeout(r, 300)); }
       submitToPty(hit[0], m.text);
       // a bus send is agent-to-agent: deliver it in the background unless the operator chose 'follow'
@@ -8557,6 +8682,14 @@ function shq(s) {
 // the Session Start Ritual (CLAUDE.md), exactly like the `spawn` wrapper's bootstrap.
 const RITUAL_BOOTSTRAP = 'Start session';
 
+/* Where Setup runs (main/aios planSetupCwd, #208): the folder, or a refusal in one plain sentence
+   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts. */
+async function setupCwdOrSay() {
+  const r = await window.glassShell.prepareSetupCwd().catch(() => null);
+  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null }; }
+  return { refused: false, cwd: typeof r === 'string' ? r : null };
+}
+
 /* Spawn a session whose NAME carries its identity. Everything that wants an agent to BE
    something (rather than to be asked about it) goes through here: --name sets
    CLAUDE_AGENT_NAME, which is what makes the session match agents/<bundle>/{name}.md on turn one.
@@ -8573,7 +8706,7 @@ const ritual = (name, slash) => ({ name, cmd: CLAUDE + ' --name ' + name + ' ' +
 
 /* aios#231 — a session told to READ a run file must be allowed to read it. Under Claude Code's
    permissions.blockReadsOutsideWorkingDirectories a worker could not open its own task file in
-   ~/.aios/run (the temp folder on Windows), so the handoff arrived as an instruction it was
+   ~/.aios/run (on every platform since #195), so the handoff arrived as an instruction it was
    forbidden to follow. `--add-dir <the file's folder>` makes that folder a working directory for
    this one session. The flag is VARIADIC (`--add-dir <directories...>`): a prompt right after it
    would be read as one more directory, so it always goes BEFORE another flag, never last.
@@ -8664,7 +8797,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'layout'], [2, 'eye'], [3, 'calendar'], [4, 'sync'], [5, 'brain'], [6, 'wrench']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'brain'], [3, 'term'], [4, 'folder'], [5, 'wrench'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -8709,7 +8842,7 @@ function openWhatsNewTab() {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -13533,6 +13666,98 @@ function row(parent, label, control, hint) {
   return r;
 }
 
+/* #430 account rotation: where the watcher rotates (5-hour and weekly limits) and whether it rotates on its own. One setting,
+   owned by the framework: read through rotationGet (null = this framework does not send it: the rows are drawn disabled, with
+   a line saying the framework needs updating, since a setting never hides) and changed only through rotationSet, which runs
+   the framework's own command. Nothing here is stored by the App. A value set on the computer outside the App wins over the
+   stored one; it is shown, not editable. */
+function settingsRotationRows(wrap) {
+  const box = el('div', 'trotation');
+  wrap.appendChild(box);
+  /* Built once, then updated in place: rebuilding on every save took the field the operator had just tabbed into out of
+     the page, and what they typed next went nowhere (review). */
+  let ui = null, last = null;
+  const pending = {};   // key → the value of the last save asked for and not yet answered
+  const build = (s) => {
+    const tog = document.createElement('input'); tog.type = 'checkbox'; tog.className = 'ttoggle';
+    tog.setAttribute('aria-label', t('settings.rotationAuto'));
+    tog.addEventListener('change', () => void save({ enabled: tog.checked }));
+    row(box, t('settings.rotationAuto'), tog, t('settings.rotationAutoHint'));
+    const fields = {};
+    for (const [key, label] of [['fiveHour', 'settings.rotationFiveHour'], ['sevenDay', 'settings.rotationSevenDay']]) {
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.className = 'tinput tnum'; inp.step = '1';
+      inp.setAttribute('aria-label', t(label));
+      inp.addEventListener('change', () => {
+        const cur = last && last[key];
+        if (!cur) return;
+        const n = inp.value.trim() === '' ? NaN : Number(inp.value);
+        if (!Number.isInteger(n) || n < last.min || n > last.max) {
+          toast(t('settings.rotationRange', { min: last.min, max: last.max }));
+          inp.value = String(cur.value);
+          return;
+        }
+        /* Against the last value asked for, not only the one in force: changing a field back while its save is on the way
+           must be sent too (review). */
+        if (n !== (key in pending ? pending[key] : cur.value)) void save({ [key]: n });
+      });
+      const ctl = el('span', 'tnumwrap'); ctl.append(inp, el('span', 'tunit', '%'));
+      const r = row(box, t(label), ctl, ' ');
+      fields[key] = { inp, hint: r.querySelector('.thint') };
+    }
+    const warn = el('div', 'thint twarn', t('settings.rotationIgnored'));
+    box.appendChild(warn);
+    const need = el('div', 'thint', t('settings.rotationNeedsUpdate'));   // an older framework: why the rows take no edit
+    box.appendChild(need);
+    return { tog, fields, warn, need };
+  };
+  /* `saved`: the field this repaint answers. A field that has focus and is not that one keeps what the operator is typing
+     (its own change event saves it next); every other field shows the value in force. */
+  const paint = (s, saved) => {
+    if (!ui) ui = build(s);
+    if (!s) {
+      /* Not sent (an older framework): the rows stay in the page, disabled, and the line under them says why; a disabled
+         row sends nothing. A failed read after a setting painted keeps what is shown. */
+      if (last) return;
+      ui.tog.disabled = true;
+      for (const key of ['fiveHour', 'sevenDay']) ui.fields[key].inp.disabled = true;
+      ui.warn.hidden = true;
+      ui.need.hidden = false;
+      return;
+    }
+    ui.need.hidden = true;
+    ui.tog.checked = !!s.enabled.value;
+    ui.tog.disabled = s.enabled.source === 'environment';
+    for (const key of ['fiveHour', 'sevenDay']) {
+      const { inp, hint } = ui.fields[key];
+      const v = s[key];
+      inp.min = String(s.min); inp.max = String(s.max);
+      if (document.activeElement !== inp || key === saved) inp.value = String(v.value);
+      inp.disabled = v.source === 'environment';
+      if (hint) hint.textContent = v.source === 'environment' ? t('settings.rotationElsewhere') : t('settings.rotationAtHint', { min: s.min, max: s.max });
+    }
+    ui.warn.hidden = !(s.ignored && s.ignored.length);
+    last = s;   // only once it painted: a setting that could not be shown must not become what edits are checked against
+  };
+  /* One save at a time, in order: a second edit made while the first is on its way waits for it rather than being lost. */
+  let queue = Promise.resolve();
+  const save = (change) => {
+    const key = Object.keys(change)[0];
+    pending[key] = change[key];
+    queue = queue.then(async () => {
+      let r = null;
+      try { r = await window.glassShell.rotationSet(change); } catch { r = null; }
+      if (pending[key] === change[key]) delete pending[key];
+      toast(r && r.ok ? t('settings.rotationSaved') : t('settings.rotationFailed'));
+      paint(r && r.setting ? r.setting : last, key);   // a thrown call repaints the last setting, never an empty box
+    }).catch((e) => console.warn('[rotation]', e));   // one failure must not stop every later save
+    return queue;
+  };
+  const ask = () => Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
+  void ask();
+  return ask;   // asked again, rows drawn disabled come alive once the framework sends the setting
+}
+
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in
    Claude's settings) or one language for every session. Changing the App's language only ASKS whether Claude should
    match (claudeLangAsk, set by the language row, answered here); it never changes how sessions answer by itself. */
@@ -14304,6 +14529,7 @@ function openSettingsTab() {
     mkBtn(t('settings.logout'), () => void createPane({ name: 'logout', cmd: CLAUDE + ' /logout' }));
     mkBtn(t('settings.updateFramework'), () => void createPane(ritual('update', '/aios:update')));
     wrap.appendChild(acts);
+    settingsRotationRows(wrap);
 
     // ── Advanced ── the power-user drawer: session/permission utilities, logs, and the
     // Claude CLI command. Nothing here is needed for normal operation.
@@ -14346,7 +14572,7 @@ function openSettingsTab() {
        to override" — an operator who needs to move it cannot reach an env var from here.
        Empty falls back to GLASS_FRAMEWORK_PATH, then ~/aios; the row shows what actually
        resolved so a typo is visible immediately rather than as an empty app. */
-    const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', source: 'default' }));
+    const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', shown: '', source: 'default' }));
     const vpIn = document.createElement('input');
     vpIn.className = 'tinput';
     vpIn.value = fp.value;
@@ -14356,7 +14582,11 @@ function openSettingsTab() {
       if (!next) return;
       toast(next.resolved ? t('settings.vaultSaved', { path: next.resolved }) : t('settings.vaultUnresolved'));
     });
-    row(wrapAdv, t('settings.vault'), vpIn, t('settings.vaultHint', { resolved: fp.resolved || '—', source: fp.source }));
+    /* 0.18.1 hand test: the hint named GLASS_FRAMEWORK_PATH to everyone and read "Currently: — (default)" on a new computer,
+       an internal variable and an untranslated word. It says where the vault is, or where Setup will put it; the variable is
+       named only on a computer where it is actually set. */
+    const where = fp.resolved ? (fp.shown || fp.resolved) : t('settings.vaultNotYet', { dir: fp.shown || '~/aios' });
+    row(wrapAdv, t('settings.vault'), vpIn, t('settings.vaultHint', { where }) + (fp.source === 'env' ? ' ' + t('settings.vaultFromEnv') : ''));
 
     // The Claude CLI command closes out Advanced. The Glass extension keeps it out of the
     // cog entirely (config-only) because an IDE terminal inherits your shell PATH, so
@@ -14377,6 +14607,21 @@ function openSettingsTab() {
    the alternate lane, auto-advance on verified success. Idempotent by
    construction — re-opening re-VERIFIES; it never re-does a completed step. */
 const onboardingFixPanes = new Set(); // pty ids of Onboarding fix terminals → re-verify on exit
+let installPaneId = null;            // the pty running "Install what I need": the button follows THIS pane, whatever its tab is called
+const fixPaneStartedAt = new Map();   // pty id → when its "Installing…" button was first drawn (right after the click): the clock reads it
+/* The "Installing…" button's clock. Under reduced motion (a remote desktop session turns it on) the App stops every animation,
+   spinner included, and a still button read as stuck: the time changing each second shows the install is alive without
+   moving anything. One timer, alive only while such a button is on screen. */
+let installClock = null;
+const elapsedLabel = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function tickInstallClock() {
+  if (installClock) return;
+  installClock = setInterval(() => {
+    const els = document.querySelectorAll('.vbtn.busy .vel');
+    if (!els.length) { clearInterval(installClock); installClock = null; return; }
+    for (const e of els) e.textContent = elapsedLabel(Date.now() - Number(e.dataset.since));
+  }, 1000);
+}
 /* Step ids whose PRIMARY action the operator has run this session — the signal that Advanced has
    become relevant. Deliberately session-scoped rather than persisted: on a fresh launch the primary
    path deserves a clean first attempt, and a stale "you tried this once" would resurface the noise. */
@@ -14513,7 +14758,9 @@ function openSetupTab() {
          yet, i.e. exactly the first install. The pty then fell back to $HOME and Claude Code asked
          the operator to trust their entire home directory, with "No, exit" pre-selected: one
          reflexive Enter and the setup session they just asked for is gone. */
-      const cwd = await window.glassShell.prepareSetupCwd().catch(() => null);
+      const sc = await setupCwdOrSay();
+      if (sc.refused) return;   // #208: never set up over a folder that already holds a vault
+      const cwd = sc.cwd;
       /* Auto, UNCONDITIONALLY — not `claudeConfig().mode`, which was this line's first form and
          produced the exact opposite of what it intended. `readValue` returns a key's SEED when
          nothing is on disk (src/core/claudeConfig.ts), and nothing-on-disk is the normal state of
@@ -14652,12 +14899,34 @@ function openSetupTab() {
              between them has to guess, and guessing is what this screen exists to remove.
              It is the primary action — one press covers Homebrew, the toolchain, Obsidian and
              Claude — so the per-tool buttons become the fallback for when it cannot. */
-          mkBtn(acts, t('setup.phase1'), async () => {
+          /* While the install runs, the button says so and spins (0.18.1 hand test, operator: "it is very hard to know something
+             is still running"). A download or a silent installer can print nothing for minutes, and the terminal's last line
+             then looks like the end. The install pane is the authority: it exits when the script ends (onPtyExit repaints this
+             panel), so nothing here can claim work that is over. Clicking shows the terminal instead of starting a second run. */
+          const ip = installPaneId != null ? panes.get(installPaneId) : null;
+          const installing = ip && !ip.exited && onboardingFixPanes.has(installPaneId) ? installPaneId : null;
+          if (installing != null) {
+            const b = mkBtn(acts, t('setup.phase1Running'), () => setActive(installing), { primary: true, title: t('setup.phase1RunningHint') });
+            b.classList.add('busy');
+            b.prepend(el('span', 'vspin'));
+            if (!fixPaneStartedAt.has(installing)) fixPaneStartedAt.set(installing, Date.now());   // first drawn right after the click
+            const since = fixPaneStartedAt.get(installing);
+            const clock = el('span', 'vel', elapsedLabel(Date.now() - since));
+            clock.dataset.since = String(since);
+            b.append(clock);
+            tickInstallClock();
+          } else mkBtn(acts, t('setup.phase1'), async () => {
             const script = await window.glassShell.phase1Script().catch(() => '');
             if (!script) { toast(t('setup.phase1Missing')); return; }
             // win32: phase1Script() already returns a full `powershell … -File '…ps1'` invocation,
             // so run it as-is; POSIX gets the .sh path run through bash.
-            void fixPane('phase1', IS_WIN ? script : `bash ${xQuote(script)}`);
+            await fixPane('phase1', IS_WIN ? script : `bash ${xQuote(script)}`);
+            /* The newest fix pane is this one. It keeps its name: Claude Code's installer sets the terminal's title, which
+               renamed the tab "claude" mid-install (0.18.1 hand test, Windows), and a name the App chose is as good as one the
+               operator typed. Nothing interactive runs here, so manualName asks no session to rename itself. */
+            const fresh = [...onboardingFixPanes].pop();
+            if (fresh != null && panes.get(fresh)) { installPaneId = fresh; panes.get(fresh).manualName = true; }
+            if (onboardingRepaint) void onboardingRepaint();   // the button turns into "Installing…" at once
           }, { primary: true, title: t('setup.phase1Hint') });
           /* The per-tool fixes live in ADVANCED, not beside the primary. Two buttons — one
              saying "install what I need", one naming a single tool — force a choice the operator
@@ -14723,7 +14992,9 @@ function openSetupTab() {
              before every command (`default` mode), and never creates a repo or pushes. Exempt from the
              setup gate (needsSetup) — it IS a remedy. */
           if (s.state === 'active') mkBtn(acts, t('onboarding.githubHelp'), async () => {
-            const cwd = await window.glassShell.prepareSetupCwd().catch(() => null);
+            const sc = await setupCwdOrSay();
+            if (sc.refused) return;   // #208: never set up over a folder that already holds a vault
+            const cwd = sc.cwd;
             spawnNamed('github-help', 'Help me connect GitHub for my AIOS. I am at the "Log in to GitHub" step of the AIOS App setup and it is not working. '
               + 'First check whether the GitHub CLI runs (`gh --version`). If it does not, install it for this computer, explaining in plain words and asking before you install anything. '
               + 'Then sign me in with `gh auth login --web --git-protocol https` and confirm with `gh auth status`. '
@@ -16381,7 +16652,7 @@ void initLocale().then(async () => {
        prevent. readiness() applies the same markers the doctor does — CLAUDE.md for the framework,
        a real vault dir for the vault — so all three surfaces now agree. */
     const r = await window.glassShell.readiness();
-    if (!r.framework || !r.vault) { openSetupTab(); return; }
+    if (!r.ready) { openSetupTab(); return; }   // 0.18.1: no Claude Code or signed out counts too; the four facts the session gate checks
     /* AFTER readiness, and only when the workbench is actually usable. A "what's new" tab in front
        of an operator whose framework is missing is noise on top of a real problem — Setup owns
        that screen, and returning above keeps this out of its way. */

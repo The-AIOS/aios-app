@@ -72,9 +72,8 @@ $winget = Have 'winget'
 if ($winget) {
   Ok "winget is available"
 } else {
-  Warn "winget not found. It ships as 'App Installer' from the Microsoft Store."
-  Warn "Install it from https://aka.ms/getwinget, then run this again."
-  Warn "Everything below will be checked but cannot be installed without it."
+  # Not a dead end since install-tool.ps1: every tool below has other ways in, tried in order.
+  Skip "winget not found; each tool below is installed another way (Scoop, Chocolatey, or the official download for your user only)"
 }
 
 # Install one winget package, but only if the command it provides is missing.
@@ -194,6 +193,106 @@ function Claude-PathFix {
   else { Warn "a new terminal still cannot run claude - the app's Setup will show this and offer the fix" }
 }
 
+# -- Remote installers: saved, then run as a file (#216) ------------------------
+# Never "download | Invoke-Expression": antivirus engines (AVG, Avast) read that as a dropper, and
+# what ran cannot be looked at afterwards. Neither claude.ai/install.ps1 nor astral.sh/uv/install.ps1
+# carries an Authenticode signature (measured), so there is no signature to check; TLS to the
+# vendor stays the trust root, so the download must end on https after redirects. Claude's installer
+# verifies its binary's SHA-256 itself. The installers call `exit`, so each runs in a child
+# PowerShell: an exit ends it, never this script, and a non-zero exit is a failure the caller sees.
+# Never elevated: the saved file sits in a folder this user can write, so another process of the
+# same user could swap it before an administrator runs it (both install per-user anyway).
+# A download runs in a job and is stopped only when NOTHING has arrived for 3 minutes (#257, from the review). An
+# honest slow link keeps going however long it takes and says so every minute; a download held by security software
+# stops, and the cause is named. It is written to <file>.part and moved into place only when complete, so a partial
+# file left by a stopped job is never taken for a finished one.
+function Wait-Download {
+  param($Job, [string]$Part, [string]$Name, [int]$QuietSec = 180)
+  Write-Host ("  downloading " + $Name + " (it can take a few minutes; a line every minute says how much has arrived)...")
+  $last = -1; $quietSince = Get-Date; $said = Get-Date
+  while (-not (Wait-Job $Job -Timeout 5)) {
+    $size = 0
+    try { $size = (Get-Item -LiteralPath $Part -ErrorAction Stop).Length } catch { $size = 0 }
+    if ($size -ne $last) { $last = $size; $quietSince = Get-Date }
+    elseif (((Get-Date) - $quietSince).TotalSeconds -ge $QuietSec) { Stop-Download $Job $Part; return ('nothing arrived for ' + [math]::Round($QuietSec / 60, 1) + ' minutes') }
+    if (((Get-Date) - $said).TotalSeconds -ge 60) { $said = Get-Date; Write-Host ("  still downloading " + $Name + ": " + [math]::Round($size / 1MB, 1) + " MB so far") }
+  }
+  return $null
+}
+
+# Ending a stalled download (measured on the Windows CI leg): Stop-Job waits for the job's pipeline to stop, and a
+# download blocked in a socket read never does, so setup hung. The job wrote its own process id first; that process is
+# ended instead. Only a job that never got that far is stopped the ordinary way.
+function Stop-Download {
+  param($Job, [string]$Part)
+  $jobPid = 0
+  try { $jobPid = [int](Get-Content -LiteralPath ($Part + '.pid') -ErrorAction Stop | Select-Object -First 1) } catch { $jobPid = 0 }
+  # The .pid file is the user's to write, and setup can run elevated, so the pid is ended only if it is what a job is:
+  # a PowerShell whose parent is this setup process (from the review). Anything else is stopped the ordinary way.
+  if ($jobPid -gt 0) {
+    $proc = $null
+    try { $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $jobPid" -ErrorAction Stop } catch { $proc = $null }
+    if ($proc -and $proc.ParentProcessId -eq $PID -and $proc.Name -match '^(powershell|pwsh)\.exe$') {
+      Stop-Process -Id $jobPid -Force -ErrorAction SilentlyContinue
+      return
+    }
+  }
+  Stop-Job $Job
+}
+
+function Remove-Partial {
+  param([string]$Part)
+  Remove-Item -LiteralPath ($Part + '.pid') -Force -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 10; $i++) {
+    if (-not (Test-Path -LiteralPath $Part)) { return }
+    try { Remove-Item -LiteralPath $Part -Force -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 500 }   # the stopped job may still hold it
+  }
+}
+
+function Invoke-Installer {
+  param([string]$Url, [string]$Name)
+  $admin = $false
+  try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $admin = $false }
+  if ($admin) { throw "not run from an administrator terminal: open a normal terminal and run setup again ($Name installs for your user only)" }
+  if ($Url -notmatch '^https://') { throw "refusing a non-https installer URL: $Url" }
+  $dir = Join-Path $HOME '.aios\run\setup-installers'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $file = Join-Path $dir $Name
+  # A real deadline, and a cause named (#257): security software (McAfee, AVG/Avast) can hold a download
+  # with no message at all. So the download runs in a job, watched by Wait-Download: stopped and named
+  # when nothing has arrived for 3 minutes, never while it is still arriving.
+  $part = "$file.part"
+  Remove-Partial $part
+  $job = Start-Job -ScriptBlock {
+    param($u, $o)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }   # a job is a new powershell.exe: it does not inherit line 47's TLS 1.2
+    Set-Content -LiteralPath ($o + '.pid') -Value $PID -Encoding ASCII   # its own process, so a stalled download can be ended (Stop-Download)
+    $ProgressPreference = 'SilentlyContinue'
+    $r = Invoke-WebRequest -Uri $u -OutFile $o -UseBasicParsing -PassThru -ErrorAction Stop
+    $f = $null
+    try { $f = $r.BaseResponse.ResponseUri.AbsoluteUri } catch { $f = $null }                       # Windows PowerShell 5.1
+    if (-not $f) { try { $f = $r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri } catch { $f = $null } }   # PowerShell 7
+    $f
+  } -ArgumentList $Url, $part
+  $why = Wait-Download $job $part $Name
+  $final = $null
+  if (-not $why) { try { $final = Receive-Job $job -ErrorAction Stop | Select-Object -Last 1 } catch { $why = $_.Exception.Message } }
+  Remove-Job $job -Force -ErrorAction SilentlyContinue
+  if ($why) {
+    Remove-Partial $part
+    throw ("the download of $Name from " + ([uri]$Url).Host + " did not finish (" + $why + "). Security software such as McAfee or AVG/Avast may be holding it: look in its quarantine or history, allow the file, then run setup again.")
+  }
+  Move-Item -LiteralPath $part -Destination $file -Force
+  Remove-Partial $part   # its .pid
+  if (-not $final -or $final -notmatch '^https://') { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw "the download from $Url did not end on https ($final)" }
+  $first = Get-Content -Path $file -TotalCount 1 -ErrorAction Stop
+  if ($first -match '^\s*<') { Remove-Item $file -Force; throw "the download from $Url is not a PowerShell script" }
+  try {
+    powershell -NoProfile -ExecutionPolicy Bypass -File $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "the installer from $Url exited with $LASTEXITCODE" }
+  } finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+}
+
 $onDisk = @("$HOME\.local\bin\claude.exe", "$HOME\.local\bin\claude.cmd", "$env:APPDATA\npm\claude.cmd", "$HOME\.claude\local\claude.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1
 
@@ -207,10 +306,16 @@ if (Have 'claude') {
   # 3. the official Windows installer, preferred: it needs neither node nor npm.
   Write-Host "  installing via the official installer..."
   try {
-    Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+    Invoke-Installer -Url 'https://claude.ai/install.ps1' -Name 'claude-install.ps1'
   } catch {
-    Warn "the official installer failed - falling back to npm"
-    if (Have 'npm') { npm install -g @anthropic-ai/claude-code | Out-Null }
+    Warn ("the official installer failed: " + $_.Exception.Message + " - falling back to npm")
+    if (Have 'npm') {
+      $elevated = $false
+      try { $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $elevated = $false }
+      # Refused, as Invoke-Installer refuses (from the review): npm install -g from an administrator terminal would run elevated.
+      if ($elevated) { Warn "not installing Claude Code from this administrator terminal: npm install -g would run elevated. Close this terminal, open a normal one and run setup again." }
+      else { npm install -g @anthropic-ai/claude-code | Out-Null }
+    }
     else { Warn "npm is not available either - install Claude Code from https://claude.ai/download" }
   }
   Claude-PathFix
