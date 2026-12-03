@@ -67,6 +67,13 @@ jobs:
       # them — the one place a release is cut is the one place everything must pass.
       - run: npm test
 
+      # The audit gate: High or above in what the App ships fails the release. Two steps, and BOTH are needed.
+      # Step 1 covers the runtime tree. Electron ships inside the App but is a devDependency, so --omit=dev
+      # cannot see it: on 0.18.0's lockfile step 1 never named Electron's advisories. Step 2 exists for that
+      # (scripts/audit-shipped.mjs fails on Electron itself at High or above). Do not fold it into step 1.
+      - run: npm audit --omit=dev --package-lock-only --audit-level=high
+      - run: node scripts/audit-shipped.mjs
+
       # AND the notes have to be about THIS release. `npm test` catches a stamp that disagrees
       # with package.json; this also refuses copy that is byte-identical to the previous tag's,
       # which is the case a stamp bump alone would wave through. Shipping 0.9.4 with 0.9.3's news

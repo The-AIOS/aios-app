@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as vm from 'node:vm';
-import { operatorComposing, COMPOSE_QUIET_MS, COMPOSE_STALE_MS } from '@the-aios/core/sendGuards';
+import { operatorComposing, COMPOSE_QUIET_MS, COMPOSE_STALE_MS } from '../main/retypeGuard';
 
 const app = fs.readFileSync('renderer/app.js', 'utf8');
 const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
@@ -135,14 +135,15 @@ test('an abandoned draft stops holding after 3 min — in the pane AND the bus, 
   assert.equal(COMPOSE_STALE_MS, 3 * 60 * 1000);
   assert.match(app, /const BUS_COMPOSE_STALE_MS = 3 \* 60 \* 1000;/);
   assert.match(app, /const staleMs = Number\(m\.staleMs\) > 0 \? Number\(m\.staleMs\) : BUS_COMPOSE_STALE_MS;/, 'the pane falls back to 3 min');
-  assert.match(app, /if \(\(p\.composing && sinceKey < staleMs\) \|\| sinceKey < 8000\) \{/, 'the pane honours the limit the bus sends');
+  /* Moved with #278: the check is typingNow(), asked before the process read and again after it. */
+  assert.match(app, /const typingNow = \(\) => \{ const sinceKey = Date\.now\(\) - \(p\.lastKeyAt \|\| 0\); return \(p\.composing && sinceKey < staleMs\) \|\| sinceKey < 8000; \};/, 'the pane honours the limit the bus sends');
   assert.equal(operatorComposing({ composing: true, at: 0 }, 3 * 60 * 1000 + 1), false, 'past 3 min with no key, the bus may type');
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   assert.match(bus, /if \(!heldForDraft\) \{ heldForDraft = true; log\(/, 'a draft hold is logged once per request');
 });
 
 test('with the prompt stash the draft limit is 10 s; without it (or no version) 3 min and no Ctrl+S', async () => {
-  const g = await import('@the-aios/core/sendGuards');
+  const g = await import('../main/retypeGuard');
   assert.equal(g.hasPromptStash('2.1.312'), true);
   assert.equal(g.hasPromptStash('2.1.69'), true);
   assert.equal(g.hasPromptStash('2.1.68'), false);

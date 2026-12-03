@@ -2,8 +2,7 @@
  *
  * A worker told to read a run file is granted that file's folder with `--add-dir`. The folder
  * used to be the run dir itself, so the grant reached every other session's task, the report
- * snapshots, and run/setup — scripts a surface later EXECUTES. On Windows the run dir is the whole
- * temp folder. Granting a working directory means the session may edit there, too.
+ * snapshots, and run/setup — scripts a surface later EXECUTES. Granting a working directory means the session may edit there, too.
  *
  * So each handed-over file is written into a fresh private folder (0700 via runDir, a random
  * name) that holds only it, and that folder is what `--add-dir` names. Folders older than a day
@@ -24,24 +23,27 @@ export function writeHandoffFile(name: string, content: string): string {
 
 /** Remove handoff folders older than `maxAgeMs`. Never throws. */
 export function sweepHandoffDirs(maxAgeMs = 24 * 60 * 60 * 1000,
-  opts: { home?: string; platform?: NodeJS.Platform; now?: number } = {}): number {
+  opts: { home?: string; tmp?: string; platform?: NodeJS.Platform; now?: number } = {}): number {
   const platform = opts.platform ?? process.platform;
-  /* Where runDir(sub) puts them: ~/.aios/run/<sub> on POSIX, <tmp>/aios-<sub> on Windows. */
-  const base = platform === 'win32' ? os.tmpdir() : path.join(opts.home ?? os.homedir(), '.aios', 'run');
-  const prefix = platform === 'win32' ? 'aios-' + HANDOFF_PREFIX : HANDOFF_PREFIX;
+  /* Where runDir(sub) puts them: ~/.aios/run/<sub>, on every platform since #195. On Windows the
+     folders made before that (<tmp>/aios-handoff-<hex>) are swept too, so they do not linger. */
+  const places: [string, string][] = [[path.join(opts.home ?? os.homedir(), '.aios', 'run'), HANDOFF_PREFIX]];
+  if (platform === 'win32') places.push([opts.tmp ?? os.tmpdir(), 'aios-' + HANDOFF_PREFIX]);
   let removed = 0;
-  let names: string[] = [];
-  try { names = fs.readdirSync(base); } catch { return 0; }
-  for (const n of names) {
-    if (!n.startsWith(prefix) || !/^[0-9a-f]{16}$/.test(n.slice(prefix.length))) continue;
-    const d = path.join(base, n);
-    try {
-      const st = fs.lstatSync(d);
-      if (!st.isDirectory() || st.isSymbolicLink()) continue;
-      if ((opts.now ?? Date.now()) - st.mtimeMs <= maxAgeMs) continue;
-      fs.rmSync(d, { recursive: true, force: true });
-      removed++;
-    } catch { /* gone, or not ours to remove */ }
+  for (const [base, prefix] of places) {
+    let names: string[] = [];
+    try { names = fs.readdirSync(base); } catch { continue; }
+    for (const n of names) {
+      if (!n.startsWith(prefix) || !/^[0-9a-f]{16}$/.test(n.slice(prefix.length))) continue;
+      const d = path.join(base, n);
+      try {
+        const st = fs.lstatSync(d);
+        if (!st.isDirectory() || st.isSymbolicLink()) continue;
+        if ((opts.now ?? Date.now()) - st.mtimeMs <= maxAgeMs) continue;
+        fs.rmSync(d, { recursive: true, force: true });
+        removed++;
+      } catch { /* gone, or not ours to remove */ }
+    }
   }
   return removed;
 }

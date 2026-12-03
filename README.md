@@ -21,9 +21,16 @@ a terminal.
 **macOS:** signed with a Developer ID, notarized by Apple, and stapled, so it opens on first
 launch with no warning. On an Intel Mac? Open an issue; the build is one flag away.
 
-**Windows:** the installer is **not code-signed yet**, so SmartScreen shows *"Windows protected
-your PC"* the first time. Choose **More info → Run anyway**. On a managed machine, policy may block
-it outright; ask whoever runs the machine.
+**Windows:** the installer is code-signed (publisher **Pulsar Labs**). Each new version starts with
+no download history, so SmartScreen may still show *"Windows protected your PC"* the first time:
+choose **More info → Run anyway**. On a managed machine, policy may block it outright; ask whoever
+runs the machine.
+
+*If the browser says "Download error", or setup sits on a download:* security software (McAfee,
+AVG/Avast and others) can hold a new file without saying so. Check the installer first: right-click
+it → **Properties → Digital Signatures** should show **Pulsar Labs**. Then allow that file from the
+antivirus's quarantine or history and download or run setup again; prefer that to pausing your
+protection. Setup gives each download a time limit and names the file it was waiting for.
 
 **Linux:** make the AppImage executable (`chmod +x AIOS-x86_64.AppImage`) and run it, or install
 the `.deb` with `sudo apt install ./AIOS-amd64.deb`.
