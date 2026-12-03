@@ -18,7 +18,7 @@ process group. Each surface keeps the code that touches its own windows, termina
 
 ```jsonc
 // package.json — an exact version, never a range
-"dependencies": { "@the-aios/core": "0.3.0" }
+"dependencies": { "@the-aios/core": "0.4.0" }
 ```
 
 ```ts
