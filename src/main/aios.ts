@@ -1,5 +1,6 @@
 import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 import { freshness, parseLsRemote } from '../core/freshness';
+import { remoteTags } from '../core/frameworkPair';
 import { quoteFor, typedShellFor } from '../core/spawnShell';
 import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '../core/nudgeCommand';
@@ -1679,6 +1680,10 @@ export function testingBranch(): string { return lastTestingBranch; }
  *  reported, only later. */
 export const FRAMEWORK_CHECK_TIMEOUT_MS = 20_000;
 
+/** The framework remote's tags as of the last successful check, or null before one has answered. */
+let lastRemoteTags: Set<string> | null = null;
+export function frameworkTagPublished(tag: string): boolean | null { return lastRemoteTags ? lastRemoteTags.has(tag) : null; }
+
 export function checkForUpdates(): Promise<'up-to-date' | 'available' | 'unknown' | 'testing'> {
   const status = readFrameworkStatus();
   if (!status || !status.repo || !status.hash) return Promise.resolve('unknown');
@@ -1697,6 +1702,7 @@ export function checkForUpdates(): Promise<'up-to-date' | 'available' | 'unknown
        to main. `--symref` names the default branch. The decision is shared core (core/freshness). */
     execFile(gitBin(), ['ls-remote', '--symref', url], { windowsHide: true, timeout: FRAMEWORK_CHECK_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
       if (err || !stdout) return resolve('unknown');
+      lastRemoteTags = remoteTags(stdout);   // #259: has the framework release this App pairs with been published?
       const f = freshness({ hash: status.hash, ref: status.ref }, parseLsRemote(stdout));
       lastTestingBranch = f.state === 'testing' ? f.branch : '';
       resolve(f.state);
