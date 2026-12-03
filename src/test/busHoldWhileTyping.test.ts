@@ -135,7 +135,8 @@ test('an abandoned draft stops holding after 3 min — in the pane AND the bus, 
   assert.equal(COMPOSE_STALE_MS, 3 * 60 * 1000);
   assert.match(app, /const BUS_COMPOSE_STALE_MS = 3 \* 60 \* 1000;/);
   assert.match(app, /const staleMs = Number\(m\.staleMs\) > 0 \? Number\(m\.staleMs\) : BUS_COMPOSE_STALE_MS;/, 'the pane falls back to 3 min');
-  assert.match(app, /if \(\(p\.composing && sinceKey < staleMs\) \|\| sinceKey < 8000\) \{/, 'the pane honours the limit the bus sends');
+  /* Moved with #278: the check is typingNow(), asked before the process read and again after it. */
+  assert.match(app, /const typingNow = \(\) => \{ const sinceKey = Date\.now\(\) - \(p\.lastKeyAt \|\| 0\); return \(p\.composing && sinceKey < staleMs\) \|\| sinceKey < 8000; \};/, 'the pane honours the limit the bus sends');
   assert.equal(operatorComposing({ composing: true, at: 0 }, 3 * 60 * 1000 + 1), false, 'past 3 min with no key, the bus may type');
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   assert.match(bus, /if \(!heldForDraft\) \{ heldForDraft = true; log\(/, 'a draft hold is logged once per request');

@@ -933,7 +933,7 @@ test('the first-run guard asks readiness, not whether paths resolve', () => {
   assert.ok(i > 0, 'the first-run guard is gone');
   const guard = app.slice(i, i + 1600);
   assert.match(guard, /glassShell\.readiness\(\)/, 'readiness applies the doctor\'s markers');
-  assert.match(guard, /!r\.framework \|\| !r\.vault/);
+  assert.match(guard, /if \(!r\.ready\)/, 'every fact a session needs, the framework and vault among them (0.18.1)');
   /* Comments stripped: the guard's own explanation names fsRoots() as the thing it replaced, and
      without this the check fails on its own documentation — the fourth time that shape appeared
      tonight, so it is a habit of these source-grep guards, not an accident. */

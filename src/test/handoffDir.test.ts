@@ -11,9 +11,10 @@ import * as path from 'node:path';
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-handoff-home-')));
 
-test('each file gets a fresh private folder holding only it', { skip: process.platform === 'win32' }, async () => {
-  const realHome = process.env.HOME;
-  process.env.HOME = home;   // os.homedir() reads HOME on POSIX
+test('each file gets a fresh private folder holding only it (on Windows too, since #195)', async () => {
+  const realHome = process.env.HOME, realProfile = process.env.USERPROFILE;
+  process.env.HOME = home;          // os.homedir() reads HOME on POSIX
+  process.env.USERPROFILE = home;   // and USERPROFILE on Windows
   try {
     const { writeHandoffFile } = await import('../main/handoffDir');
     const a = writeHandoffFile('aios-task-a.md', 'A');
@@ -24,10 +25,13 @@ test('each file gets a fresh private folder holding only it', { skip: process.pl
       assert.equal(path.dirname(dir), path.join(home, '.aios', 'run'), 'under the private run dir');
       assert.match(path.basename(dir), /^handoff-[0-9a-f]{16}$/);
       assert.deepEqual(fs.readdirSync(dir), ['aios-task-a.md'], 'the folder holds the one file');
-      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);   // Windows has no POSIX modes
     }
     assert.equal(fs.readFileSync(b, 'utf8'), 'B');
-  } finally { process.env.HOME = realHome; }
+  } finally {
+    if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
+    if (realProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realProfile;
+  }
 });
 
 test('the sweep removes old handoff folders and nothing else', async () => {
@@ -45,6 +49,22 @@ test('the sweep removes old handoff folders and nothing else', async () => {
   assert.ok(fs.existsSync(fresh), 'a recent one stays: its worker may not have read it yet');
   assert.ok(fs.existsSync(lookalike), 'a name that is not ours stays');
   assert.ok(fs.existsSync(path.join(run, 'setup')), 'run/setup is never touched');
+});
+
+test('#195: on Windows the sweep also clears the old %TEMP% handoff folders, and only those', async () => {
+  const { sweepHandoffDirs } = await import('../main/handoffDir');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-oldtmp-')));
+  const oldWin = path.join(tmp, 'aios-handoff-0123456789abcdef');
+  const notOurs = path.join(tmp, 'aios-handoff-notours');
+  const download = path.join(tmp, 'installer-0123456789abcdef');
+  for (const d of [oldWin, notOurs, download]) fs.mkdirSync(d, { recursive: true });
+  const past = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+  for (const d of [oldWin, notOurs, download]) fs.utimesSync(d, past, past);
+  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-h195-')));
+  assert.equal(sweepHandoffDirs(24 * 3600 * 1000, { home: h, tmp, platform: 'darwin' }), 0, 'POSIX never looks in the temp folder');
+  assert.equal(sweepHandoffDirs(24 * 3600 * 1000, { home: h, tmp, platform: 'win32' }), 1);
+  assert.ok(!fs.existsSync(oldWin), 'an old Windows handoff folder goes');
+  assert.ok(fs.existsSync(notOurs) && fs.existsSync(download), 'nothing else in the temp folder is touched');
 });
 
 test('every App handoff goes through its own folder — none writes into the run dir itself', () => {
