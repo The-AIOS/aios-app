@@ -3513,18 +3513,22 @@ app.whenReady().then(() => {
        gate failing — so every run reports how much of it was used (#303). */
     const FAST_GATES_CEILING_MS = 25000;
     const fastStart = Date.now();
+    let ceiling: NodeJS.Timeout | undefined;
     void Promise.race([
       gates().then((ok) => {
+        /* Cleared here, or the timer outlives the race: the chat gates run AFTER it, and a real session
+           takes longer than 25 s, so a passing run would print the ceiling's FAIL line too. */
+        clearTimeout(ceiling);
         console.log(`shell-smoke: fast gates took ${Date.now() - fastStart} ms of the ${FAST_GATES_CEILING_MS} ms ceiling (${process.arch})`);
         return ok;
       }),
       // the setup gate opens a real tab and waits for its async paint, so the old 15s
       // ceiling would have failed the run on time rather than on truth
-      new Promise<boolean>((r) => setTimeout(() => {
+      new Promise<boolean>((r) => { ceiling = setTimeout(() => {
         console.error(`shell-smoke: FAIL — the fast gates did not finish within the ${FAST_GATES_CEILING_MS} ms ceiling (${process.arch}); `
           + 'any gate still running reports "Object has been destroyed" because the run stops here');
         r(false);
-      }, FAST_GATES_CEILING_MS)),
+      }, FAST_GATES_CEILING_MS); }),
     ]).then(async (ok) => {
       /* The real-session gate runs AFTER the fast ones and outside their 25 s ceiling: it waits on a
          model, so it has deadlines of its own (and always cleans up). Skipped when something

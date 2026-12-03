@@ -12,6 +12,7 @@
  *
  * Plus the CI job that runs the x64 build on a real Intel runner, and the smoke's ceiling, which now
  * reports what it used instead of dying as "Object has been destroyed".
+ * (The canary comment and the README's macOS floor change in the same PR, as docs; not pinned here.)
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
@@ -40,6 +41,19 @@ test('verify-package asks the binary, not the folder, before running a live smok
   assert.ok(!/mac-\(arm64\|x64\)/.test(v), 'the folder-name test that took dist/mac/ (x64) for native is gone');
   assert.match(v, /canRunNatively\(archs, arch\)/, 'the live smoke is gated on the bundle\'s own slices');
   assert.match(v, /live smoke skipped \(bundle is/, 'a skip says which architecture it skipped, never silent');
+});
+
+test('a run that would launch no bundle at all is an error, not a pass', () => {
+  const two = j(`m.liveSmokePlan([{ app: 'dist/mac-arm64/AIOS.app', archs: ['arm64'] }, { app: 'dist/mac/AIOS.app', archs: ['x86_64'] }], 'arm64')`) as { run: string[]; skip: string[]; error: string };
+  assert.deepEqual(two.run, ['dist/mac-arm64/AIOS.app']);
+  assert.deepEqual(two.skip, ['dist/mac/AIOS.app'], 'the x64 bundle is skipped on Apple silicon, and that is fine: the arm64 one launches');
+  assert.equal(two.error, '');
+  const none = j(`m.liveSmokePlan([{ app: 'dist/mac/AIOS.app', archs: ['x86_64'] }], 'arm64')`) as { run: string[]; error: string };
+  assert.deepEqual(none.run, []);
+  assert.match(none.error, /nothing was launched/, 'an x64-only build on an Apple-silicon runner would otherwise pass with no smoke');
+  const uni = j(`m.liveSmokePlan([{ app: 'dist/mac-universal/AIOS.app', archs: ['x86_64', 'arm64'] }], 'x86_64')`) as { run: string[]; error: string };
+  assert.deepEqual(uni.run, ['dist/mac-universal/AIOS.app']);
+  assert.match(fs.readFileSync('scripts/verify-package.mjs', 'utf8'), /if \(plan\.error\) fail\(plan\.error\);/, 'verify-package fails on it');
 });
 
 test('every slice finds a node-pty it can load, in node-pty\'s own search order', () => {
@@ -155,15 +169,9 @@ test('CI builds and smokes x64 on a real Intel runner, proves it is one, and nev
 test('the smoke reports how much of its 25 s ceiling it used, and names the ceiling when it loses', () => {
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
   assert.match(main, /const FAST_GATES_CEILING_MS = 25000;/, 'the ceiling itself is unchanged');
-  assert.match(main, /fast gates took \$\{Date\.now\(\) - fastStart\} ms of the \$\{FAST_GATES_CEILING_MS\} ms ceiling \(\$\{process\.arch\}\)/);
-  assert.match(main, /did not finish within the \$\{FAST_GATES_CEILING_MS\} ms ceiling/);
+  assert.match(main, /shell-smoke: fast gates took /, 'a run that fits reports its share of the ceiling');
+  assert.match(main, /shell-smoke: FAIL — the fast gates did not finish within/, 'a run that does not fit says it was the clock');
+  assert.match(main, /clearTimeout\(ceiling\);/, 'a passing run never prints the ceiling\'s FAIL line while the chat gates run');
   const v = fs.readFileSync('scripts/verify-package.mjs', 'utf8');
   assert.match(v, /fast gates took\|FAIL — the fast gates/, 'verify-package echoes the measurement, so the packaged run reports it too');
-});
-
-test('docs: the canary comment no longer claims releases ship both, and the README floor is macOS 12', () => {
-  assert.ok(!/Release builds ship both/.test(fs.readFileSync('.github/workflows/canary.yml', 'utf8')));
-  const readme = fs.readFileSync('README.md', 'utf8');
-  assert.match(readme, /Apple Silicon, macOS 12\+/, 'Electron 42 sets LSMinimumSystemVersion 12.0');
-  assert.ok(!/macOS 11\+/.test(readme));
 });

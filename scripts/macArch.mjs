@@ -77,6 +77,23 @@ export function missingSlices(wanted, have) {
   return wanted.filter((a) => !have.includes(a));
 }
 
+/**
+ * Which bundles get a live smoke on this machine, and whether that is enough. A bundle without this
+ * machine's slice is skipped (under Rosetta its smoke measures the emulator, not the build) — but a
+ * run where EVERY bundle was skipped launched nothing, and must not read as "the shipped artifact
+ * launches". That would happen the day build.mac lists only x64 while the release still builds on an
+ * Apple-silicon runner. So zero live smokes is an error, not a pass.
+ */
+export function liveSmokePlan(found, hostArch) {
+  const run = found.filter((f) => canRunNatively(f.archs, hostArch)).map((f) => f.app);
+  const skip = found.filter((f) => !canRunNatively(f.archs, hostArch)).map((f) => f.app);
+  const error = found.length && !run.length
+    ? `no bundle under dist/ runs natively on this ${hostArch} machine (${found.map((f) => `${f.app}: ${f.archs.join('+') || 'unreadable'}`).join(', ')}) — `
+      + 'nothing was launched, so nothing proves the shipped app starts; build on a runner of that architecture'
+    : '';
+  return { run, skip, error };
+}
+
 /** Every dist/mac*\/<name>.app with its slices. */
 export function findMacBundles(dist = 'dist', name = 'AIOS.app') {
   if (!fs.existsSync(dist)) return [];

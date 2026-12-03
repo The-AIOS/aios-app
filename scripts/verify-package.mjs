@@ -28,7 +28,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GLIBC_CEILING, cmpVersion, maxGlibcOfFile } from './glibc.mjs';
-import { bundleArchs, canRunNatively, missingSlices, parseLipoArchs, ptyDirsFor } from './macArch.mjs';
+import { bundleArchs, canRunNatively, liveSmokePlan, missingSlices, parseLipoArchs, ptyDirsFor } from './macArch.mjs';
 
 const HELPERS = ['', ' (GPU)', ' (Renderer)', ' (Plugin)'];
 /* How long the packaged --smoke may run before the harness gives up on it. The fast gates take well
@@ -503,6 +503,11 @@ if (process.platform === 'darwin') {
   for (const app of apps) checkStatic(app);
   for (const app of apps) checkNativeArchs(app);
   for (const app of apps) checkNoTests(path.join(app, 'Contents/Resources/app.asar'), path.basename(path.dirname(app)));
+  /* At least one bundle must actually launch here: skipping every one would print a pass for a build
+     nobody started (#303). */
+  const plan = liveSmokePlan(apps.map((app) => ({ app, archs: bundleArchs(app) })),
+    execFileSync('uname', ['-m'], { encoding: 'utf8' }).trim());
+  if (plan.error) fail(plan.error);
   for (const app of apps) await checkLive(app);
 } else if (process.platform === 'linux') {
   const trees = linuxTrees();
