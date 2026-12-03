@@ -92,6 +92,8 @@ test('the wiring: every way the App runs its own scripts asks Windows first, and
   assert.match(src, /const phase1Invocation = \(p: string\): string => \(process\.platform === 'win32' \? psSetupRun\(p\) : p\);/);
   assert.match(src, /const psSetupRun = \(script: string\): string => `powershell -NoProfile -ExecutionPolicy \$\{SETUP_EXECUTION_POLICY\} -File \$\{psq\(script\)\}`;/);
   assert.match(src, /function noteVerdict[\s\S]*?if \(v === 'ok'\) return p;[\s\S]*?return '';/, 'anything but ok hands out nothing to run');
+  assert.match(src, /function sigKey\(p: string\): string \{\n\s*try \{ return crypto\.createHash\('sha256'\)\.update\(fs\.readFileSync\(p\)\)\.digest\('hex'\); \}/,
+    'the kept verdict follows the bytes (sha256), not size and mtime, which a writer can keep');
   for (const f of SIGNED_SETUP_SCRIPTS) {
     const body = read(path.join('scripts', 'setup', f));
     assert.doesNotMatch(body, /-ExecutionPolicy\s+'?Bypass'?\s*(,\s*)?'?-File'?,?\s*'?(\$it|\$PSCommandPath)/, `${f} runs our own script without Bypass`);
