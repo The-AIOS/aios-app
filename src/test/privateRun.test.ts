@@ -63,8 +63,14 @@ test('a name with a path in it is refused', () => {
   assert.throws(() => writePrivateFile(fresh(), '../escape.md', 'x'), /unsafe/);
 });
 
-test('Windows keeps its per-user temp dir', () => {
-  assert.equal(runDir(undefined, { platform: 'win32' }), os.tmpdir());
+test('#195: Windows uses the same run folder as POSIX (~/.aios/run), never the temp folder', () => {
+  const h = fresh();
+  const base = runDir(undefined, { home: h, platform: 'win32' });
+  assert.equal(base, path.join(h, '.aios', 'run'));
+  assert.equal(runDir('handoff-0123456789abcdef', { home: h, platform: 'win32' }), path.join(h, '.aios', 'run', 'handoff-0123456789abcdef'),
+    'a handoff folder is a child of the run folder, so trusting the run folder once covers it (aios#323)');
+  assert.notEqual(base, os.tmpdir(), 'not the temp folder itself, where downloads and installers live');
+  assert.ok(!/[\\/]aios-handoff-[0-9a-f]{16}$/.test(runDir('handoff-0123456789abcdef', { home: h, platform: 'win32' })), 'and no longer the old %TEMP%\\aios-handoff-<hex> form');
 });
 
 test('App parity with Glass: a task file that cannot be written dead-letters — it is never typed inline', () => {
