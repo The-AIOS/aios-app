@@ -35,12 +35,22 @@
   shipped 0.10.0, AVCaptureDevice.requestAccess(.audio) from a pane returned false in 0.01 s, no
   prompt appeared and the app never showed up in Privacy → Microphone.
   Guarded by src/test/macMicrophone.test.ts (config) and scripts/verify-signing.mjs (artifact).
+
+  GRANTED ON EVIDENCE — com.apple.security.personal-information.photos-library (#215).
+  The same kind as audio-input: a resource-access entitlement that only lets the app ASK; the
+  operator still sees the macOS Photos prompt and can refuse. macOS charges a pane's Photos access to
+  this app (AIOS → zsh → claude → uv → osxphotos), and without it, or without
+  NSPhotoLibraryUsageDescription (build.mac.extendInfo), a PhotoKit read failed at once with no prompt
+  and the app never appeared under Privacy → Photos. Measured on 0.17.1 with osxphotos and its PhotoKit option.
+  Guarded by src/test/macPhotos.test.ts (config) and scripts/verify-signing.mjs (artifact).
 -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.personal-information.photos-library</key>
 	<true/>
 </dict>
 </plist>

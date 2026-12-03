@@ -182,6 +182,9 @@ function checkStatic(app) {
   const name = plist(app, 'CFBundleName');
   const exe = plist(app, 'CFBundleExecutable');
   if (!name) return fail(`${app}: no CFBundleName`);
+  if (!fs.existsSync(path.join(app, 'Contents/Resources/app.asar.unpacked/scripts/setup/phase1-prerequisites.sh'))) {
+    return fail(`${app}: phase1-prerequisites.sh was not unpacked from the asar (build.asarUnpack must list scripts/setup/**, #216)`);
+  }
 
   const fw = path.join(app, 'Contents/Frameworks');
   const present = fs.existsSync(fw)
@@ -286,6 +289,14 @@ function linuxExe(tree) {
   return found.length ? path.join(tree, found[0]) : '';
 }
 
+/* #216: the setup scripts are unpacked beside the app, so Setup runs them from the install folder
+   (a real file the antivirus can attribute to the signed app), never a copy in a temp folder. */
+function checkSetupUnpacked(tree, label, script) {
+  const f = path.join(tree, 'resources/app.asar.unpacked/scripts/setup', script);
+  if (!fs.existsSync(f)) return fail(`${label}: ${script} was not unpacked from the asar (build.asarUnpack must list scripts/setup/**)`);
+  return true;
+}
+
 function checkStaticLinux(tree) {
   const label = path.basename(tree);
   const bin = linuxExe(tree);
@@ -294,6 +305,7 @@ function checkStaticLinux(tree) {
 
   const asar = path.join(tree, 'resources', 'app.asar');
   if (!fs.existsSync(asar)) return fail(`${label}: no resources/app.asar`);
+  if (checkSetupUnpacked(tree, label, 'phase1-prerequisites.sh') !== true) return;
 
   // node-pty must be present as a LINUX binary. It is asarUnpack'd, so it is a real file.
   const ptyRoot = path.join(tree, 'resources/app.asar.unpacked/node_modules/node-pty');
@@ -413,6 +425,7 @@ function checkStaticWindows(tree) {
 
   const asar = path.join(tree, 'resources', 'app.asar');
   if (!fs.existsSync(asar)) return fail(`${label}: no resources/app.asar`);
+  for (const sc of ['phase1-prerequisites.ps1', 'install-tool.ps1']) if (checkSetupUnpacked(tree, label, sc) !== true) return;
 
   const ptyRoot = path.join(tree, 'resources/app.asar.unpacked/node_modules/node-pty');
   if (!fs.existsSync(ptyRoot)) return fail(`${label}: node-pty was not unpacked from the asar`);

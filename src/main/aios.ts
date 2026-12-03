@@ -1,6 +1,10 @@
+import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 import { freshness, parseLsRemote } from '@the-aios/core/freshness';
+import { quoteFor, typedShellFor } from '../core/spawnShell';
+import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '@the-aios/core/nudgeCommand';
-import { hookCandidates } from '../core/hookPaths';
+import { asksToPlan } from '../core/dayPlanned';
+import { hookCandidates, findHook } from '../core/hookPaths';
 import { lidModeOf, type LidMode } from '../core/lidAwake';
 import { inScope, busNamesFrom, type SessionScope } from '../core/sessionScope';
 import { identityNamesIn } from '@the-aios/core/sessionName';
@@ -16,7 +20,9 @@ import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { resolveBash } from './resolveBash';
-import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, type AccountRow } from '@the-aios/core/accounts';
+import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
+import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '@the-aios/core/accounts';
+import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
 import { parseFrontmatter } from '@the-aios/core/frontmatter';
 import { ttlMemo } from '@the-aios/core/memo';
 import { backgroundScan } from '../core/backgroundScan';
@@ -52,8 +58,21 @@ export function frameworkRoot(): string | undefined {
   // Settings wins because it is the surface they can actually reach; the env var stays
   // for scripted/CI runs. Read lazily each call, so editing the row takes effect without
   // a restart for everything that resolves paths on demand.
-  const configured = storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios');
-  try { return fs.realpathSync(configured); } catch { return undefined; }
+  /* #208: `~/dev/aios` is the same folder here as in Setup (core/homePath). */
+  try { return fs.realpathSync(frameworkTarget()); } catch { return undefined; }
+}
+
+/** The folder the framework is meant to be in, whether or not it exists yet: what the operator set,
+ *  the env override, or ~/aios. frameworkRoot() is this folder once it exists. */
+export function frameworkTarget(): string {
+  const configured = expandHome(storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios'), os.homedir());
+  return configured;
+}
+
+/** A path under the home folder written from `~`, as the operator typed it in Settings. */
+function tildeHome(p: string): string {
+  const h = os.homedir();
+  return p === h || p.startsWith(h + path.sep) ? '~' + p.slice(h.length) : p;
 }
 
 /**
@@ -86,11 +105,14 @@ export function setFrameworkPath(value: string): void {
 }
 
 /** What Settings shows in the row: the override if set, else where we resolved to. */
-export function frameworkPathSetting(): { value: string; resolved: string; source: 'setting' | 'env' | 'default' } {
+export function frameworkPathSetting(): { value: string; resolved: string; shown: string; source: 'setting' | 'env' | 'default' } {
   const stored = storedFrameworkPath();
+  const resolved = frameworkRoot() || '';
   return {
     value: stored,
-    resolved: frameworkRoot() || '',
+    resolved,
+    /* What the Settings row says: the framework's folder, or where Setup will put it while it does not exist yet. */
+    shown: tildeHome(resolved || frameworkTarget()),
     source: stored ? 'setting' : process.env.GLASS_FRAMEWORK_PATH ? 'env' : 'default',
   };
 }
@@ -582,19 +604,64 @@ export function inAppSessionIds(all: RunningAgent[]): Set<string> {
 /* The App's pty pids, registered by main.ts (which owns the `ptys` map). */
 let ptyPidSource: () => number[] = () => [];
 export function setPtyPidSource(fn: () => number[]): void { ptyPidSource = fn; }
-let treeCache: { at: number; key: string; ids: Set<string> } | undefined;
-/** Session ids whose process descends from one of this App's ptys. Memoized briefly: one `ps`. */
-export function paneSessionIdsFromTree(running: RunningAgent[], procTable?: string): Set<string> {
+/* pty pid → the pane handle the renderer knows that pty by. Registered by main.ts, which owns `ptys`. */
+let ptyPaneLookup: (ptyPid: number) => number | undefined = () => undefined;
+export function setPtyPaneLookup(fn: (ptyPid: number) => number | undefined): void { ptyPaneLookup = fn; }
+type TreeWalk = { ids: Set<string>; ptyOf: Map<string, number>; pidUnder: Map<number, number> };
+let treeCache: { at: number; key: string; walk: TreeWalk } | undefined;
+/* ONE walk answers both questions: is this session in a pane (the side panel's membership), and in WHICH pane (the tab's
+   binding, #223). They used to be answered separately, and a session typed by hand into a plain terminal tab was in the
+   panel but in no tab. Memoized briefly: one `ps`. */
+function walkTree(running: RunningAgent[], procTable?: string): TreeWalk {
   const ptyPids = ptyPidSource().filter((n) => Number.isInteger(n) && n > 0);
-  if (!ptyPids.length || !running.length) return new Set();
-  const key = `${ptyPids.join(',')}|${running.map((a) => a.pid).join(',')}`;
-  if (!procTable && treeCache && treeCache.key === key && Date.now() - treeCache.at < 1500) return treeCache.ids;
+  if (!ptyPids.length || !running.length) return { ids: new Set(), ptyOf: new Map(), pidUnder: new Map() };
+  /* Keyed by pid AND session id: `/clear` and `/resume` put a new session id on the same pid, and a walk remembered by pid
+     alone kept answering the id that no longer exists until it expired. */
+  const key = `${ptyPids.join(',')}|${running.map((a) => `${a.pid}:${a.sessionId}`).join(',')}`;
+  /* Not on Windows: the table there is already a background read held in memory (winProcTable), so there is no `ps` to save,
+     and a walk remembered from the table before it would outlive the fresher one. */
+  const memo = !procTable && process.platform !== 'win32';
+  if (memo && treeCache && treeCache.key === key && Date.now() - treeCache.at < 1500) return treeCache.walk;
   const map = sessionPidsUnder(ptyPids, running.map((a) => a.pid), procTable);
   const byPid = new Map(running.map((a) => [a.pid, a.sessionId]));
-  const ids = new Set<string>();
-  for (const pid of Object.values(map)) { const id = byPid.get(pid); if (id) ids.add(id); }
-  if (!procTable) treeCache = { at: Date.now(), key, ids };
-  return ids;
+  const walk: TreeWalk = { ids: new Set(), ptyOf: new Map(), pidUnder: new Map() };
+  for (const [pty, pid] of Object.entries(map)) {
+    const id = byPid.get(pid);
+    if (id) { walk.ids.add(id); walk.ptyOf.set(id, Number(pty)); walk.pidUnder.set(Number(pty), pid); }
+  }
+  if (memo) treeCache = { at: Date.now(), key, walk };
+  return walk;
+}
+/** Session ids whose process descends from one of this App's ptys. */
+export function paneSessionIdsFromTree(running: RunningAgent[], procTable?: string): Set<string> {
+  return walkTree(running, procTable).ids;
+}
+/** Session id → the pane it runs under, from the same walk as paneSessionIdsFromTree(). */
+export function paneOfSessions(running: RunningAgent[], procTable?: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, pty] of walkTree(running, procTable).ptyOf) {
+    const pane = ptyPaneLookup(pty);
+    if (pane !== undefined) out.set(id, pane);
+  }
+  return out;
+}
+
+/** Pane handle → the operator session running under it: `session:under`'s answer, read from the SAME walk as the panel's rows.
+ *  It used to be a second method (its own `ps`, over every registered session), so a session that started a headless
+ *  `claude -p` had two registered pids under its pty: the panel's walk, which counts operator sessions only, said "this pane",
+ *  and this said nothing, which the tab reads as "the session ended". Same input as the panel, so the memoized walk is reused. */
+export function sessionsUnderPanes(paneIds: number[], running: RunningAgent[] = listRunningAgents(), procTable?: string): Record<number, { name: string; id: string; pid: number }> {
+  const wanted = new Set(paneIds);
+  const ops = running.filter(isOperatorSession);
+  const byPid = new Map(ops.map((a) => [a.pid, a]));
+  const out: Record<number, { name: string; id: string; pid: number }> = {};
+  /* By PID, as the registry is keyed: two processes can carry one session id (a resume of a session still live in another
+     pane), and each pane must get the process under ITS pty. */
+  for (const [pty, pid] of walkTree(ops, procTable).pidUnder) {
+    const pane = ptyPaneLookup(pty), a = byPid.get(pid);
+    if (a && pane !== undefined && wanted.has(pane)) out[pane] = { name: a.name, id: a.sessionId, pid: a.pid };
+  }
+  return out;
 }
 
 /* The sessions open in this App's panes, reported by the renderer every pulse. */
@@ -660,13 +727,14 @@ function isAlive(pid: number): boolean {
  * between scans grows with how long a scan took, and the console stays hidden. The first
  * read returns '' (no table yet), which every caller already treats as "nothing known".
  */
+const winScanOnce = (): Promise<string> => new Promise<string>((res, rej) => {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
+  { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
+  (err, out) => (err ? rej(err) : res(String(out))));
+});
 const winScan = backgroundScan({
-  run: () => new Promise<string>((res, rej) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
-    (err, out) => (err ? rej(err) : res(String(out))));
-  }),
+  run: winScanOnce,
   minIntervalMs: 4_000,
   maxIntervalMs: 60_000,
   slowFactor: 5,
@@ -710,6 +778,84 @@ export function sessionMemoryMB(pids: number[]): Record<number, number> {
       if (total > 0) out[root] = Math.round(total / 1024); // KB → MB
     }
   } catch { /* ps unavailable */ }
+  return out;
+}
+
+/**
+ * The process table read NOW, for a decision that cannot rest on an old one: null when it cannot be
+ * read. On Windows that is one PowerShell scan started for this question, not the background reading
+ * (which may be a minute old, and keeps its previous table when a scan fails). Asked rarely: before
+ * closing a tab a finished session left.
+ */
+let tableNowInFlight: Promise<string | null> | null = null;
+export function processTableNow(): Promise<string | null> {
+  /* Shared while one is running: a burst of kills starts one PowerShell, not one each (issue #131). */
+  if (tableNowInFlight) return tableNowInFlight;
+  tableNowInFlight = (async () => {
+    try {
+      const txt = process.platform === 'win32'
+        ? await winScanOnce()
+        : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 });
+      return txt.trim() ? txt : null;
+    } catch { return null; }
+  })().finally(() => { tableNowInFlight = null; });
+  return tableNowInFlight;
+}
+
+/** POSIX columns for the busy check: each process's controlling terminal. */
+const JOB_COLUMNS = 'pid=,ppid=,tty=';
+
+/**
+ * For each of these pids (a pane's shell), one of the commands running in it (the lowest pid), 0 when
+ * the shell is idle at its prompt, or -1 when the table does not list the shell; null when the process
+ * table cannot be read.
+ *
+ * A command is a direct child of the shell. On POSIX it must also be on the shell's own terminal:
+ * zsh-async prompts (Pure, anything built on zpty) keep a worker under an idle shell, on a pty of its
+ * own, and "has a child" read that as busy, so a kill for an ended session never closed its tab.
+ * Everything the operator runs stays on the shell's terminal and keeps counting: a foreground
+ * command, a command substitution, a job stopped with Ctrl-Z, a job sent to the background with &.
+ * Measured with an interactive zsh in a pty: shell on ttys020, its zpty worker on ttys021, and
+ * `x=$(sleep)`, a stopped `sleep` and `sleep &` all on ttys020. Windows (`pid ppid rss`, no terminal
+ * column) and a shell with no terminal keep the plain child rule.
+ */
+export function firstChildOf(
+  pids: number[],
+  /** Raw process table: `pid ppid rss` (Windows) or `pid ppid tty` (POSIX). Injected by tests; read from the OS when absent. */
+  procTable?: string,
+): Record<number, number> | null {
+  const out: Record<number, number> = {};
+  for (const p of pids) out[p] = 0;
+  if (!pids.length) return out;
+  let txt: string;
+  try {
+    txt = procTable ?? (process.platform === 'win32'
+      ? winProcTable()
+      : execFileSync('ps', ['-axo', JOB_COLUMNS], { encoding: 'utf8', timeout: 4000 }));
+  } catch { return null; }
+  type Row = { pid: number; ppid: number; tty?: string };
+  const rows: Row[] = [];
+  for (const line of txt.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+(\S+))?$/);
+    if (!m) continue;
+    /* A third column of digits is Windows' rss; anything else is a terminal name (ttys020, pts/3, ?). */
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), tty: m[3] && !/^\d+$/.test(m[3]) ? m[3] : undefined });
+  }
+  if (!rows.length) return null;   // an empty table is "could not read", never "nothing is running"
+  const ttyOf = new Map(rows.map((r) => [r.pid, r.tty]));
+  const onTerminal = (t: string | undefined): t is string => !!t && !/^\?+$/.test(t);
+  for (const p of pids) {
+    /* A shell the table does not list cannot be called idle: -1, "unknown", and the caller keeps the tab. */
+    if (!ttyOf.has(p)) { out[p] = -1; continue; }
+    const own = ttyOf.get(p);
+    let first = 0;
+    for (const r of rows) {
+      if (r.ppid !== p) continue;
+      if (onTerminal(own) && r.tty !== own) continue;   // not on the shell's terminal: a prompt's worker, not a command
+      if (first === 0 || r.pid < first) first = r.pid;
+    }
+    out[p] = first;
+  }
   return out;
 }
 
@@ -815,6 +961,15 @@ function latestDailyNote(): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether a daily note is closed: it carries the `## Close of Day` heading /aios:close-day writes. The same
+ * line /aios:today's precondition greps for (`^## Close of Day`), so the nudge and the morning guard cannot
+ * disagree about one note. Only the heading counts: a task or a tip that mentions closing the day is not it.
+ */
+export function isDayClosed(md: string): boolean {
+  return /(?:^|\n)## Close of Day/.test(md);   // a line starts after \n only, as it does for grep
+}
+
 export interface Nudge { kind: string; icon: string; label: string; command?: string; cmdLabel?: string; }
 
 function suggestedRitual(md: string): { command: string; short: string; desc: string } | null {
@@ -863,10 +1018,14 @@ function weeklyPlanExists(): boolean {
 export function nudgeState(hour: number, weekday: number, runningCount: number): Nudge | null {
   const note = latestDailyNote();
   const isToday = !!note && path.basename(note, '.md') === todayLocalIso();
-  if (!isToday) return { kind: 'plan', icon: '☀️', label: t('nudge.plan'), command: '/aios:today' };
+  const plan: Nudge = { kind: 'plan', icon: '☀️', label: t('nudge.plan'), command: '/aios:today' };
+  if (!isToday) return plan;
   let md = '';
   try { md = fs.readFileSync(note as string, 'utf8'); } catch { return null; }
-  const isClosed = /close[\s-]?of[\s-]?day|^#{1,4}.*\bclose\b.*\bday\b/im.test(md);
+  const isClosed = isDayClosed(md);
+  /* A note that exists is not a planned day: a /close-session block, a close-day or Glass's
+     harvested post-its each create it. core/asksToPlan decides, the same rule as Glass's. */
+  if (asksToPlan(md, hour, isClosed)) return plan;
   if (hour >= 17 && !isClosed) {
     /* NOT ALWAYS CLOSE-DAY. This branch owned every evening hour, so from 17:00 until the day
        was closed the whisper said the same sentence — and a nudge that never varies stops being
@@ -986,8 +1145,9 @@ export function recentReports(limit = 5): ReportFile[] {
 
 // ── go-with-agents parsing (Glass-parity: pure, list-item guarded) ──────────
 //
-// Ported verbatim from aios-glass `src/tasks/agentParse.ts` so the desktop badge
-// count and the picker match the extension exactly (zero-drift). Both the bubble
+// Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
+// rule by its shared cases file (see parseAgentSection); Glass still carries the older text
+// until the parser moves into the surfaces' shared package. Both the bubble
 // (countAgentSuggestions) and the picker (listAgentSuggestions) derive from this
 // ONE parser, so they can no longer disagree, and both inherit the two guards the
 // desktop was missing: the list-item guard (a routed task is always a `- `/`* `
@@ -1014,18 +1174,57 @@ export function taskIdentity(s: string): string {
     .toLowerCase();
 }
 
-/** Identities of every task the note marks done anywhere (`[x]` or ~~struck~~). */
+/**
+ * Whether a strike makes this line done: ✅ is on the line, or no live text is left beside the strike. Live text is any
+ * letter or digit that remains once the bullet, the checkbox, emojis, time slots, the struck spans and the `_(…)_`
+ * annotations (the route is one) are taken away. A strike with live text beside it and no ✅ is an edit or a
+ * reschedule (`~~Call Bob Tue~~ → Thu`): that task is still open. The framework's rule, held by its cases file.
+ */
+function struckDone(line: string): boolean {
+  if (!/~~[^~]+~~/.test(line)) return false;
+  if (line.includes('\u2705')) return true;
+  return !/[\p{L}\p{N}]/u.test(taskIdentity(line.replace(/~~[^~]+~~/g, '').replace(/_\([\s\S]*?\)_/g, '')));
+}
+
+/** Identities of every task the note marks done anywhere (`[x]`, or struck as struckDone says). */
 export function doneIdentities(md: string): string[] {
   const out: string[] = [];
   for (const line of md.split(/\r?\n/)) {
-    if (!(/^\s*[-*]\s*\[[xX]\]/.test(line) || /~~[^~]+~~/.test(line))) continue;
+    if (!(/^\s*[-*]\s*\[[xX]\]/.test(line) || struckDone(line))) continue;
     const id = taskIdentity(line);
-    if (id.length >= 4) out.push(id);
+    if ([...id].length >= 4) out.push(id);
   }
   return out;
 }
 
-/** Extract the "Agents can handle" section's open, routed suggestions. */
+const ROUTE_MARK = ' _(\u2192';
+
+/**
+ * True when a done line IS this task: the same identity, or one that contains it as whole words.
+ * `Draft the deck` is done by `[x] Draft the deck for Ana`; `Review PR` is not done by
+ * `[x] Review PRD`.
+ */
+function doneCovers(done: string, id: string): boolean {
+  const word = /[\p{L}\p{N}]/u;
+  for (let at = done.indexOf(id); at >= 0; at = done.indexOf(id, at + 1)) {
+    const before = [...done.slice(0, at)].pop();
+    const after = [...done.slice(at + id.length)][0];
+    if (!(before && word.test(before)) && !(after && word.test(after))) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the "Agents can handle" section's open, routed suggestions.
+ *
+ * The rule is the framework's, and `src/test/fixtures/agents-can-handle.cases.json` (a copy of
+ * the framework's cases file) is what holds this to it. A line's ROUTE is what follows its first
+ * ` _(→`. When it has one, the agent and the command are read from the route and nowhere else:
+ * the agent is the wikilink after `agent:`, never a project wikilink in the task text (that
+ * dispatched a project note as if it were an agent), and a backticked command in the task text
+ * never beats the one after `command:`. A line with no route is read whole, and it too needs
+ * `agent:` before a wikilink: the short `→ [[name]]` form some older notes used no longer binds.
+ */
 export function parseAgentSection(md: string): ParsedSuggestion[] {
   const lines = md.split(/\r?\n/);
   const done = doneIdentities(md);
@@ -1041,25 +1240,69 @@ export function parseAgentSection(md: string): ParsedSuggestion[] {
     // `/command` in passing (the over-count bug behind the bubble).
     if (!/^\s*[-*]\s/.test(line)) continue;
     if (/^\s*[-*]\s*\[[xX]\]/.test(line)) continue;             // done: checkbox form
-    if (/^\s*[-*]\s*(?:\u{1F916}\s*)*~~/u.test(line)) continue; // done: struck-title form
+    if (struckDone(line)) continue;                             // done: struck with ✅, or struck whole (a strike beside live text is an edit)
     if (line.includes('\u{1F680}')) continue;                  // 🚀 already spawned (in flight)
-    const agents = [...line.matchAll(/\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim());
-    const cmd = line.match(/`(\/[a-z][\w:-]*)`/i);             // backticked `/aios:ingest` etc.
+    const cut = line.indexOf(ROUTE_MARK);
+    const route = cut >= 0 ? line.slice(cut + ROUTE_MARK.length) : line;
+    const at = /\bagent:/i.exec(route);
+    const agents = at
+      ? [...route.slice(at.index + at[0].length).matchAll(/\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim())
+      : [];
+    // backticked `/aios:ingest`, optionally with its argument inside the backticks
+    const cmd = route.match(/`(\/[a-z][\w:-]*)(?:[ \t]+([^`]*?))?[ \t]*`/i);
     if (!agents.length && !cmd) continue;                      // not a routed task
-    const bold = line.match(/\*\*(.+?)\*\*/);
-    const task = (bold ? bold[1] : line.replace(/[-*\u{1F916}_]/gu, '')).trim();
+    // The task is the text before the route. A label that OPENS with a bold span is that span
+    // (older notes: `**Task** — detail`); bold further in is part of the text.
+    const label = (cut >= 0 ? line.slice(0, cut) : line).replace(/^\s*[-*]\s*(?:\u{1F916}\s*)*/u, '').trim();
+    const bold = label.match(/^\*\*(.+?)\*\*/);
+    const task = bold ? bold[1].trim() : label;
     // Done elsewhere? Canonical task checked/struck in another section → skip.
     const sId = taskIdentity(task);
-    if (sId.length >= 6 && done.some((d) => d === sId || d.includes(sId))) continue;
+    if ([...sId].length >= 6 && done.some((d) => doneCovers(d, sId))) continue;
     const sug: ParsedSuggestion = { task, agents, raw: line.trim() };
     if (!agents.length && cmd) {
       sug.command = cmd[1];
+      const inside = (cmd[2] ?? '').trim();
       const mdLink = line.match(/\]\((https?:\/\/[^)]+)\)/);
-      sug.arg = mdLink ? mdLink[1] : line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)*_.,]+$/, '');
+      const arg = inside || (mdLink ? mdLink[1] : line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)*_.,]+$/, ''));
+      if (arg) sug.arg = arg;
     }
     out.push(sug);
   }
   return out;
+}
+
+/**
+ * Stamp 🚀 on a suggestion's line: an agent has it now. `raw` is the line as the parser returned
+ * it. Only a line the parser still lists is stamped, and only inside the section, so the same
+ * text in another section is never touched and a line cannot be stamped twice. Returns the new
+ * note, or null when there is nothing to stamp.
+ */
+export function stampAgentLine(md: string, raw: string): string | null {
+  if (!raw || !parseAgentSection(md).some((s) => s.raw === raw)) return null;
+  const parts = md.split(/(\r?\n)/);                            // lines at even indexes, their endings between
+  let inSection = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    if (/^##\s+.*Agents can handle/i.test(line)) { inSection = true; continue; }
+    if (inSection && /^##\s/.test(line)) break;
+    if (!inSection || line.trim() !== raw) continue;
+    parts[i] = line.replace(/\s*$/, '') + ' \u{1F680}';
+    return parts.join('');
+  }
+  return null;
+}
+
+/** Stamp a dispatched suggestion in the latest daily note. False when its line is not open there. */
+export function stampAgentSuggestion(raw: string): boolean {
+  const note = latestDailyNote();
+  if (!note) return false;
+  try {
+    const next = stampAgentLine(fs.readFileSync(note, 'utf8'), String(raw ?? ''));
+    if (next === null) return false;
+    fs.writeFileSync(note, next);
+    return true;
+  } catch { return false; }
 }
 
 export function countAgentSuggestions(): number {
@@ -1173,6 +1416,54 @@ function runIdentity(args: string[]): Promise<{ ok: boolean; out: string; messag
   });
 }
 
+/* The last account answer, for the running card's swap button, which is drawn every 2 s and must
+   never wait on the script. Asked again in the background once it is a minute old (Glass's cadence). */
+const SWAP_CACHE_MAX_AGE_MS = 60_000;
+let swapCache: { rows: AccountRow[]; rule: SwapRule | null; at: number } = { rows: [], rule: null, at: 0 };
+let swapAsking = false;
+/* When the script was last ASKED, answer or not: gating on the last good answer alone re-ran a failing
+   script on every 2 s tick (review). */
+let swapTriedAt = 0;
+
+/** The swap button for the current usage, from the last answer; a stale answer asks for a new one. */
+export function swapOfferNow(fiveHour: number, sevenDay: number): SwapOffer & { ruleKnown: boolean; accounts: number } {
+  if (frameworkRoot() && !swapAsking && Date.now() - swapTriedAt > SWAP_CACHE_MAX_AGE_MS) {
+    swapAsking = true;
+    swapTriedAt = Date.now();
+    void anthropicAccounts().catch(() => undefined).finally(() => { swapAsking = false; });
+  }
+  const { rows, rule } = swapCache;
+  const o = swapOffer({ fiveHour, sevenDay, accounts: rows.length, rule, next: nextDestination(rows, claudeConfig().account || '') });
+  return { ...o, ruleKnown: !!rule, accounts: rows.length };
+}
+
+/* The stored rotation setting (#430), from the same answer as the rows. null: the framework does not send it, and so has
+   no `rotation` command to send it to either. */
+let rotationCache: RotationSetting | null = null;
+/* Bumped by every write to the setting. An `--availability` answer started before a write is older than it and must not put
+   the old numbers back into the caches (review: the swap button would then follow the old threshold for up to a minute). */
+let rotationEpoch = 0;
+
+/** The rotation setting in force, asked fresh, or null when this framework has none. */
+export async function rotationSetting(): Promise<RotationSetting | null> {
+  await anthropicAccounts().catch(() => undefined);
+  return rotationCache;
+}
+
+/** Change the rotation setting through the framework's own command; the App writes nothing itself. */
+export async function setRotation(change: RotationChange): Promise<{ ok: boolean; setting: RotationSetting | null; message: string }> {
+  const built = rotationSetArgs(change, rotationCache);
+  if ('error' in built) return { ok: false, setting: rotationCache, message: built.error };
+  const ans = await runIdentity(['rotation', '--set', ...built.args]);
+  /* The script's own words name files and paths: they go to the log, and the screen says only that it failed. */
+  if (!ans.ok) { console.warn('[rotation] rotation --set failed:', ans.message); return { ok: false, setting: rotationCache, message: ans.message }; }
+  const next = readRotationAnswer(ans.out);
+  rotationEpoch++;
+  if (next) rotationCache = next;
+  swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
+  return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
+}
+
 export async function anthropicAccounts(): Promise<AccountsAnswer> {
   const r = frameworkRoot();
   if (!r) return { accounts: [], error: '' };
@@ -1182,12 +1473,17 @@ export async function anthropicAccounts(): Promise<AccountsAnswer> {
   /* Checked by file and never by trying: an older script reads an unknown flag as an email to
      switch to, and captures the seat on the way. */
   if (fs.existsSync(path.join(r, 'hooks', 'claude-identity', '_accounts.py'))) {
+    const epoch = rotationEpoch;
     const ans = await runIdentity(['switch', '--availability']);
     rows = ans.ok ? parseAvailability(ans.out) : null;
     /* A malformed list must be seen. It never falls back to USER.md, which may be older. */
     if (!rows) { error = ans.message || 'unreadable answer'; rows = []; }
+    /* A failed ask keeps the last good answer for the running card: a hiccup must not hide the button. */
+    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); }
   } else {
     try { rows = rowsFromUserMd(fs.readFileSync(path.join(r, 'USER.md'), 'utf8'), active); } catch { rows = []; }
+    swapCache = { rows, rule: null, at: Date.now() };   // an older framework: no thresholds to read
+    rotationCache = null;
   }
   return {
     error,
@@ -1206,6 +1502,9 @@ export async function swapAccount(email: string): Promise<{ ok: boolean; message
   if (!acct) return { ok: false, message: 'not a listed account' }; // never pass arbitrary input to the script
   if (!acct.canSwitch && !acct.current) return { ok: false, message: acct.note || acct.state };
   const ans = await runIdentity(['switch', email]);
+  /* The cached answer names the old seat as active, so the card would read "no account available" until
+     the next ask: ask on the next tick instead. */
+  if (ans.ok) swapTriedAt = 0;
   return ans.ok ? { ok: true, message: email } : { ok: false, message: ans.message };
 }
 
@@ -1263,25 +1562,12 @@ export function setMasterSortPref(mode: unknown): { master: SortMode; overrides:
   return { master: masterSort(), overrides: folderSorts() };
 }
 
-// ── frequent tasks count (.glass/state.json + defaults) ────────────────────
+// ── frequent tasks count ────────────────────────────────────────────────────
 
-const DEFAULT_TASK_IDS = ['email', 'post', 'deck', 'research', 'meeting', 'clarity', 'ingest', 'infographic', 'bio-event', 'infographic-me', 'infographic-become', 'who-for-audience', 'elevator-pitch', 'whats-changed', 'podcast-intro', 'values'];
-
+/** The Home badge: how many tasks the picker shows. One list, frequentTasks(): the badge once
+ *  counted a list of 16 (Glass's defaults) above a picker of 8, so a fresh vault said 16. */
 export function frequentTaskCount(): number {
-  const r = frameworkRoot();
-  let saved: { id: string }[] | undefined;
-  let removed: string[] = [];
-  if (r) {
-    try {
-      const st = JSON.parse(fs.readFileSync(path.join(r, '.glass', 'state.json'), 'utf8'));
-      saved = st['aios.frequentTasks.v1'];
-      removed = st['aios.frequentTasks.removed.v1'] || [];
-    } catch { /* no state yet */ }
-  }
-  const rm = new Set(removed);
-  if (!saved) return DEFAULT_TASK_IDS.filter((id) => !rm.has(id)).length;
-  const have = new Set(saved.map((t) => t.id));
-  return saved.length + DEFAULT_TASK_IDS.filter((id) => !have.has(id) && !rm.has(id)).length;
+  return frequentTasks().length;
 }
 
 // ── companies / collab / framework status ───────────────────────────────────
@@ -1712,7 +1998,7 @@ interface DoctorCheck {
  * the shell rather than read.
  */
 function shq(p: string): string {
-  return `'${String(p).replace(/'/g, `'\\''`)}'`;
+  return quoteFor(String(p), 'posix');
 }
 
 /**
@@ -1728,9 +2014,14 @@ function shq(p: string): string {
  * a variable (usually to empty) before the operator ever saw it.
  *
  * Single-quoted and doubled is the only form that is inert in both dimensions.
+ *
+ * DOUBLED FOR FIVE CHARACTERS, not one: PowerShell also ends a single-quoted string at the
+ * typographic quotes U+2018 to U+201B. The French verdict reads "QUELQUE CHOSE N’A PAS ABOUTI",
+ * and with `'` alone doubled done.ps1 stopped at that ’ with a ParserError (aios-app#253). The
+ * rule is core/spawnShell's quoteFor, the one Glass types with too.
  */
 function psq(s: string): string {
-  return `'${String(s).replace(/'/g, "''")}'`;
+  return quoteFor(String(s), 'powershell');
 }
 
 /**
@@ -1749,6 +2040,29 @@ export function probeShell(platform: string = process.platform, envShell: string
   if (envShell && /\/(bash|zsh)$/.test(envShell) && exists(envShell)) return envShell;
   for (const c of ['/bin/bash', '/usr/bin/bash', '/bin/zsh', '/usr/bin/zsh']) if (exists(c)) return c;
   return '/bin/sh';
+}
+
+/**
+ * The shell and rc file the spawn-wrapper installer writes to, mirrored exactly (#210):
+ * install-wrappers.sh takes the base name of $SHELL (default /bin/zsh); bash means ~/.bashrc, anything
+ * else ~/.zshrc. The spawn check reads the same pair, so on a bash Mac it no longer asks a zsh that
+ * the installer never wrote to. Only this check uses it; every other probe keeps probeShell().
+ */
+export function wrapperShell(envShell: string | undefined = process.env.SHELL, home: string = os.homedir(),
+  exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }): { shell: string; rc: string } {
+  const base = path.basename(envShell || '/bin/zsh');
+  if (base === 'bash') {
+    const shell = envShell && exists(envShell) ? envShell : (['/bin/bash', '/usr/bin/bash'].find(exists) ?? '/bin/bash');
+    return { shell, rc: path.join(home, '.bashrc') };
+  }
+  const shell = base === 'zsh' && envShell && exists(envShell) ? envShell : (['/bin/zsh', '/usr/bin/zsh'].find(exists) ?? probeShell());
+  return { shell, rc: path.join(home, '.zshrc') };
+}
+
+function shellOnce(shell: string, snippet: string, flags: string): Promise<string | null> {
+  return new Promise((res) => {
+    execFile(shell, [flags, snippet], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim()));
+  });
 }
 
 function zshOnce(snippet: string, flags: string): Promise<string | null> {
@@ -2114,15 +2428,21 @@ function ghNoAuth(loginCmd: string): CheckResult {
  * TODO(windows): 'ghWinNotInstalled' / 'ghWinNoWinget' have no i18n key yet (locales are outside
  * this change's scope), and a missing key renders as the key itself.
  */
+/* A github.com credential in Windows' Credential Manager, read per line of `cmdkey /list:git:https://github.com`. The header
+   ("Currently stored credentials for git:https://github.com:") names github.com whether or not anything is stored, so matching
+   "github" anywhere passed every machine with no login at all (0.18.1 hand test, a fresh Windows user). Only an indented
+   Target line ending in the address is a stored credential; the header ends in a colon and "* NONE *" names nothing. No
+   word of the output is matched, so a Windows in another language reads the same. */
+export const CMDKEY_GITHUB_TARGET = '^\\s+\\S.*git:https://github\\.com\\s*$';
 async function ghCheckWin(): Promise<CheckResult> {
   /* `gh --version` as well as Get-Command, for the same reason as GH_PROBE_POSIX: a gh that is
      found but does not run is not installed. */
   const probe = 'if ((Get-Command gh -ErrorAction SilentlyContinue) -and (gh --version 2>$null)) { '
     + 'gh auth status *> $null; if ($?) { "AUTHED" } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'elseif ((Test-Path "$HOME\\.git-credentials") -and (Select-String -Quiet -Path "$HOME\\.git-credentials" -Pattern "github.com")) { "PATOK" } '
     + 'else { "NOAUTH" } } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'else { "NOGH" }';
   const out = await psOnce(probe);
   const loginCmd = 'gh auth login --web --git-protocol https';
@@ -2280,7 +2600,7 @@ function doctorChecks(): DoctorCheck[] {
         const ok = !!root && fs.existsSync(path.join(root, 'CLAUDE.md'));
         return ok
           ? { id: 'framework', label: t('setupCheck.framework'), status: 'pass', message: root as string, canRepair: false }
-          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing'), canRepair: false };
+          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing', { dir: tildeHome(frameworkTarget()) }), canRepair: false };
       },
     },
     {
@@ -2379,14 +2699,14 @@ function doctorChecks(): DoctorCheck[] {
     {
       id: 'spawn', severity: 'warn',
       run: async (): Promise<CheckResult> => {
-        // `type spawn` needs an INTERACTIVE zsh (the wrapper lives in ~/.zshrc);
-        // fall back to reading the rc file when -ic is blocked (no tty).
+        // `type spawn` needs an INTERACTIVE shell, the one the installer wrote its rc file for
+        // (wrapperShell: bash → ~/.bashrc, else ~/.zshrc); fall back to reading that rc file when -ic is blocked (no tty).
         /* On Windows the same wrapper is a PowerShell FUNCTION in the operator's $PROFILE, so
            the probe has to load that profile (psProfileOnce) and the fallback reads the profile
            files instead of ~/.zshrc — same two-step shape, different shell. */
         let ok = process.platform === 'win32'
           ? !!(await psProfileOnce('if (Get-Command spawn -ErrorAction SilentlyContinue) { "HAVESPAWN" }'))?.includes('HAVESPAWN')
-          : !!(await zshOut('type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');
+          : !!(await shellOnce(wrapperShell().shell, 'type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');   // #210: the shell the installer wrote to
         if (!ok && process.platform === 'win32') {
           const written = psProfileFiles().some((f) => {
             try { return /(^|\n)\s*function\s+spawn\b/i.test(fs.readFileSync(f, 'utf8')); } catch { return false; }
@@ -2410,7 +2730,7 @@ function doctorChecks(): DoctorCheck[] {
             ok = true;
           }
         } else if (!ok) {
-          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(path.join(os.homedir(), '.zshrc'), 'utf8')); } catch { /* absent */ }
+          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(wrapperShell().rc, 'utf8')); } catch { /* absent */ }   // the rc file the installer wrote
         }
         if (ok) return { id: 'spawn', label: t('setupCheck.spawn'), status: 'pass', message: t('setupCheck.spawnOk'), canRepair: false };
         const script = repairScript(path.join('hooks', 'claude-identity', 'install-wrappers.sh'));
@@ -2475,11 +2795,24 @@ function doctorChecks(): DoctorCheck[] {
            the Obsidian check stayed red at the end of it. Pointing a repair at the wrong
            script is worse than having no repair, because the operator concludes the product
            is broken rather than that the button was wrong.
-           This is the actual one-line registration, and it needs the vault path. */
+           This is the actual one-line registration, and it needs the vault path.
+           Quoted in the dialect of the pane it is typed into: the vault path holds the user name,
+           and on Windows `C:\Users\O'Brien\aios` quoted the POSIX way left PowerShell waiting at
+           `>>` for a string that never closed (aios-app#253). */
+        /* #255: the version comes from the framework's connector.json (its pin), never a literal here;
+           an unpinned or missing manifest gets the pinned fallback, and the log says why. */
         const v = vaultRoot();
-        const cmd = v
-          ? `${claudeCmd} mcp add obsidian -- npx -y @mauricio.wolff/mcp-obsidian@latest ${shq(v)}`
-          : undefined;
+        const root = frameworkRoot();
+        let cmd: string | undefined;
+        if (v && root) {
+          let manifest: unknown;
+          try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'mcps', 'obsidian-mcp', 'connector.json'), 'utf8')); } catch { manifest = undefined; }
+          const reg = obsidianRepairArgv(manifest, root, v);
+          if (reg.note) console.log(`[setup] obsidian repair: ${reg.note}`);
+          /* Every token quoted in the pane's dialect: on PowerShell a bare word starting with @ is the splat
+             operator, and the vault path holds the user name (#253). */
+          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map((a) => quoteFor(a, typedShellFor(process.platform))).join(' ')}`;
+        }
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },
     },
@@ -2980,12 +3313,18 @@ const MODEL_LADDER = [
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
      stays at the bottom so an operator pinned to it sees a name, not a raw id. */
-  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
+  /* #211, from the review: a FALLBACK for the current frontier model, so the first picker after launch, before the
+     framework has answered, still offers it. The framework's list decides (mergeLadder): once it names a newer one,
+     this entry drops to the previous generations. */
+  { label: 'Fable 5.2', value: 'claude-fable-5-2' },
   { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
   { label: 'Opus 5.5', value: 'claude-opus-5-5' },
   { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
   { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
+  /* #211: the current frontier model is the framework's (the fallback at the top only stands in until it answers);
+     Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
+  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
   { label: 'Opus 5', value: 'claude-opus-5' },
   { label: 'Sonnet 5', value: 'claude-sonnet-5' },
@@ -3052,9 +3391,39 @@ export function rankPinnedModel(pinned: string): PinRank {
   return 'unknown';
 }
 
+/* #211: the framework's ladder (resolve-tier), read in the background and cached, so the picker never
+   waits on a script; until the first answer, and with a framework that cannot answer, the App's own
+   list stands alone, as before. */
+const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
+let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
+let fwLadderAsking = false;
+/* Found once per run: on Windows resolveBash() asks `where bash` synchronously, and the picker never waits on that
+   twice (from the review). A bash installed later is found after a restart. */
+let ladderBash: string | null | undefined;
+function refreshFrameworkLadder(): void {
+  if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
+  const root = frameworkRoot();
+  if (ladderBash === undefined) ladderBash = resolveBash();
+  const bash = ladderBash;
+  const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
+  /* Every failure keeps what the menu already shows (ladderAfterRefresh); nothing here empties it. */
+  if (!root || !bash || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+  fwLadderAsking = true;
+  const hook = path.join(root, rel);
+  const run = (args: string[]) => new Promise<string | null>((res) =>
+    execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
+  void (async () => {
+    const list = await run(['--list']);
+    const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
+    fwLadder = { models: ladderAfterRefresh(fwLadder.models, list, judgment), at: Date.now() };
+  })().catch(() => { fwLadder = { models: fwLadder.models, at: Date.now() }; }).finally(() => { fwLadderAsking = false; });
+}
+
 export function modelOptions(): { label: string; value: string }[] {
-  const base = MODEL_LADDER;
-  const out = [...base];
+  refreshFrameworkLadder();
+  /* The framework's current models and their variants, ranked as the ladder ranks, then the App's names for the
+     previous generations (core/modelLadder mergeLadder, the rule Glass uses too). */
+  const out = mergeLadder(fwLadder.models, MODEL_LADDER);
   const cj = readJson(claudeJsonPath()) as { additionalModelOptionsCache?: unknown };
   const extra = Array.isArray(cj.additionalModelOptionsCache) ? cj.additionalModelOptionsCache : [];
   for (const o of extra) {
@@ -3292,13 +3661,57 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export function prepareSetupCwd(): string {
-  const existing = frameworkRoot();
-  if (existing) { trustDirForClaude(existing); return existing; }
-  const target = path.join(os.homedir(), 'aios');
-  try { fs.mkdirSync(target, { recursive: true }); } catch { /* fall through — trust it regardless */ }
-  let real = target;
-  try { real = fs.realpathSync(target); } catch { /* the literal path is the best we have */ }
+export type SetupCwdPlan = { dir: string } | { refused: string };
+
+/**
+ * Where Setup runs, decided before anything is created (#208). Two guards:
+ *  - A framework path set on purpose (Settings, or GLASS_FRAMEWORK_PATH) is where Setup goes, created
+ *    if missing. It never falls back to ~/aios: a copy of the App pointed at a missing framework, on a
+ *    machine that already has a vault, would otherwise "set up" the operator's real vault.
+ *  - Fail closed: Setup runs only in a folder that is missing, empty, or a real AIOS framework (its
+ *    CLAUDE.md AND a file only the framework has: hooks/context/whoami or .claude-plugin/marketplace.json;
+ *    many Obsidian vaults keep a CLAUDE.md of their own). Any other non-empty folder is refused, with one
+ *    plain sentence: a notes folder needs no .obsidian to be someone's vault. The framework is never
+ *    refused: Setup's later steps (GitHub help, the handover) run there.
+ * Pure: the file system is passed in, so both guards are tested without touching a disk.
+ */
+export function planSetupCwd(o: {
+  configured: string | undefined; home: string;
+  isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
+  /** A file's text, or undefined (read for `.git/config`). */ readText?: (p: string) => string | undefined;
+  /** A folder's entry names (`.DS_Store` aside). */ names?: (p: string) => string[];
+}): SetupCwdPlan {
+  const c = (o.configured ?? '').trim();
+  const target = c ? expandHome(c, o.home) : path.join(o.home, 'aios');
+  if (o.exists(target) && !o.isDir(target)) return { refused: t('setup.refusedNotFolder', { dir: target }) };   // a file, or a path that will not stat as a folder
+  if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
+  const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
+    && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
+  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+}
+
+/* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
+   Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
+   origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
+function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+  const names = o.names?.(target) ?? [];
+  return names.length > 0 && names.every((n) => n === '.claude');
+}
+
+export function prepareSetupCwd(): string | { refused: string } {
+  const plan = planSetupCwd({
+    configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
+    isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+    exists: (p) => fs.existsSync(p),
+    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 1; } },   // unreadable is not empty: fail closed
+    readText: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
+    names: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store'); } catch { return ['(unreadable)']; } },
+  });
+  if ('refused' in plan) return plan;
+  try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
+  let real = plan.dir;
+  try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
   return real;
 }
@@ -3341,7 +3754,9 @@ export function setAutoUpdates(on: boolean): void {
 }
 
 export function modelLabel(value: string): string {
-  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? (value || 'Default');
+  /* A model only the framework names (#211: Fable 5.2 before any App list knew it) is named from its id. */
+  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? fwLadder.models.find((m) => m.value === value)?.label
+    ?? (value ? coreModelLabel(value) : 'Default');
 }
 
 // ── workspace folders (operator-added roots beside the vault) ───────────────
@@ -3554,7 +3969,7 @@ function setupScriptPath(file: string): string {
     /* A private run dir (privateRun), not app.getPath('userData'): this module is deliberately
        electron-free so the doctor suite can import it outside an Electron process. Not os.tmpdir()
        either: on Linux that is the shared /tmp, and these scripts are executed. */
-    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup on macOS/Linux. */
+    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup, on every platform since #195. */
     const dir = runDir('setup');
     const out = writePrivateFile(dir, file, body, 0o700);
     for (const sib of fs.readdirSync(path.dirname(packaged))) {
@@ -3902,6 +4317,9 @@ const DEFAULT_TASK_SPECS: { id: string; kind: string; target: string }[] = [
   { id: 'ingest', kind: 'command', target: 'ingest' },
   { id: 'infographic', kind: 'skill', target: 'infographic-builder' },
 ];
+/* The defaults Glass ships that the App does not (its "about me" prompts). The App never offers
+   them; they are named only so a persona can record them as removed in the shared state file. */
+const GLASS_ONLY_TASK_IDS = ['bio-event', 'infographic-me', 'infographic-become', 'who-for-audience', 'elevator-pitch', 'whats-changed', 'podcast-intro', 'values'];
 function defaultTasks(): FreqTaskLite[] {
   return DEFAULT_TASK_SPECS.map((s) => ({ ...s, label: t('freq.' + s.id), hint: t('freq.' + s.id + 'Hint') }));
 }
@@ -4024,10 +4442,9 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
   const byId = new Map(defaultTasks().map((d) => [d.id, d]));
   const tasks = pack.tasks.map((tid) => byId.get(tid)).filter((x): x is FreqTaskLite => !!x);
   setGlassState('aios.frequentTasks.v1', tasks);
-  // remove every non-pack default — across BOTH default lists (the merge list
-  // in frequentTasks and the wider badge list in frequentTaskCount), so the
-  // Home badge and the picker agree on the persona's set
-  const allDefaults = [...new Set([...DEFAULT_TASK_IDS, ...DEFAULT_TASK_SPECS.map((s) => s.id)])];
+  // remove every non-pack default, Glass's too: the two surfaces share this file, and a
+  // default Glass ships that is not recorded as removed comes back there on its next read
+  const allDefaults = [...new Set([...DEFAULT_TASK_SPECS.map((s) => s.id), ...GLASS_ONLY_TASK_IDS])];
   setGlassState('aios.frequentTasks.removed.v1', allDefaults.filter((tid) => !pack.tasks.includes(tid)));
   setGlassState(STARTER_KEY, { id: pack.id, at: iso, agents: [...pack.agents] });
   return { id: pack.id, tasks: tasks.length, agents: [...pack.agents] };

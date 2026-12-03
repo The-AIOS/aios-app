@@ -6,7 +6,9 @@ import { execFileSync } from 'child_process';
 import * as path from 'path';
 import * as aios from './aios';
 import { resolveBash } from './resolveBash';
-import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, taskFileInstruction, fallbackSpawnRequest, type BusRequest } from '../core/commandBus';
+import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, taskFileInstruction, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell } from '../core/commandBus';
+import { typedShellFor } from '../core/spawnShell';
+import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
 import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/core/contract4';
@@ -32,11 +34,12 @@ import {
 import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from './retypeGuard';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/core/presence';
 import { MY_SURFACE } from './surface';
-import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT } from '@the-aios/core/busPayload';
+import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/core/busPayload';
 import { TranscriptSince, readTranscript, SubagentsSince, subagentStates } from './transcriptSince';
 import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '../core/subagentGate';
 import { writeHandoffFile } from './handoffDir';   // aios#231: one private folder per handed-over file
 import { resolveBusCwd, grantBusCwd, resolveBusAddDirs } from './busCwd';
+import { startInboxSweep, addresseeRunning, unclaimedReason } from './inboxSweep';
 
 /**
  * Spawn-inbox command bus (main side) — CONTRACT 2.
@@ -146,10 +149,29 @@ const PARSE_GRACE_MS = 2_000;
  * must not be reachable in production.
  */
 export function inboxDir(): string {
-  const override = (process.env.AIOS_BUS_DIR || '').trim();
+  /* A leading `~` is the home folder (from the review: set from PowerShell or cmd it is not expanded, and path.resolve
+     made it <cwd>\~\.aios\spawn-inbox, which the dev copy then watched without a word). */
+  const raw = (process.env.AIOS_BUS_DIR || '').trim();
+  const override = /^~(?=$|[\\/])/.test(raw) ? path.join(os.homedir(), raw.slice(1)) : raw;
   if (override && !app.isPackaged) return path.resolve(override);
   if (override) log(`ignoring AIOS_BUS_DIR in a packaged build — the real inbox is not overridable`);
+  /* #283: a dev build never claims from the real inbox. It runs beside the installed App
+     (`npm run start:isolated`, every hand test) and announces no presence, so a request it claimed
+     was invisible: measured, it held a send addressed to a live session until it was closed, and it
+     rewrote the real README's contract stamp from its own branch. Its own folder, under its own
+     user data, unless AIOS_BUS_DIR names one; `AIOS_BUS_DIR=~/.aios/spawn-inbox` opts back in. */
+  if (!app.isPackaged) return devInboxDir();
   return path.join(os.homedir(), '.aios', 'spawn-inbox');
+}
+
+let devInboxNamed = false;
+function devInboxDir(): string {
+  const dir = path.join(app.getPath('userData'), 'spawn-inbox');
+  if (!devInboxNamed) {
+    devInboxNamed = true;
+    log(`dev build: its own inbox ${dir}, never ~/.aios/spawn-inbox (AIOS_BUS_DIR chooses another)`);
+  }
+  return dir;
 }
 
 /**
@@ -381,6 +403,42 @@ const sendVerdicts = new Map<string, { ok: boolean; reason: string; at: number }
 ipcMain.on('bus:sendResult', (_e, v: { name: string; ok: boolean; reason: string }) => {
   if (v && v.name) sendVerdicts.set(v.name, { ok: !!v.ok, reason: String(v.reason || ''), at: Date.now() });
 });
+/* What the renderer did with the last `closeByName`: tabs closed, and tabs left because a command is
+   running in their shell. Without it the bus logged "closed any pane of that name" whether or not a
+   pane was found, and a kill for a session that had already ended retired as done with its tab open. */
+type BusyTab = { shell: number; child: number };
+type CloseVerdict = { closed: number; busy: BusyTab[]; refused: boolean };
+/* Keyed by a token per request, not by name: two kills for one name in a row must each read their
+   own answer. Taken once and removed, so the map does not grow. */
+const closeVerdicts = new Map<string, CloseVerdict>();
+let closeAsks = 0;
+/* Asks the bus stopped waiting for. A late answer is logged for what it says and never stored, so the
+   map cannot grow with kills nobody is waiting on any more. */
+const abandonedAsks = new Set<string>();
+ipcMain.on('bus:closeResult', (_e, v: { ask: string; closed: number; busy: BusyTab[]; refused: boolean }) => {
+  if (!v || !v.ask) return;
+  const ask = String(v.ask);
+  const busy = (Array.isArray(v.busy) ? v.busy : []).map((b) => ({ shell: Number(b?.shell) || 0, child: Number(b?.child) || 0 }));
+  if (abandonedAsks.delete(ask)) {
+    log(`late answer for ${ask}: closed ${Number(v.closed) || 0} terminal(s)${busy.length ? `, left ${busy.length} open` : ''}`);
+    return;
+  }
+  closeVerdicts.set(ask, { closed: Number(v.closed) || 0, busy, refused: !!v.refused });
+});
+/** Wait for the renderer's answer about the tabs. Undefined means no window answered (none is open,
+ *  or it is slow): "no information", which is logged as such and never read as "closed". */
+async function awaitCloseVerdict(ask: string): Promise<CloseVerdict | undefined> {
+  /* Up to 40 s: on Windows the renderer waits for a PowerShell scan of the process table, which takes
+     seconds and has its own 30 s timeout. The request stays held meanwhile. */
+  for (let i = 0; i < 800; i++) {
+    const v = closeVerdicts.get(ask);
+    if (v) { closeVerdicts.delete(ask); return v; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  abandonedAsks.add(ask);
+  return undefined;
+}
+
 /** Wait briefly for the renderer's verdict. Undefined means it never answered — treat that as
  *  "no information", never as failure: a slow renderer must not retire a good request. */
 async function awaitSendVerdict(name: string, since: number): Promise<{ ok: boolean; reason: string } | undefined> {
@@ -499,8 +557,11 @@ export function heldSendCount(): number {
  *
  * Its contract, and every branch below exists because getting one wrong reproduces the bug:
  *  · exit 0 + text   → pass `--model <text>`
- *  · exit 0 + EMPTY  → a REAL answer (`judgment` = inherit the binary's default). Pass no
- *                      flag at all — never `--model ""`, which pins the empty string.
+ *  · exit 0 + EMPTY  → a REAL answer (`judgment` = the launcher's default). Ask the script a
+ *                      second question, `--launch-model`, for the id the wrapper would start,
+ *                      and let the operator's $CLAUDE_MODEL win over it as the wrapper does
+ *                      (#230). A framework without that question: no flag at all, as before —
+ *                      never `--model ""`, which pins the empty string.
  *  · exit 2          → an unknown rung. REFUSE the spawn and surface the script's stderr,
  *                      which lists the valid rungs. Defaulting on a typo IS this bug.
  *  · script absent   → also refuse. The App auto-updates itself, the hook arrives with
@@ -508,7 +569,7 @@ export function heldSendCount(): number {
  *                      the script — and a silent default there is the same silent default we
  *                      are removing. Say what is missing and how to get it.
  */
-function resolveTier(tier: string): { model?: string } | { error: string } {
+function resolveTier(tier: string): TierAnswer {
   const root = aios.frameworkRoot();
   if (!root) return { error: `cannot resolve tier '${tier}': no framework root found` };
   /* hooks/pipeline/resolve-tier since v0.8.19, hooks/resolve-tier before (aios#309): the new place first. */
@@ -528,17 +589,19 @@ function resolveTier(tier: string): { model?: string } | { error: string } {
       + `Install Git for Windows, or pass an explicit "model" instead — resolve-tier is a bash hook `
       + `and a Node process inherits no shell.` };
   }
-  try {
-    const out = execFileSync(bash, [hook, tier], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
-    const model = out.trim();
-    return model ? { model } : {};          // empty + exit 0 = inherit the default
-  } catch (e) {
-    /* execFileSync throws on any non-zero exit. The script puts the reason AND the valid rungs
-       on stderr, so quote it rather than inventing a message of our own. */
-    const err = e as { stderr?: Buffer | string; status?: number; message?: string };
-    const why = String(err.stderr ?? '').trim() || err.message || 'resolve-tier failed';
-    return { error: `tier '${tier}' rejected (exit ${err.status ?? '?'}): ${why.split('\n').join(' · ')}` };
-  }
+  /* Both questions go through the pure core (core/tierResolve): the plain one, and for a rung that
+     answers empty, `--launch-model`, which names what the launcher starts (#230). */
+  return resolveTierWith(tier, (args) => {
+    try {
+      const out = execFileSync(bash, [hook, ...args], { encoding: 'utf8', timeout: 10_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      return { status: 0, stdout: out, stderr: '' };
+    } catch (e) {
+      /* execFileSync throws on any non-zero exit. The script puts the reason AND the valid rungs
+         on stderr, so it is quoted rather than replaced by a message of our own. */
+      const err = e as { stderr?: Buffer | string; status?: number; message?: string };
+      return { status: typeof err.status === 'number' && err.status !== 0 ? err.status : 1, stdout: '', stderr: String(err.stderr ?? '').trim() || err.message || '' };
+    }
+  });
 }
 
 
@@ -669,12 +732,13 @@ async function runSend(
       return;
     }
     deliverText = pointerText(spilled);
-    log(`send → '${req.name}' is ${byteLength(req.prompt)} bytes; delivering a pointer to ${spilled}`);
+    log(`send → '${req.name}' ${hasControlChar(req.prompt) ? 'holds a control character, which is never typed' : `is ${byteLength(req.prompt)} bytes`}; delivering a pointer to ${spilled}`);
   }
   let needle = safeNeedle(deliverText);
   /* The delivered text is fixed at the FIRST type — a message that queued gets its age
      stamped on, so the needle and baseline are taken from that text, then. */
   const rawDeliver = deliverText;
+  let stampDropLogged = false;   // said once per send, not on every pass of a hold
   /* When this request FIRST queued (not when this surface claimed it) — the queue order,
      the age stamp and the 24 h ceiling all read it, so an adopted hold keeps its place. */
   let queuedAt = claimedAt;
@@ -766,7 +830,11 @@ async function runSend(
         archiveSuperseded(path.join(path.dirname(heldPath), old.key), me.key);
         log(`retired ${old.key} — superseded by ${me.key}`);
       }
-      deliverText = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+      /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
+         message past the limit is left off (and said), so what is typed is what was measured. */
+      const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+      if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
+      deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
       needle = safeNeedle(deliverText);
     }
     // idle → deliver, then prove it in the target's own transcript
@@ -959,21 +1027,35 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
        can turn a short inline task into a multi-line one that must spill to a file.
        An explicit `model` wins over `tier`, matching the `spawn` wrapper
        (`[ -n "$model" ] && spawn_model="$model"`) — so a caller pinning an id is never
-       second-guessed, and only a bare `tier` is resolved. */
+       second-guessed. */
+    /* Set when the rung names the launcher's default (`judgment`): the operator's $CLAUDE_MODEL,
+       read by the pane's own shell, wins over the id, exactly as in the wrapper (#230). */
+    let envModelWins: PaneShell | undefined;
     let model = req.model;
-    if (!model && req.tier) {
+    /* A written tier is always put to the script, even beside a model that will win over it: the
+       wrapper refuses an unknown --tier before it looks at --model, and a rung nobody checked is a
+       rung dropped in silence. */
+    if (req.tier) {
       const r = resolveTier(req.tier);
       if ('error' in r) { markUndelivered(heldPath, req, r.error); return; }
-      model = r.model;                    // may be undefined — that is `judgment`
+      if (model) { /* the caller's pin stands */ }
+      else if (r.launcherDefault) {
+        model = r.model;
+        envModelWins = paneShellKind(process.platform, process.env.SHELL);
+        if (envModelWins === 'other') log(`spawn '${req.name}': this shell is not one whose syntax the App writes, so $CLAUDE_MODEL is not read; started on ${model}`);
+      } else {
+        model = r.model;                  // undefined only on a framework without --launch-model
+        if (r.note) log(`spawn '${req.name}': ${r.note}`);
+      }
     }
     if (needsConsultBlock(model, advisorModelFor(req.advisor, req.advisorRung))) {
       req = { ...req, task: (req.task || 'Start session') + '\n' + ADVISOR_CONSULT_BLOCK };   // canonical's block, verbatim
     }
-    /* On Windows the pane's shell is PowerShell, but buildSpawnCmd (shared pure core, POSIX
-       quoting) can only quote the inline prompt the POSIX way — which mangles an apostrophe in
-       PowerShell and corrupts the worker's first prompt. So route EVERY task through a temp file
-       on win32: the command becomes `claude --name X 'Read <file>…'` (no apostrophes to mangle)
-       and the worker reads the task verbatim. On POSIX, only long/multiline tasks spill, as before. */
+    /* On Windows the pane's shell is PowerShell. EVERY task goes through a temp file there: the
+       command becomes `claude --name X 'Read <file>…'` and the worker reads the task verbatim, with
+       nothing of the operator's text on the typed line. The line itself is quoted in the pane's
+       dialect (shell below): the file's path holds the Windows user name, which can carry a quote
+       (aios-app#253). On POSIX, only long/multiline tasks spill, as before. */
     if (needsTaskFile(req.task) || (process.platform === 'win32' && req.task)) {
       /* A PRIVATE file (privateRun: ~/.aios/run, never the shared /tmp), and a failed write is a
          dead letter. Falling back to typing the task inline brought back the Windows apostrophe
@@ -990,7 +1072,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     const c4 = contract4Args(req);
     if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
     const cmd = buildSpawnCmd(aios.shellSettings().claudeCmd, req.name, {
-      task: req.task || 'Start session', model, taskFile, addDirs, extraArgs: c4.args,
+      task: req.task || 'Start session', model, envModelWins, taskFile, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
     });
     // the first prompt the worker receives is bus-typed too — record exactly that text.
     recordTyped(taskFile ? taskFileInstruction(taskFile) : (req.task || 'Start session'), req.name, 'spawn');
@@ -998,7 +1080,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     // operator's screen, whatever busFocus said (operator-tested on 0.10.1).
     emit(win(), 'terminal', { name: req.name, cmd, background: true, ...where, group: req.group, color: req.groupColor, bus: true });
     if (req.groupNote) log(`spawn '${req.name}': ${req.groupNote}`);
-    log(`spawn '${req.name}'${req.group ? ` in group '${req.group}'` : ''}${req.task ? ' with task' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${req.tier && !req.model ? ` [tier ${req.tier} → ${model ?? 'default'}]` : model ? ` [model ${model}]` : ''}${taskFile ? ' (task via file)' : ''}`);
+    log(`spawn '${req.name}'${req.group ? ` in group '${req.group}'` : ''}${req.task ? ' with task' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${req.tier && !req.model ? ` [tier ${req.tier} → ${model ? (envModelWins && envModelWins !== 'other' ? `$CLAUDE_MODEL, else ${model}` : model) : 'default'}]` : model ? ` [model ${model}]` : ''}${taskFile ? ' (task via file)' : ''}`);
 }
 
 /**
@@ -1060,8 +1142,8 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
       const addDirs = launchAddDirs(heldPath, req);
       if (!addDirs) return;
       let taskFile: string | undefined;
-      /* Same Windows quoting rule as spawn: PowerShell mangles POSIX-quoted apostrophes, so
-         every prompt goes through a file there. */
+      /* Same Windows rule as spawn: every prompt goes through a file there, and the line is
+         quoted in the pane's dialect. */
       if (needsTaskFile(req.prompt) || (process.platform === 'win32' && req.prompt)) {
         try { taskFile = writeHandoffFile(`aios-resume-task-${req.name}.md`, req.prompt as string); }
         catch (e) {
@@ -1071,7 +1153,7 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
       }
       const c4 = contract4Args(req);
       if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
-      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, addDirs, extraArgs: c4.args });
+      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform) });
       if (req.prompt) recordTyped(taskFile ? taskFileInstruction(taskFile) : req.prompt, req.name, 'resume', req.from);
       // background: the new session opens as a tab with an activity mark; the operator's
       // current tab and keyboard focus stay where they are (setting `busFocus`).
@@ -1177,9 +1259,16 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
         return;
       }
       if (t) { try { process.kill(t.pid, 'SIGTERM'); } catch { /* already gone */ } }
-      emit(win(), 'closeByName', { name: t ? t.name : req.name });
-      log(`kill '${req.name}'${t ? `${renamed ? ` → renamed '${t.name}'` : ''} (pid ${t.pid})`
-        : ' — no live session has that name or was renamed from it; closed any pane of that name'}`);
+      const ask = `close-${process.pid}-${++closeAsks}`;
+      const w = win();
+      const windowOpen = !!w && !w.isDestroyed() && !w.webContents.isDestroyed();
+      /* The session id rides along (#261): a session the App adopted in a plain terminal tab carries a tab
+         name that is not the session's, so the name alone found nothing and its tab stayed. */
+      emit(w, 'closeByName', { name: t ? t.name : req.name, id: t ? t.sessionId : undefined, ask });
+      /* The request is settled when the window says what it did with the tabs: settleKill owns the
+         held file from here. */
+      void settleKill(heldPath, req, t ? { name: t.name, pid: t.pid, renamed: !!renamed } : undefined, windowOpen ? ask : undefined);
+      return;
     } else if (req.action === 'resume') {
       void resumeOrReveal(win, heldPath, req);
       return;              // resumeOrReveal owns the held file from here
@@ -1191,11 +1280,69 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
     } else {
       runSpawn(win, heldPath, req);
     }
-    /* One cleanup for every branch that did NOT already return — kill and spawn. The branches
-       that return (resume included, which hands its held file to runResume) clean up their own. */
+    /* One cleanup for every branch that did NOT already return: spawn, and a reveal. The branches
+       that return (kill, which hands its held file to settleKill; resume, to runResume) clean up their own. */
     try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
   } catch (e) {
     markUndelivered(heldPath, req, `${req.action} failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/**
+ * Finish a kill once the window has said what it did with the tabs.
+ *
+ * A kill is asked to do two things: end the session, and close its tab. The second used to be sent
+ * to the window and assumed: the log said "closed any pane of that name" whatever happened. For a
+ * session that had already ended it did nothing, because the tab a finished session leaves is
+ * renamed "<name> (ended)" and was looked up by the session's name. The window now closes those
+ * too, reports the count, and this says what happened:
+ *   · the session was live: it was signalled; the tabs closed are logged.
+ *   · no live session, and a tab it left was closed: done.
+ *   · no live session, and its tab was LEFT because a command is running in that shell: a dead
+ *     letter, with that reason. Closing an idle shell is what was asked; taking a running command
+ *     with it is not.
+ *   · no live session and no tab of that name: nothing to do, and the log says so.
+ */
+async function settleKill(
+  heldPath: string, req: BusRequest,
+  killed: { name: string; pid: number; renamed: boolean } | undefined,
+  /** Undefined when no window is open: there is no tab to close and nobody to wait for. */
+  ask: string | undefined,
+): Promise<void> {
+  /* The same sentences as Glass, so the bus log reads the same whichever surface took the request. */
+  const leftLine = (busy: BusyTab[]): string => {
+    const known = busy.filter((b) => b.shell && b.child);
+    const unknown = busy.length - known.length;
+    const parts: string[] = [];
+    if (known.length) parts.push(`left ${known.length} open because something is running in it (${known.map((b) => `shell ${b.shell} is running pid ${b.child}`).join('; ')})`);
+    if (unknown) parts.push(`left ${unknown} open because what is running in it could not be read`);
+    return parts.join('; ');
+  };
+  try {
+    const v = ask === undefined ? undefined : await awaitCloseVerdict(ask);
+    const who = `kill '${req.name}'`;
+    if (v?.refused) {
+      const why = `more than one terminal is named '${req.name}': none was closed`;
+      log(`${who}: ${killed ? `pid ${killed.pid} signalled; ` : 'no live session; '}${why}`);
+      if (!killed) { markUndelivered(heldPath, req, `no live session is named '${req.name}', and ${why}. Close the right one by hand`); return; }
+    } else if (killed) {
+      const tabs = v === undefined ? 'no window answered about its terminal'
+        : `closed ${v.closed} terminal(s)${v.busy.length ? `; ${leftLine(v.busy)}` : ''}`;
+      log(`${who}${killed.renamed ? ` → renamed '${killed.name}'` : ''} (pid ${killed.pid}); ${tabs}`);
+    } else if (v && v.closed > 0) {
+      log(`${who}: no live session; closed the terminal it left${v.closed > 1 ? ` (${v.closed})` : ''}${v.busy.length ? `; ${leftLine(v.busy)}` : ''}`);
+    } else if (v && v.busy.length > 0) {
+      log(`${who}: no live session; ${leftLine(v.busy)}`);
+      markUndelivered(heldPath, req, `no live session is named '${req.name}', and the terminal it left was not closed: ${leftLine(v.busy)}. Close it by hand when it is free`);
+      return;
+    } else {
+      log(v === undefined
+        ? `${who}: no live session, and no window answered about the terminal it may have left: nothing closed`
+        : `${who}: no live session and no terminal left by one: nothing to close`);
+    }
+    try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+  } catch (e) {
+    markUndelivered(heldPath, req, `kill failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -1229,7 +1376,7 @@ function claim(fsPath: string): { heldPath: string; req: BusRequest; at: number;
        untaken. The second is the one worth naming precisely — a sibling had its chance. */
     const why = tried.includes(myId)
       ? `handed back for a sibling ${Math.round(ageMs / 60000)} min ago and no other surface took it`
-      : `addressed to '${req.surface}' but unclaimed for ${Math.round(ageMs / 60000)} min`;
+      : unclaimedReason(String(req.surface), ageMs, addresseeRunning(String(req.surface), pidAlive));
     markUndelivered(fsPath, req, why);
     return undefined;
   }
@@ -1400,5 +1547,10 @@ export function initCommandBus(getWin: () => BrowserWindow | undefined, appVersi
   /* Periodically too, not only at startup (review should-fix 8): a hold left by a surface that died
      would otherwise block its target for the whole 24 h ceiling. canAdoptHold never takes a live one. */
   setInterval(() => adoptHolds(getWin, dir), 5 * 60 * 1000);
+  /* And the waiting `*.json` themselves, every minute (#218). A request this App skips because it
+     is addressed to another surface sends no further file event, so without this nothing asks
+     `claimVerdict` again and its `retire` is never reached. Same consume as the watcher: one set
+     of rules, and the claim is still one atomic rename. */
+  startInboxSweep(dir, (p) => consume(getWin, p));
   log(`watching ${dir} (contract ${INBOX_CONTRACT}, surface '${MY_SURFACE}')`);
 }
