@@ -47,9 +47,22 @@ export function byteLength(text: string): number {
   return Buffer.byteLength(text ?? '', 'utf8');
 }
 
-/** Does this prompt have to travel as a file? */
+/**
+ * C0 and C1 control characters, DEL included. A terminal's line editor acts on them as keys (Ctrl-U
+ * clears the line, a CR submits, Esc and Ctrl-C have their own meanings), so typed text holding one
+ * does not arrive as it was written. Text holding one is never typed: it travels as a file, or is
+ * refused.
+ */
+export const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Does this text hold a character that must never be typed (CONTROL_CHAR)? */
+export function hasControlChar(text: string | undefined): boolean {
+  return !!text && CONTROL_CHAR.test(text);
+}
+
+/** Does this prompt have to travel as a file? Too long to type whole, or holding a control character. */
 export function needsPointer(text: string): boolean {
-  return byteLength(text) > INLINE_LIMIT;
+  return byteLength(text) > INLINE_LIMIT || hasControlChar(text);
 }
 
 /**

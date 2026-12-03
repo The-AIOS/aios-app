@@ -159,6 +159,11 @@ contextBridge.exposeInMainWorld('glassShell', {
   /* The renderer tells the bus whether a send actually landed, so a request that
      cannot be delivered here is retired at once instead of waiting out a verification window. */
   busSendResult: (name: string, ok: boolean, reason: string): void => { ipcRenderer.send('bus:sendResult', { name, ok, reason }); },
+  /* What a `closeByName` actually did: how many tabs it closed, and how many it left because a command
+     is still running in their shell. The bus logs and settles the kill request on this, not on hope. */
+  busCloseResult: (ask: string, closed: number, busy: { shell: number; child: number }[], refused: boolean): void => { ipcRenderer.send('bus:closeResult', { ask, closed, busy, refused }); },
+  /** Pane handles → `{ shell, child }` (child 0: the shell is idle), or null when it cannot be told. */
+  ptyBusy: (paneIds: number[]): Promise<Record<number, { shell: number; child: number } | null>> => ipcRenderer.invoke('pty:busy', paneIds),
   /* #81 — the operator is writing in this session's pane: the bus holds its message (commandBus). */
   busComposing: (name: string, composing: boolean): void => { ipcRenderer.send('bus:composing', { name, composing }); },
   vaultRoot: (): Promise<string | null> => ipcRenderer.invoke('shell:vaultRoot'),
@@ -221,7 +226,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   rankPinnedModel: (pinned: string): Promise<string> => ipcRenderer.invoke('claude:rankPinnedModel', pinned),
   phase1Script: (): Promise<string> => ipcRenderer.invoke('aios:phase1'),
   trustDir: (dir: string): Promise<boolean> => ipcRenderer.invoke('aios:trustDir', dir),
-  prepareSetupCwd: (): Promise<string> => ipcRenderer.invoke('aios:prepareSetupCwd'),
+  prepareSetupCwd: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
   bannerScript: (m: { ok: string; okSub: string; fail: string; failSub: string }): Promise<string> => ipcRenderer.invoke('aios:banner', m),
   readiness: (): Promise<{ claude: boolean; framework: boolean; vault: boolean; signedIn: boolean; ready: boolean }> => ipcRenderer.invoke('aios:readiness'),
   addFrequent: (task: { label: string; kind: string; target: string; hint?: string; assignment?: string }): Promise<unknown[]> => ipcRenderer.invoke('aios:addFrequent', task),
@@ -236,6 +241,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   claudeLanguage: (): Promise<{ local: string | null; elsewhere: string | null; suggest: { value: string | null } | null }> => ipcRenderer.invoke('claude:language'),
   setClaudeLanguage: (v: string | null): Promise<boolean> => ipcRenderer.invoke('claude:setLanguage', v),
   aiosLists: (): Promise<{ agents: unknown[]; commands: unknown[]; skills: unknown[]; frequent: unknown[]; running: unknown[]; suggestions: unknown[] }> => ipcRenderer.invoke('aios:lists'),
+  aiosStampSuggestion: (raw: string): Promise<boolean> => ipcRenderer.invoke('aios:stampSuggestion', raw),
   fsIndex: (): Promise<{ name: string; path: string; root: string }[]> => ipcRenderer.invoke('fs:index'),
   aiosPlugins: (): Promise<{ catalog: unknown[]; installed: unknown[]; marketplaces: unknown[] }> => ipcRenderer.invoke('aios:plugins'),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url),
@@ -252,6 +258,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   setPrimaryIdentity: (name: string): Promise<{ ok: boolean; name: string; stale: boolean }> => ipcRenderer.invoke('shell:setPrimaryIdentity', name),
   accountsList: (): Promise<{ accounts: { email: string; label: string; note: string; state: string; current: boolean; canSwitch: boolean }[]; error: string }> => ipcRenderer.invoke('accounts:list'),
   accountsSwap: (email: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('accounts:swap', email),
+  /* #430: the framework's rotation setting (where the watcher rotates, on or off). null: this framework has none. */
+  rotationGet: (): Promise<unknown> => ipcRenderer.invoke('rotation:get'),
+  rotationSet: (change: { fiveHour?: number; sevenDay?: number; enabled?: boolean }): Promise<{ ok: boolean; setting: unknown; message: string }> => ipcRenderer.invoke('rotation:set', change),
   notesAdd: (name: string, note: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:add', name, note),
   notesDel: (name: string, index: number): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:del', name, index),
   fsGit: (): Promise<{ files: Record<string, string>; dirty: string[]; repos: string[]; slow: string[] }> => ipcRenderer.invoke('fs:git'),
