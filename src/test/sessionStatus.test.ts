@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { noteProgramStatus, effectiveSessions, forgetEndedSessions, clearProgramStatusForTests } from '../main/sessionStatus';
-import { isBlockedStatus } from '../core/attention';
+import { isBlockedStatus } from '@the-aios/core/attention';
 import { sessionsHoldAwake } from '../core/caffeinate';
 
 const b = (s: string) => Buffer.from(s, 'utf8').toString('base64');

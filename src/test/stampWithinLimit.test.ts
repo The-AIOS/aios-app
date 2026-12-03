@@ -6,8 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { stampAge } from '../core/sendQueue';
-import { needsPointer } from '../core/busPayload';
+import { stampAge } from '@the-aios/core/sendQueue';
+import { needsPointer } from '@the-aios/core/busPayload';
 
 test('the case is real: a 1000-byte message queued 10 minutes crosses the limit once stamped', () => {
   const raw = 'x'.repeat(1000);

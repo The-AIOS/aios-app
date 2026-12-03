@@ -1,4 +1,4 @@
-import { hasControlChar } from '../core/busPayload';
+import { hasControlChar } from '@the-aios/core/busPayload';
 
 /**
  * The line pty:run types for a command, or null when it must not be typed. A long command is spilled
