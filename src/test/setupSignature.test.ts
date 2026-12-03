@@ -105,7 +105,11 @@ test('the release lane and the Windows CI lane ask Windows about both scripts (v
     assert.match(y, /- name: The setup scripts carry our signature\n[\s\S]*?\$want = 'FB5094ACEA1A03FB3D2CB1C6D560409B4CE17185'[\s\S]*?Get-AuthenticodeSignature[\s\S]*?SignerCertificate\.Thumbprint -ne \$want/, wf);
   }
   const rel = read('.github/workflows/release-windows.yml');
-  assert.ok(rel.includes(`$want = '${SETUP_SIGNER_THUMBPRINT}'`), 'the lane pins the same thumbprint as the App');
+  const pins = rel.match(/\$want = '([0-9A-F]{40})'/g) || [];
+  assert.equal(pins.length, 2, 'both lane steps (before packing, and the packed copies) pin a thumbprint');
+  for (const pin of pins) assert.equal(pin, `$want = '${SETUP_SIGNER_THUMBPRINT}'`, 'every lane step pins the App\'s thumbprint');
+  const ci = read('.github/workflows/ci.yml').match(/\$want = '([0-9A-F]{40})'/g) || [];
+  assert.deepEqual(ci, [`$want = '${SETUP_SIGNER_THUMBPRINT}'`], 'and the PR lane too');
   assert.ok(rel.indexOf('- name: The setup scripts carry our signature') < rel.indexOf('- name: Build nsis installer'),
     'checked before the installer is packed');
   assert.match(rel, /app\.asar\.unpacked\\scripts\\setup/, 'and the copies inside the packed tree');

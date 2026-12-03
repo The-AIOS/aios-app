@@ -13,6 +13,7 @@ import { routineRows, type RoutineRow } from '../core/routineHealth';
 import { runDir, writePrivateFile } from './privateRun';
 import { SETUP_EXECUTION_POLICY, SIGNED_SETUP_SCRIPTS, authenticodeSnippet, parseAuthenticode, setupSignatureVerdict, setupPolicyBlocks, type SetupSignatureVerdict } from '../core/setupSignature';
 import * as fs from 'fs';
+import * as crypto from 'crypto';
 import * as os from 'os';
 import {
   CLAUDE_KEYS, BUILTIN_OUTPUT_STYLES, readStore, writeStore, readValue, coerce, setAt, isSet, seedableKeys,
@@ -3991,11 +3992,13 @@ function setupScriptPath(file: string): string {
  */
 /* ── #265: the App's own setup scripts run only with OUR signature ──
    Windows is asked (Get-AuthenticodeSignature) about the very file that will run: Valid AND the pinned thumbprint
-   (core/setupSignature). The verdict is kept per file until its size or mtime changes, so a doctor run asks once and an
-   edited or replaced file is asked again. A refusal is said in words (lastSetupRefusal) and the file is never run. */
+   (core/setupSignature). The verdict is kept per file until its bytes change (sha256 in the key, not only size and
+   mtime, which a writer can keep), so a doctor run asks once and an edited or replaced file is asked again. A refusal is said in words (lastSetupRefusal) and the file is never run. */
 const setupSigCache = new Map<string, { key: string; v: SetupSignatureVerdict }>();
 let lastSetupRefusal = '';
-function sigKey(p: string): string { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return ''; } }
+function sigKey(p: string): string {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; }
+}
 function noteVerdict(file: string, p: string, key: string, v: SetupSignatureVerdict): string {
   if (v !== 'unknown' && key) setupSigCache.set(p, { key, v });
   if (v === 'ok') return p;

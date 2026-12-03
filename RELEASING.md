@@ -62,7 +62,9 @@ Setup on Windows, and the Windows CI lane fails the PR first.
   node scripts/sign-setup-scripts.mjs
   ```
 
-  Java 11 or later on PATH. Two signings from the eSigner plan per run. Commit both files as they are: `.gitattributes`
+  Java 11 or later on PATH. Two signings from the eSigner plan per run. The eSigner password and TOTP secret reach
+  CodeSignTool as command-line arguments: never printed, but visible to `ps` from any local account while it runs, so
+  run it only on your own single-user machine. Commit both files as they are: `.gitattributes`
   keeps their bytes (no line-ending conversion).
 - **The release lane verifies, never signs:** "The setup scripts carry our signature" runs before the installer is
   packed, and again on the copies inside the packed tree.
