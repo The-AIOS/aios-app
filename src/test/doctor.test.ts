@@ -274,7 +274,7 @@ test('repairCheck: unknown id → null; un-repairable id → honest re-run, no c
   assert.equal(rerun!.id, 'personalized');
 });
 
-test('the phase 1 script is handed out as a REAL path, never one inside app.asar', () => {
+test('the phase 1 script is handed out as a REAL path, never one inside app.asar', async () => {
   /* app.asar is an archive. Node's fs is shimmed to read inside it, so statSync happily
      confirmed the script existed and the path looked fine — but handed to a real `bash` the OS
      answered "Not a directory" and the one button a newcomer must be able to press did nothing.
@@ -285,7 +285,10 @@ test('the phase 1 script is handed out as a REAL path, never one inside app.asar
   assert.match(src, /writePrivateFile\(dir, file, body, 0o700\)/, 'materialised as a private, executable run file (privateRun)');
   assert.match(src, /!p\.includes\('app\.asar' \+ path\.sep\)/, 'never return an in-archive path');
   // and the returned path, in dev, must be executable by bash right now
-  const handed = aios.phase1Script();
+  const got = await aios.phase1Script();
+  /* #265: on Windows a script without our signature is refused in words, never handed out. */
+  assert.equal(typeof got, 'string', `refused: ${JSON.stringify(got)}`);
+  const handed = got as string;
   /* Windows hands out a ready-to-run PowerShell INVOCATION rather than a bare path: there is no
      `bash` for the caller to prefix it with, and a bare .ps1 path is not universally runnable
      under the default execution policy. The invariant underneath is identical on both — whatever
@@ -294,7 +297,7 @@ test('the phase 1 script is handed out as a REAL path, never one inside app.asar
     ? (/-File '(.+)'$/.exec(handed)?.[1] ?? '')
     : handed;
   if (process.platform === 'win32') {
-    assert.match(handed, /^powershell -NoProfile -ExecutionPolicy Bypass -File '.*phase1-prerequisites\.ps1'$/, `unusable invocation: ${handed}`);
+    assert.match(handed, /^powershell -NoProfile -ExecutionPolicy RemoteSigned -File '.*phase1-prerequisites\.ps1'$/, `unusable invocation: ${handed}`);
   }
   assert.ok(p && !p.includes('app.asar' + require('path').sep), `unusable script path: ${p}`);
   assert.ok(fs.statSync(p).isFile());
@@ -457,7 +460,7 @@ test('installToolCmd hands out a runnable invocation of a real script on this ma
   const cmd = aios.installToolCmd('gh', 'gh auth login --web --git-protocol https');
   assert.ok(cmd, 'the dev tree carries the installer, so there must be a command');
   if (process.platform === 'win32') {
-    assert.match(cmd!, /^powershell -NoProfile -ExecutionPolicy Bypass -File '.*install-tool\.ps1' -Tool gh -Then 'gh auth login --web --git-protocol https'$/);
+    assert.match(cmd!, /^powershell -NoProfile -ExecutionPolicy RemoteSigned -File '.*install-tool\.ps1' -Tool gh -Then 'gh auth login --web --git-protocol https'$/);
   } else {
     assert.match(cmd!, /^bash '.*install-tool\.sh' gh --then 'gh auth login --web --git-protocol https'$/);
   }
@@ -498,7 +501,7 @@ test('install-tool.ps1 parses and plans every tool', { skip: process.platform !=
     "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('scripts/setup/install-tool.ps1',[ref]$null,[ref]$e); if($e){'ERR'}else{'OK'}"], { encoding: 'utf8' });
   assert.match(parse, /OK/);
   for (const tool of LADDER_TOOLS) {
-    const out: string = cp.execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/setup/install-tool.ps1', '-Tool', tool, '-Plan'], { encoding: 'utf8', timeout: 60000 });
+    const out: string = cp.execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', 'scripts/setup/install-tool.ps1', '-Tool', tool, '-Plan'], { encoding: 'utf8', timeout: 60000 });
     assert.match(out, /^\s+1\. \w+ - /m, `${tool}: no rungs listed`);
     assert.match(out, /^\s+page: https:\/\//m, `${tool}: no download page to end on`);
   }

@@ -14926,6 +14926,8 @@ function openSetupTab() {
             tickInstallClock();
           } else mkBtn(acts, t('setup.phase1'), async () => {
             const script = await window.glassShell.phase1Script().catch(() => '');
+            /* #265: Windows runs the setup scripts only with our signature; a refusal comes back as words, never run. */
+            if (script && typeof script === 'object') { toast(String(script.refused || t('setup.phase1Missing'))); return; }
             if (!script) { toast(t('setup.phase1Missing')); return; }
             // win32: phase1Script() already returns a full `powershell … -File '…ps1'` invocation,
             // so run it as-is; POSIX gets the .sh path run through bash.

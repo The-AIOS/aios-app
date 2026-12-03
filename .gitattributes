@@ -24,3 +24,8 @@
 *.ico   binary
 *.png   binary
 *.plist binary
+
+# #265: the App's two PowerShell setup scripts are committed SIGNED. An Authenticode signature covers the exact bytes
+# (the signature block itself is CRLF), so git must never convert their line endings in either direction.
+scripts/setup/phase1-prerequisites.ps1 -text
+scripts/setup/install-tool.ps1 -text
