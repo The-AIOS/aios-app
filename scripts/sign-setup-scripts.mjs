@@ -55,7 +55,8 @@ for (const rel of FILES) {
   }
   const after = readFileSync(file, 'utf8');
   if (!BLOCK.test(after)) die(`${rel} has no signature block after signing: do not commit it`);
-  if (body(after).replace(/\r\n/g, '\n') !== before.replace(/\r\n/g, '\n')) die(`${rel}: the content above the signature changed while signing`);
+  const same = (t) => t.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd();   // a BOM or CRLF the signer adds is not a content change
+  if (same(body(after)) !== same(before)) die(`${rel}: the content above the signature changed while signing: do not commit it`);
   console.log(`signed ${rel} (content ${sha(before)})`);
 }
 console.log('Commit both files as they are now (.gitattributes keeps their bytes); the Windows CI asks Windows on the PR.');
