@@ -53,7 +53,7 @@ export function watchesForTrust(cmd: string | undefined): boolean {
 /** The reason written into the dead letter and shown to the operator. One sentence of what, one of how. */
 export function trustBlockedReason(name: string): string {
   return `'${name}' is waiting on Claude Code's question about trusting its task folder, so it has not started. `
-    + 'Answer it in that tab. To stop the question for every later spawn, trust ~/.aios/run once: run `cd ~/.aios/run && claude`, choose Yes, then /exit.';
+    + 'Answer it in that tab. To stop the question for every later spawn, trust ~/.aios/run once: run `cd ~/.aios/run; claude`, choose Yes, then /exit.';
 }
 
 /**
