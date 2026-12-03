@@ -28,6 +28,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GLIBC_CEILING, cmpVersion, maxGlibcOfFile } from './glibc.mjs';
+import { bundleArchs, canRunNatively, missingSlices, parseLipoArchs, ptyDirsFor } from './macArch.mjs';
 
 const HELPERS = ['', ' (GPU)', ' (Renderer)', ' (Plugin)'];
 /* How long the packaged --smoke may run before the harness gives up on it. The fast gates take well
@@ -50,7 +51,10 @@ const killTree = (p) => { try { process.kill(process.platform === 'win32' ? p.pi
  *   AIOS_SMOKE_CHAT=1 the app itself turns a skip into a failure; here it is reported either way.
  */
 function chatGateLines(out) {
-  const lines = out.split('\n').map((l) => l.trim()).filter((l) => /^shell-smoke: chat (assets|view) (OK|SKIPPED|FAILED)/.test(l));
+  /* The fast gates' time against their ceiling rides along: it is the number that says whether a slower
+     CPU (an Intel Mac, #303) still fits, and a pass that hides it cannot answer that. */
+  const lines = out.split('\n').map((l) => l.trim())
+    .filter((l) => /^shell-smoke: (chat (assets|view) (OK|SKIPPED|FAILED)|fast gates took|FAIL — the fast gates)/.test(l));
   const assets = lines.some((l) => /^shell-smoke: chat assets OK/.test(l));
   const view = lines.some((l) => /^shell-smoke: chat view OK/.test(l)) ? 'ran' : lines.some((l) => /^shell-smoke: chat view SKIPPED/.test(l)) ? 'skipped' : 'absent';
   return { lines, assets, view };
@@ -121,7 +125,7 @@ function bundles() {
   if (!fs.existsSync(dist)) return [];
   const out = [];
   for (const d of fs.readdirSync(dist)) {
-    if (!/^mac/.test(d)) continue;                       // mac-arm64, mac-x64, mac (universal)
+    if (!/^mac/.test(d)) continue;                       // mac-arm64, mac (x64), mac-universal
     const dir = path.join(dist, d);
     for (const a of fs.readdirSync(dir)) if (a.endsWith('.app')) out.push(path.join(dir, a));
   }
@@ -176,14 +180,50 @@ function checkStatic(app) {
   return true;
 }
 
+/**
+ * Every CPU the app runs on must find a terminal it can load. A process loads node-pty's native
+ * module from the first of node-pty's own folders that has one (macArch.ptyDirsFor), so for each
+ * slice of the main executable that file — and the spawn-helper beside it, which node-pty execs for
+ * every terminal — must contain that slice. Measured on an unsigned build: an x64 bundle loads an
+ * x86_64 build/Release/pty.node and also carries an arm64-only prebuild nobody loads; a universal
+ * bundle whose loaded module lacked one slice would boot on that CPU with every terminal dead. (#303)
+ */
+function checkNativeArchs(app) {
+  const label = path.basename(path.dirname(app));
+  const archs = bundleArchs(app);
+  if (!archs.length) return fail(`${label}: cannot read the main executable's architecture (lipo -archs)`);
+  const pty = path.join(app, 'Contents/Resources/app.asar.unpacked/node_modules/node-pty');
+  const lipo = (f) => { try { return parseLipoArchs(execFileSync('lipo', ['-archs', f], { encoding: 'utf8' })); } catch { return []; } };
+  for (const slice of archs) {
+    const dir = ptyDirsFor(slice).map((d) => path.join(pty, d)).find((d) => fs.existsSync(path.join(d, 'pty.node')));
+    if (!dir) return fail(`${label}: no node-pty pty.node a ${slice} process would load — every terminal is dead on that CPU`);
+    for (const f of ['pty.node', 'spawn-helper']) {
+      const miss = missingSlices([slice], lipo(path.join(dir, f)));
+      if (miss.length) {
+        return fail(`${label}: ${path.relative(pty, path.join(dir, f))} lacks ${slice}, and a ${slice} process loads it — every terminal is dead on that CPU`);
+      }
+    }
+  }
+  ok(`${label}: ${archs.join('+')} — node-pty loads a matching pty.node and spawn-helper for every slice`);
+  return true;
+}
+
 /** Run the PACKAGED binary's own smoke gate. */
 function checkLive(app) {
   const exe = plist(app, 'CFBundleExecutable') || 'AIOS';
   const bin = path.join(app, 'Contents/MacOS', exe);
   const arch = execFileSync('uname', ['-m'], { encoding: 'utf8' }).trim();
-  // an arm64 host cannot execute an x64 bundle's smoke gate without Rosetta; skip honestly
-  const isThis = path.dirname(app).includes(arch) || !/mac-(arm64|x64)/.test(path.dirname(app));
-  if (!isThis) { console.log(`verify-package: – ${path.basename(path.dirname(app))}: skipped (not ${arch})`); return Promise.resolve(true); }
+  /* Only a bundle this machine runs NATIVELY gets its live smoke: under Rosetta an x64 build is slow
+     enough to trip the smoke's own time ceiling, which would fail a healthy build. Which CPU the
+     bundle is for comes from its Mach-O header — electron-builder writes x64 to plain dist/mac/, so
+     the folder name said "native" for an x64 bundle on an Apple-silicon runner (#303). A universal
+     bundle contains this machine's slice and runs natively. The skip is printed, never silent; the
+     x64 bundle's own smoke runs on an Intel runner (ci.yml, mac-intel). */
+  const archs = bundleArchs(app);
+  if (!canRunNatively(archs, arch)) {
+    console.log(`verify-package: – ${path.basename(path.dirname(app))}: live smoke skipped (bundle is ${archs.join('+') || 'unreadable'}, this machine is ${arch})`);
+    return Promise.resolve(true);
+  }
 
   return new Promise((resolve) => {
     const p = spawn(bin, ['--smoke'], {
@@ -461,6 +501,7 @@ if (process.platform === 'darwin') {
     process.exit(1);
   }
   for (const app of apps) checkStatic(app);
+  for (const app of apps) checkNativeArchs(app);
   for (const app of apps) checkNoTests(path.join(app, 'Contents/Resources/app.asar'), path.basename(path.dirname(app)));
   for (const app of apps) await checkLive(app);
 } else if (process.platform === 'linux') {
