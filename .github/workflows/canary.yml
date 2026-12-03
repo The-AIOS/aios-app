@@ -7,7 +7,7 @@ name: Canary
 #
 # arm64-only, deliberately: the target tester's machine is Apple Silicon, and a
 # single arch roughly halves build + notarize time. Release builds ship whatever
-# package.json's build.mac.target lists (arm64 today; Intel is #303).
+# package.json's build.mac.target lists: a universal build since #303.
 #
 # Uses the same Apple secrets as release.yml, from the `release` environment, which
 # admits only main and v* tags — so a branch build is a local one (RELEASING.md, Path A).

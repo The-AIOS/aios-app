@@ -14,12 +14,13 @@ a terminal.
 
 | | |
 |---|---|
-| **macOS** (Apple Silicon, macOS 12+) | [AIOS-arm64.dmg](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) |
+| **macOS** (Apple Silicon and Intel, macOS 12+) | [Download for Mac](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) <!-- The installer is AIOS-universal.dmg; each release also attaches it as AIOS-arm64.dmg, so this link works before and after the first universal release (RELEASING.md › Download names). Point it at AIOS-universal.dmg once a published release carries that file. --> |
 | **Windows** (x64) | [AIOS-x64.exe](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x64.exe) |
 | **Linux** (x86_64) | [AIOS-x86_64.AppImage](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x86_64.AppImage) · [AIOS-amd64.deb](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-amd64.deb) |
 
 **macOS:** signed with a Developer ID, notarized by Apple, and stapled, so it opens on first
-launch with no warning. On an Intel Mac? Open an issue; the build is one flag away.
+launch with no warning. One installer runs on both Apple Silicon and Intel Macs (a universal
+build); releases up to 0.18.1 were Apple Silicon only.
 
 **Windows:** the installer is code-signed (publisher **Pulsar Labs**). Each new version starts with
 no download history, so SmartScreen may still show *"Windows protected your PC"* the first time:

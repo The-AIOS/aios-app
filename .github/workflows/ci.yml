@@ -230,7 +230,8 @@ jobs:
     # (measured, three runs out of three) — so the only honest place to run it is a real x64 runner.
     #
     # It measures before anything ships: unit tests (pty round-trips included) on native x64, the
-    # smoke from source, then an unsigned x64 bundle through verify-package. Both smokes print how
+    # smoke from source, then the universal bundle the release builds, through verify-package (which
+    # runs its x64 slice natively here) and the update-feed gate. Both smokes print how
     # much of the 25 s ceiling they used; that number is what decides whether Intel needs more.
     #
     # Unsigned on purpose: PR runners get no signing identity, and signing proves nothing about the
@@ -277,21 +278,29 @@ jobs:
           GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
           AIOS_SMOKE_STRICT: '1'
 
-      # --x64 overrides build.mac's arch for this run only; what ships is still decided by
-      # package.json. identity=null skips signing (there is none here) and so notarization.
-      - name: Build an unsigned x64 bundle and verify the packaged tree (native arch check + live smoke)
+      # The SAME targets the release builds (package.json's build.mac: universal dmg + zip), so the
+      # x64 slice that runs here is the one Intel users get. identity=null skips signing (there is none
+      # on a PR runner) and so notarization; nothing else differs from release.yml's build.
+      - name: Build the universal bundle as the release does, unsigned, and verify it (x64 slice, native)
         run: |
-          npx electron-builder --mac dmg zip --x64 --publish never -c.mac.identity=null -c.mac.notarize=false
+          npx electron-builder --mac --publish never -c.mac.identity=null -c.mac.notarize=false
           npm run verify:package
         env:
           GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
           AIOS_SMOKE_STRICT: '1'
 
-      - name: Keep the unsigned x64 build for a tester with an Intel Mac (7 days)
+      # The feed this build wrote, through the same gate the release runs: an Intel Mac and an
+      # Apple-silicon Mac must each find a zip they will take.
+      - name: Is the macOS update feed usable on both CPUs?
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          node scripts/assert-release-assets.mjs --tag "$TAG" --platform darwin --local
+
+      - name: Keep the unsigned universal build for a tester with an Intel Mac (7 days)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mac-x64-unsigned
+          name: mac-universal-unsigned
           path: |
             dist/*.dmg
             dist/latest-mac.yml

@@ -162,6 +162,40 @@ and one branch per open PR.
   separate rolling `-latest` release: that is a Tauri-updater idiom; the
   electron-native shape is simpler and correct.
 
+## One Mac build for both CPUs — and the download names (#303)
+
+The Mac build is **universal**: one `AIOS.app` holding an arm64 and an x86_64 slice, so the same
+installer runs on Apple Silicon and on Intel. `build.mac.target` lists `universal` for the dmg and
+the zip; electron-builder builds each architecture and merges them with `lipo`.
+
+- **Files:** `AIOS-universal.dmg` (install) and `AIOS-universal.zip` (update), about 223 MB each
+  against 125 MB for the old arm64-only build.
+- **Never put `arm64` in the name of a file the feed lists.** electron-updater's `MacUpdater` drops
+  every file with `arm64` in its name on an Intel Mac. On an Apple-silicon Mac it keeps *only* those,
+  when there are any. Either way, a wrongly named file breaks somebody's update. The feed gate
+  (`src/core/releaseAssets.ts`) checks both CPUs against what `latest-mac.yml` lists.
+- **Download names.** Up to 0.18.1 the installer was `AIOS-arm64.dmg`, and old links point at
+  `releases/latest/download/AIOS-arm64.dmg`. `release.yml` therefore attaches the universal dmg a
+  second time under that name. It is install-only: it is copied after electron-builder writes
+  `latest-mac.yml`, and the step fails if the feed ever names it. Keep it until the README, the site
+  and anything else that is ours links to `AIOS-universal.dmg`, and for a few releases after that
+  for links we don't control. Dropping it later means removing that one step. Old links then 404.
+- **Existing arm64 users** take the universal zip on their next update: with no arm64-named zip in
+  the feed, `MacUpdater` falls back to the others. It is a full download. That is not new, because
+  the release attaches no `*.zip.blockmap`, so every Mac update has always been a full download
+  (`MacUpdater` falls back when the blockmap is missing).
+- **Native module.** node-pty's prebuilt binaries (`prebuilds/darwin-*`) and `electron-rebuild`'s
+  copy (`bin/`) stay out of the package. They are single-architecture files identical in both
+  slices, which the merge refuses, and node-pty loads `build/Release`, which electron-builder
+  rebuilds per architecture and merges. `verify-package` checks that each slice finds a `pty.node`
+  and a `spawn-helper` it can load.
+- **Where each slice is tested.** The release runs on Apple silicon, so its packaged smoke runs the
+  arm64 slice. The x64 slice is smoked natively by `ci.yml` › `mac-intel` on every PR, on
+  `macos-15-intel`. GitHub's Intel macOS runners end with that image, in fall 2027. Without one,
+  nothing tests Intel, and that is the signal to go back to arm64-only.
+- **Signing and notarization** cover one bigger bundle: every Mach-O is now fat. That means one
+  notarization upload of about 223 MB instead of 125 MB, inside the job's 60-minute limit.
+
 ## Canary — a signed build without cutting a version
 
 `.github/workflows/canary.yml` (manual `workflow_dispatch`) builds a **signed +

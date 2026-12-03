@@ -234,18 +234,26 @@ export function assertReleaseAssets(input: AssertInput): AssertResult {
      MacUpdater drops every file with "arm64" in its name on an Intel Mac. It only matters once the
      build ships Intel, so the build config decides — no switch to remember to flip. (#303) */
   if (platform === 'darwin') {
-    const zips = m.urls.filter((u) => ext(u, feed.updatable));
+    /* MacUpdater filters the WHOLE files[] list by architecture first, and only then looks for a zip
+       in what is left. So the order matters: an arm64-named dmg in the feed (say, an old-name alias of
+       a universal installer) leaves an Apple-silicon Mac with that dmg and no zip at all. */
+    const zipIn = (files: string[]): string | undefined => files.find((u) => ext(u, feed.updatable));
     const archs = input.macArchs ?? [];
-    const intel = macUpdateFiles(zips, false);
+    const intel = zipIn(macUpdateFiles(m.urls, false));
+    const apple = zipIn(macUpdateFiles(m.urls, true));
     const shipsIntel = archs.includes('x64') || archs.includes('universal');
+    if (!apple) {
+      errors.push(`${feed.manifest} offers an Apple-silicon Mac no zip once ${feed.updater} keeps only the files `
+        + `with "arm64" in their name (${macUpdateFiles(m.urls, true).join(', ') || 'none'}) — every arm64 client's update fails`);
+    }
     if (!shipsIntel) {
       checks.push(`Intel Macs are not served: build.mac targets ${archs.join(', ') || 'arm64'} only`);
-    } else if (!intel.length) {
+    } else if (!intel) {
       errors.push(`build.mac targets ${archs.join(', ')}, but ${feed.manifest} offers an Intel Mac no zip `
-        + `(${zips.join(', ') || 'none'}): ${feed.updater} drops every file with "arm64" in its name there, `
+        + `(${m.urls.join(', ') || 'none'}): ${feed.updater} drops every file with "arm64" in its name there, `
         + `so Intel clients would never update`);
-    } else {
-      checks.push(`an Intel Mac's ${feed.updater} takes "${intel[0]}"; an Apple-silicon Mac's takes "${macUpdateFiles(zips, true)[0]}"`);
+    } else if (apple) {
+      checks.push(`an Intel Mac's ${feed.updater} takes "${intel}"; an Apple-silicon Mac's takes "${apple}"`);
     }
   }
 
