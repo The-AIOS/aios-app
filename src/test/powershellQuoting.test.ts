@@ -36,7 +36,7 @@ const SID = '0f0e8d1c-0000-4000-8000-000000000000';
 /* aios-glass#59 adds this file to Glass's src/core, and `npm run sync-core` copies Glass's core here.
    The two must stay the same bytes, or the surfaces quote differently again. If it changes in review
    there, this pin fails until the same bytes land here (and the pin in both repos moves together). */
-const SPAWN_SHELL_SHA = 'd8609f769fb201b1';
+const SPAWN_SHELL_SHA = 'c97251f198f76edd';   // aios-glass#62: typedShellFor takes the terminal's shell (optional; WSL is not Git Bash); splitsAsNativeArg, the platform optional
 test('core/spawnShell.ts is byte-identical to the one Glass types with', () => {
   const sha = crypto.createHash('sha256').update(fs.readFileSync('src/core/spawnShell.ts')).digest('hex').slice(0, 16);
   assert.equal(sha, SPAWN_SHELL_SHA, 'core/spawnShell.ts changed. It is shared with aios-glass: make the same edit there and move SPAWN_SHELL_SHA in both.');
@@ -97,8 +97,9 @@ test('wiring: no PowerShell quoter of its own is left in main — setup and the 
   assert.match(aios, /function psq\(s: string\): string \{\s*return quoteFor\(String\(s\), 'powershell'\);\s*\}/);
   assert.match(aios, /function shq\(p: string\): string \{\s*return quoteFor\(String\(p\), 'posix'\);\s*\}/);
   assert.match(code('src/main/main.ts'), /return `& \$\{quoteFor\(file, 'powershell'\)\}`;/, 'the spilled .ps1 path holds the user name too');
-  /* The Obsidian repair line is typed into a pane too (Setup's repair button), and the vault path holds the user name. */
-  assert.match(aios, /mcp-obsidian@latest \$\{process\.platform === 'win32' \? psq\(v\) : shq\(v\)\}/);
+  /* The Obsidian repair line is typed into a pane too (Setup's repair button), and the vault path holds the user name.
+     Since #255 it is built from the framework's pinned manifest, every token quoted by the one rule (moved, not dropped). */
+  assert.match(aios, /mcp add obsidian -- \$\{\[reg\.command, \.\.\.reg\.args\]\.map\(\(a\) => quoteFor\(a, typedShellFor\(process\.platform\)\)\)\.join\(' '\)\}/);
   /* Any hand-rolled doubler: `.replace(…, "''")`, `.replaceAll("'", '\'\'')`, a template `''`, whatever the spelling. */
   const doubler = /\.replace(?:All)?\([^)]*,\s*(?:"''"|`''`|'\\'\\'')\s*\)/;
   for (const f of ['src/main/aios.ts', 'src/main/main.ts', 'src/main/commandBus.ts', 'src/core/commandBus.ts', 'renderer/app.js']) {

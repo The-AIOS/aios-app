@@ -1,8 +1,10 @@
+import { expandHome, isFrameworkRemote, originUrl } from '../core/homePath';
 import { freshness, parseLsRemote } from '../core/freshness';
-import { quoteFor } from '../core/spawnShell';
+import { quoteFor, typedShellFor } from '../core/spawnShell';
+import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '../core/nudgeCommand';
 import { asksToPlan } from '../core/dayPlanned';
-import { hookCandidates } from '../core/hookPaths';
+import { hookCandidates, findHook } from '../core/hookPaths';
 import { lidModeOf, type LidMode } from '../core/lidAwake';
 import { inScope, busNamesFrom, type SessionScope } from '../core/sessionScope';
 import { identityNamesIn } from '../core/sessionName';
@@ -18,8 +20,9 @@ import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { resolveBash } from './resolveBash';
+import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
-import { readSwapRule, swapOffer, type SwapRule, type SwapOffer } from './swapOffer';
+import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
 import { ttlMemo } from '../core/memo';
 import { backgroundScan } from '../core/backgroundScan';
@@ -55,8 +58,21 @@ export function frameworkRoot(): string | undefined {
   // Settings wins because it is the surface they can actually reach; the env var stays
   // for scripted/CI runs. Read lazily each call, so editing the row takes effect without
   // a restart for everything that resolves paths on demand.
-  const configured = storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios');
-  try { return fs.realpathSync(configured); } catch { return undefined; }
+  /* #208: `~/dev/aios` is the same folder here as in Setup (core/homePath). */
+  try { return fs.realpathSync(frameworkTarget()); } catch { return undefined; }
+}
+
+/** The folder the framework is meant to be in, whether or not it exists yet: what the operator set,
+ *  the env override, or ~/aios. frameworkRoot() is this folder once it exists. */
+export function frameworkTarget(): string {
+  const configured = expandHome(storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH || path.join(os.homedir(), 'aios'), os.homedir());
+  return configured;
+}
+
+/** A path under the home folder written from `~`, as the operator typed it in Settings. */
+function tildeHome(p: string): string {
+  const h = os.homedir();
+  return p === h || p.startsWith(h + path.sep) ? '~' + p.slice(h.length) : p;
 }
 
 /**
@@ -89,11 +105,14 @@ export function setFrameworkPath(value: string): void {
 }
 
 /** What Settings shows in the row: the override if set, else where we resolved to. */
-export function frameworkPathSetting(): { value: string; resolved: string; source: 'setting' | 'env' | 'default' } {
+export function frameworkPathSetting(): { value: string; resolved: string; shown: string; source: 'setting' | 'env' | 'default' } {
   const stored = storedFrameworkPath();
+  const resolved = frameworkRoot() || '';
   return {
     value: stored,
-    resolved: frameworkRoot() || '',
+    resolved,
+    /* What the Settings row says: the framework's folder, or where Setup will put it while it does not exist yet. */
+    shown: tildeHome(resolved || frameworkTarget()),
     source: stored ? 'setting' : process.env.GLASS_FRAMEWORK_PATH ? 'env' : 'default',
   };
 }
@@ -1418,6 +1437,33 @@ export function swapOfferNow(fiveHour: number, sevenDay: number): SwapOffer & { 
   return { ...o, ruleKnown: !!rule, accounts: rows.length };
 }
 
+/* The stored rotation setting (#430), from the same answer as the rows. null: the framework does not send it, and so has
+   no `rotation` command to send it to either. */
+let rotationCache: RotationSetting | null = null;
+/* Bumped by every write to the setting. An `--availability` answer started before a write is older than it and must not put
+   the old numbers back into the caches (review: the swap button would then follow the old threshold for up to a minute). */
+let rotationEpoch = 0;
+
+/** The rotation setting in force, asked fresh, or null when this framework has none. */
+export async function rotationSetting(): Promise<RotationSetting | null> {
+  await anthropicAccounts().catch(() => undefined);
+  return rotationCache;
+}
+
+/** Change the rotation setting through the framework's own command; the App writes nothing itself. */
+export async function setRotation(change: RotationChange): Promise<{ ok: boolean; setting: RotationSetting | null; message: string }> {
+  const built = rotationSetArgs(change, rotationCache);
+  if ('error' in built) return { ok: false, setting: rotationCache, message: built.error };
+  const ans = await runIdentity(['rotation', '--set', ...built.args]);
+  /* The script's own words name files and paths: they go to the log, and the screen says only that it failed. */
+  if (!ans.ok) { console.warn('[rotation] rotation --set failed:', ans.message); return { ok: false, setting: rotationCache, message: ans.message }; }
+  const next = readRotationAnswer(ans.out);
+  rotationEpoch++;
+  if (next) rotationCache = next;
+  swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
+  return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
+}
+
 export async function anthropicAccounts(): Promise<AccountsAnswer> {
   const r = frameworkRoot();
   if (!r) return { accounts: [], error: '' };
@@ -1427,15 +1473,17 @@ export async function anthropicAccounts(): Promise<AccountsAnswer> {
   /* Checked by file and never by trying: an older script reads an unknown flag as an email to
      switch to, and captures the seat on the way. */
   if (fs.existsSync(path.join(r, 'hooks', 'claude-identity', '_accounts.py'))) {
+    const epoch = rotationEpoch;
     const ans = await runIdentity(['switch', '--availability']);
     rows = ans.ok ? parseAvailability(ans.out) : null;
     /* A malformed list must be seen. It never falls back to USER.md, which may be older. */
     if (!rows) { error = ans.message || 'unreadable answer'; rows = []; }
     /* A failed ask keeps the last good answer for the running card: a hiccup must not hide the button. */
-    else swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() };
+    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); }
   } else {
     try { rows = rowsFromUserMd(fs.readFileSync(path.join(r, 'USER.md'), 'utf8'), active); } catch { rows = []; }
     swapCache = { rows, rule: null, at: Date.now() };   // an older framework: no thresholds to read
+    rotationCache = null;
   }
   return {
     error,
@@ -1994,6 +2042,29 @@ export function probeShell(platform: string = process.platform, envShell: string
   return '/bin/sh';
 }
 
+/**
+ * The shell and rc file the spawn-wrapper installer writes to, mirrored exactly (#210):
+ * install-wrappers.sh takes the base name of $SHELL (default /bin/zsh); bash means ~/.bashrc, anything
+ * else ~/.zshrc. The spawn check reads the same pair, so on a bash Mac it no longer asks a zsh that
+ * the installer never wrote to. Only this check uses it; every other probe keeps probeShell().
+ */
+export function wrapperShell(envShell: string | undefined = process.env.SHELL, home: string = os.homedir(),
+  exists: (p: string) => boolean = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }): { shell: string; rc: string } {
+  const base = path.basename(envShell || '/bin/zsh');
+  if (base === 'bash') {
+    const shell = envShell && exists(envShell) ? envShell : (['/bin/bash', '/usr/bin/bash'].find(exists) ?? '/bin/bash');
+    return { shell, rc: path.join(home, '.bashrc') };
+  }
+  const shell = base === 'zsh' && envShell && exists(envShell) ? envShell : (['/bin/zsh', '/usr/bin/zsh'].find(exists) ?? probeShell());
+  return { shell, rc: path.join(home, '.zshrc') };
+}
+
+function shellOnce(shell: string, snippet: string, flags: string): Promise<string | null> {
+  return new Promise((res) => {
+    execFile(shell, [flags, snippet], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim()));
+  });
+}
+
 function zshOnce(snippet: string, flags: string): Promise<string | null> {
   return new Promise((res) => {
     execFile(probeShell(), [flags, snippet], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim()));
@@ -2357,15 +2428,21 @@ function ghNoAuth(loginCmd: string): CheckResult {
  * TODO(windows): 'ghWinNotInstalled' / 'ghWinNoWinget' have no i18n key yet (locales are outside
  * this change's scope), and a missing key renders as the key itself.
  */
+/* A github.com credential in Windows' Credential Manager, read per line of `cmdkey /list:git:https://github.com`. The header
+   ("Currently stored credentials for git:https://github.com:") names github.com whether or not anything is stored, so matching
+   "github" anywhere passed every machine with no login at all (0.18.1 hand test, a fresh Windows user). Only an indented
+   Target line ending in the address is a stored credential; the header ends in a colon and "* NONE *" names nothing. No
+   word of the output is matched, so a Windows in another language reads the same. */
+export const CMDKEY_GITHUB_TARGET = '^\\s+\\S.*git:https://github\\.com\\s*$';
 async function ghCheckWin(): Promise<CheckResult> {
   /* `gh --version` as well as Get-Command, for the same reason as GH_PROBE_POSIX: a gh that is
      found but does not run is not installed. */
   const probe = 'if ((Get-Command gh -ErrorAction SilentlyContinue) -and (gh --version 2>$null)) { '
     + 'gh auth status *> $null; if ($?) { "AUTHED" } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'elseif ((Test-Path "$HOME\\.git-credentials") -and (Select-String -Quiet -Path "$HOME\\.git-credentials" -Pattern "github.com")) { "PATOK" } '
     + 'else { "NOAUTH" } } '
-    + 'elseif ((cmdkey /list:git:https://github.com 2>$null | Out-String) -match "github") { "PATOK" } '
+    + 'elseif ((cmdkey /list:git:https://github.com 2>$null) -match "' + CMDKEY_GITHUB_TARGET + '") { "PATOK" } '
     + 'else { "NOGH" }';
   const out = await psOnce(probe);
   const loginCmd = 'gh auth login --web --git-protocol https';
@@ -2523,7 +2600,7 @@ function doctorChecks(): DoctorCheck[] {
         const ok = !!root && fs.existsSync(path.join(root, 'CLAUDE.md'));
         return ok
           ? { id: 'framework', label: t('setupCheck.framework'), status: 'pass', message: root as string, canRepair: false }
-          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing'), canRepair: false };
+          : { id: 'framework', label: t('setupCheck.framework'), status: 'fail', message: t('setupCheck.frameworkMissing', { dir: tildeHome(frameworkTarget()) }), canRepair: false };
       },
     },
     {
@@ -2622,14 +2699,14 @@ function doctorChecks(): DoctorCheck[] {
     {
       id: 'spawn', severity: 'warn',
       run: async (): Promise<CheckResult> => {
-        // `type spawn` needs an INTERACTIVE zsh (the wrapper lives in ~/.zshrc);
-        // fall back to reading the rc file when -ic is blocked (no tty).
+        // `type spawn` needs an INTERACTIVE shell, the one the installer wrote its rc file for
+        // (wrapperShell: bash → ~/.bashrc, else ~/.zshrc); fall back to reading that rc file when -ic is blocked (no tty).
         /* On Windows the same wrapper is a PowerShell FUNCTION in the operator's $PROFILE, so
            the probe has to load that profile (psProfileOnce) and the fallback reads the profile
            files instead of ~/.zshrc — same two-step shape, different shell. */
         let ok = process.platform === 'win32'
           ? !!(await psProfileOnce('if (Get-Command spawn -ErrorAction SilentlyContinue) { "HAVESPAWN" }'))?.includes('HAVESPAWN')
-          : !!(await zshOut('type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');
+          : !!(await shellOnce(wrapperShell().shell, 'type spawn >/dev/null 2>&1 && echo HAVESPAWN', '-ic'))?.includes('HAVESPAWN');   // #210: the shell the installer wrote to
         if (!ok && process.platform === 'win32') {
           const written = psProfileFiles().some((f) => {
             try { return /(^|\n)\s*function\s+spawn\b/i.test(fs.readFileSync(f, 'utf8')); } catch { return false; }
@@ -2653,7 +2730,7 @@ function doctorChecks(): DoctorCheck[] {
             ok = true;
           }
         } else if (!ok) {
-          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(path.join(os.homedir(), '.zshrc'), 'utf8')); } catch { /* absent */ }
+          try { ok = /(^|\n)\s*(function\s+spawn\b|spawn\s*\(\))/.test(fs.readFileSync(wrapperShell().rc, 'utf8')); } catch { /* absent */ }   // the rc file the installer wrote
         }
         if (ok) return { id: 'spawn', label: t('setupCheck.spawn'), status: 'pass', message: t('setupCheck.spawnOk'), canRepair: false };
         const script = repairScript(path.join('hooks', 'claude-identity', 'install-wrappers.sh'));
@@ -2722,10 +2799,20 @@ function doctorChecks(): DoctorCheck[] {
            Quoted in the dialect of the pane it is typed into: the vault path holds the user name,
            and on Windows `C:\Users\O'Brien\aios` quoted the POSIX way left PowerShell waiting at
            `>>` for a string that never closed (aios-app#253). */
+        /* #255: the version comes from the framework's connector.json (its pin), never a literal here;
+           an unpinned or missing manifest gets the pinned fallback, and the log says why. */
         const v = vaultRoot();
-        const cmd = v
-          ? `${claudeCmd} mcp add obsidian -- npx -y @mauricio.wolff/mcp-obsidian@latest ${process.platform === 'win32' ? psq(v) : shq(v)}`
-          : undefined;
+        const root = frameworkRoot();
+        let cmd: string | undefined;
+        if (v && root) {
+          let manifest: unknown;
+          try { manifest = JSON.parse(fs.readFileSync(path.join(root, 'mcps', 'obsidian-mcp', 'connector.json'), 'utf8')); } catch { manifest = undefined; }
+          const reg = obsidianRepairArgv(manifest, root, v);
+          if (reg.note) console.log(`[setup] obsidian repair: ${reg.note}`);
+          /* Every token quoted in the pane's dialect: on PowerShell a bare word starting with @ is the splat
+             operator, and the vault path holds the user name (#253). */
+          cmd = `${claudeCmd} mcp add obsidian -- ${[reg.command, ...reg.args].map((a) => quoteFor(a, typedShellFor(process.platform))).join(' ')}`;
+        }
         return { id: 'mcpObsidian', label: t('setupCheck.mcpObsidian'), status: 'warn', message: t('setupCheck.mcpObsidianMissingHint'), repairCmd: cmd, repairHint: cmd, canRepair: false };
       },
     },
@@ -3226,12 +3313,18 @@ const MODEL_LADDER = [
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
      stays at the bottom so an operator pinned to it sees a name, not a raw id. */
-  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
+  /* #211, from the review: a FALLBACK for the current frontier model, so the first picker after launch, before the
+     framework has answered, still offers it. The framework's list decides (mergeLadder): once it names a newer one,
+     this entry drops to the previous generations. */
+  { label: 'Fable 5.2', value: 'claude-fable-5-2' },
   { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
   { label: 'Opus 5.5', value: 'claude-opus-5-5' },
   { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
   { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
+  /* #211: the current frontier model is the framework's (the fallback at the top only stands in until it answers);
+     Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
+  { label: 'Fable 5.1', value: 'claude-fable-5-1' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
   { label: 'Opus 5', value: 'claude-opus-5' },
   { label: 'Sonnet 5', value: 'claude-sonnet-5' },
@@ -3298,9 +3391,39 @@ export function rankPinnedModel(pinned: string): PinRank {
   return 'unknown';
 }
 
+/* #211: the framework's ladder (resolve-tier), read in the background and cached, so the picker never
+   waits on a script; until the first answer, and with a framework that cannot answer, the App's own
+   list stands alone, as before. */
+const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
+let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
+let fwLadderAsking = false;
+/* Found once per run: on Windows resolveBash() asks `where bash` synchronously, and the picker never waits on that
+   twice (from the review). A bash installed later is found after a restart. */
+let ladderBash: string | null | undefined;
+function refreshFrameworkLadder(): void {
+  if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
+  const root = frameworkRoot();
+  if (ladderBash === undefined) ladderBash = resolveBash();
+  const bash = ladderBash;
+  const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
+  /* Every failure keeps what the menu already shows (ladderAfterRefresh); nothing here empties it. */
+  if (!root || !bash || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+  fwLadderAsking = true;
+  const hook = path.join(root, rel);
+  const run = (args: string[]) => new Promise<string | null>((res) =>
+    execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
+  void (async () => {
+    const list = await run(['--list']);
+    const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
+    fwLadder = { models: ladderAfterRefresh(fwLadder.models, list, judgment), at: Date.now() };
+  })().catch(() => { fwLadder = { models: fwLadder.models, at: Date.now() }; }).finally(() => { fwLadderAsking = false; });
+}
+
 export function modelOptions(): { label: string; value: string }[] {
-  const base = MODEL_LADDER;
-  const out = [...base];
+  refreshFrameworkLadder();
+  /* The framework's current models and their variants, ranked as the ladder ranks, then the App's names for the
+     previous generations (core/modelLadder mergeLadder, the rule Glass uses too). */
+  const out = mergeLadder(fwLadder.models, MODEL_LADDER);
   const cj = readJson(claudeJsonPath()) as { additionalModelOptionsCache?: unknown };
   const extra = Array.isArray(cj.additionalModelOptionsCache) ? cj.additionalModelOptionsCache : [];
   for (const o of extra) {
@@ -3538,13 +3661,57 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export function prepareSetupCwd(): string {
-  const existing = frameworkRoot();
-  if (existing) { trustDirForClaude(existing); return existing; }
-  const target = path.join(os.homedir(), 'aios');
-  try { fs.mkdirSync(target, { recursive: true }); } catch { /* fall through — trust it regardless */ }
-  let real = target;
-  try { real = fs.realpathSync(target); } catch { /* the literal path is the best we have */ }
+export type SetupCwdPlan = { dir: string } | { refused: string };
+
+/**
+ * Where Setup runs, decided before anything is created (#208). Two guards:
+ *  - A framework path set on purpose (Settings, or GLASS_FRAMEWORK_PATH) is where Setup goes, created
+ *    if missing. It never falls back to ~/aios: a copy of the App pointed at a missing framework, on a
+ *    machine that already has a vault, would otherwise "set up" the operator's real vault.
+ *  - Fail closed: Setup runs only in a folder that is missing, empty, or a real AIOS framework (its
+ *    CLAUDE.md AND a file only the framework has: hooks/context/whoami or .claude-plugin/marketplace.json;
+ *    many Obsidian vaults keep a CLAUDE.md of their own). Any other non-empty folder is refused, with one
+ *    plain sentence: a notes folder needs no .obsidian to be someone's vault. The framework is never
+ *    refused: Setup's later steps (GitHub help, the handover) run there.
+ * Pure: the file system is passed in, so both guards are tested without touching a disk.
+ */
+export function planSetupCwd(o: {
+  configured: string | undefined; home: string;
+  isDir: (p: string) => boolean; exists: (p: string) => boolean; entries: (p: string) => number;
+  /** A file's text, or undefined (read for `.git/config`). */ readText?: (p: string) => string | undefined;
+  /** A folder's entry names (`.DS_Store` aside). */ names?: (p: string) => string[];
+}): SetupCwdPlan {
+  const c = (o.configured ?? '').trim();
+  const target = c ? expandHome(c, o.home) : path.join(o.home, 'aios');
+  if (o.exists(target) && !o.isDir(target)) return { refused: t('setup.refusedNotFolder', { dir: target }) };   // a file, or a path that will not stat as a folder
+  if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
+  const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
+    && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
+  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+}
+
+/* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
+   Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
+   origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
+function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+  const names = o.names?.(target) ?? [];
+  return names.length > 0 && names.every((n) => n === '.claude');
+}
+
+export function prepareSetupCwd(): string | { refused: string } {
+  const plan = planSetupCwd({
+    configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
+    isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
+    exists: (p) => fs.existsSync(p),
+    entries: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store').length; } catch { return 1; } },   // unreadable is not empty: fail closed
+    readText: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
+    names: (p) => { try { return fs.readdirSync(p).filter((f) => f !== '.DS_Store'); } catch { return ['(unreadable)']; } },
+  });
+  if ('refused' in plan) return plan;
+  try { fs.mkdirSync(plan.dir, { recursive: true }); } catch { /* fall through — trust it regardless */ }
+  let real = plan.dir;
+  try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
   return real;
 }
@@ -3587,7 +3754,9 @@ export function setAutoUpdates(on: boolean): void {
 }
 
 export function modelLabel(value: string): string {
-  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? (value || 'Default');
+  /* A model only the framework names (#211: Fable 5.2 before any App list knew it) is named from its id. */
+  return MODEL_OPTIONS.find((m) => m.value === value)?.label ?? fwLadder.models.find((m) => m.value === value)?.label
+    ?? (value ? coreModelLabel(value) : 'Default');
 }
 
 // ── workspace folders (operator-added roots beside the vault) ───────────────
@@ -3800,7 +3969,7 @@ function setupScriptPath(file: string): string {
     /* A private run dir (privateRun), not app.getPath('userData'): this module is deliberately
        electron-free so the doctor suite can import it outside an Electron process. Not os.tmpdir()
        either: on Linux that is the shared /tmp, and these scripts are executed. */
-    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup on macOS/Linux. */
+    /* Private, because these scripts are EXECUTED (privateRun): ~/.aios/run/setup, on every platform since #195. */
     const dir = runDir('setup');
     const out = writePrivateFile(dir, file, body, 0o700);
     for (const sib of fs.readdirSync(path.dirname(packaged))) {

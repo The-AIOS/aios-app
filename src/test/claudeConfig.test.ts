@@ -175,8 +175,8 @@ test('the framework path is settable, and stored OUTSIDE the framework it points
   // INSIDE the framework root, so the setting that locates the framework would be
   // unreachable until we already knew where it was
   assert.match(src, /const appLocalPath = \(\): string => path\.join\(os\.homedir\(\), '\.aios', 'app\.json'\);/);
-  assert.match(src, /const configured = storedFrameworkPath\(\) \|\| process\.env\.GLASS_FRAMEWORK_PATH \|\| path\.join\(os\.homedir\(\), 'aios'\);/,
-    'precedence: setting → env → default');
+  assert.match(src, /const configured = expandHome\(storedFrameworkPath\(\) \|\| process\.env\.GLASS_FRAMEWORK_PATH \|\| path\.join\(os\.homedir\(\), 'aios'\), os\.homedir\(\)\);/,
+    'precedence: setting → env → default, `~` expanded as Setup does (#208)');
   assert.match(src, /export function setFrameworkPath/);
   assert.match(src, /renameSync\(tmp, p\)/, 'atomic write');
   const app = fs.readFileSync('renderer/app.js', 'utf8');
