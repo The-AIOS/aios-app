@@ -125,7 +125,7 @@ test('first run opens Setup by itself, and only when the app cannot work', () =>
      `return` when the what's-new tab was added after it (Setup owns that screen; an announcement
      on top of a broken framework is noise on top of a real problem), and pinning the source text
      fired on that correct change. */
-  const gate = /if \(!r\.framework \|\| !r\.vault\)[^\n]*openSetupTab\(\)/;
+  const gate = /if \(!r\.ready\)[^\n]*openSetupTab\(\)/;   // 0.18.1: Claude Code and the login count too
   assert.match(app, gate, 'Setup opens only when readiness says the app cannot work');
   /* And nothing may run in that branch's place unconditionally: whatever follows the gate has to
      be skipped when the app is not ready. */
@@ -364,7 +364,7 @@ function spawnSetupBody(): string {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
   assert.doesNotMatch(stripped, /produced the exact opposite/, 'the comment stripper did not strip');
-  assert.match(stripped, /prepareSetupCwd/, 'the comment stripper ate the code too');
+  assert.match(stripped, /setupCwdOrSay\(\)/, 'the comment stripper ate the code too (the launcher asks setupCwdOrSay, which calls prepareSetupCwd)');
   return stripped;
 }
 

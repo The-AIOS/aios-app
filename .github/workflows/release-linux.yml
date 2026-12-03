@@ -88,6 +88,13 @@ jobs:
       # everything must pass. v0.7.0 was published while CI was red.
       - run: node --test --test-timeout=120000 "out/test/*.test.js"
 
+      # The audit gate: High or above in what the App ships fails the release. Two steps, and BOTH are needed.
+      # Step 1 covers the runtime tree. Electron ships inside the App but is a devDependency, so --omit=dev
+      # cannot see it: on 0.18.0's lockfile step 1 never named Electron's advisories. Step 2 exists for that
+      # (scripts/audit-shipped.mjs fails on Electron itself at High or above). Do not fold it into step 1.
+      - run: npm audit --omit=dev --package-lock-only --audit-level=high
+      - run: node scripts/audit-shipped.mjs
+
       # Electron needs a display for verify-package's live launch check.
       - name: Build AppImage + deb, verify the packaged tree
         run: xvfb-run --auto-servernum npm run dist:linux

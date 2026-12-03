@@ -138,9 +138,9 @@ test('INVARIANT: the inbox override is dev-only and cannot divert a packaged bui
   assert.match(bus, /AIOS_BUS_DIR/, 'the override must exist — the bus needs to be testable');
   assert.match(bus, /if \(override && !app\.isPackaged\) return path\.resolve\(override\)/,
     'the override must be gated on !app.isPackaged — a packaged build may never be diverted');
-  // And the real path must remain the unconditional fall-through.
-  assert.match(bus, /return path\.join\(os\.homedir\(\), '\.aios', 'spawn-inbox'\);/,
-    'the machine-global inbox must stay the default with no condition attached');
+  // And the real path must remain the unconditional fall-through for a packaged build (#283: a dev build has its own).
+  assert.match(bus, /if \(!app\.isPackaged\) return devInboxDir\(\);\s*return path\.join\(os\.homedir\(\), '\.aios', 'spawn-inbox'\);/,
+    'the machine-global inbox must stay the packaged default with no condition attached');
 });
 
 test('INVARIANT: the verification baseline is captured ONCE, not per attempt', () => {
