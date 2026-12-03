@@ -70,7 +70,7 @@ test('the release attaches the universal dmg as AIOS-arm64.dmg too, after the fe
   const aliasAt = rel.indexOf('cp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg');
   const uploadAt = rel.indexOf('gh release create "$TAG"');
   assert.ok(assertAt > 0 && aliasAt > assertAt && uploadAt > aliasAt, 'feed checked on the pure build, then the alias, then the upload (whose dist/*.dmg glob carries it)');
-  assert.match(rel, /if grep -q 'arm64' dist\/latest-mac\.yml; then/, 'the step stops if the feed names anything arm64');
+  assert.match(rel, /if grep -Eq '\^\[\[:space:\]\]\*\(- url\|path\):\.\*arm64' dist\/latest-mac\.yml; then/, 'the step stops if the feed names an arm64 file (url/path lines, not the base64 hashes)');
 });
 
 test('the Intel CI job builds what the release builds, and runs the feed gate on it', () => {
@@ -82,7 +82,9 @@ test('the Intel CI job builds what the release builds, and runs the feed gate on
   assert.match(job, /assert-release-assets\.mjs --tag "\$TAG" --platform darwin --local/);
 });
 
-test('the README download link survives the switch: it uses the alias name, which every release carries', () => {
+test('the README link survives the switch (the alias name every release carries) and never promises Intel early', () => {
   const readme = fs.readFileSync('README.md', 'utf8');
-  assert.match(readme, /\*\*macOS\*\* \(Apple Silicon and Intel, macOS 12\+\) \| \[Download for Mac\]\(https:\/\/github\.com\/The-AIOS\/aios-app\/releases\/latest\/download\/AIOS-arm64\.dmg\)/);
+  const row = readme.split('\n').find((l) => l.startsWith('| **macOS**')) ?? '';
+  assert.match(row, /releases\/latest\/download\/AIOS-arm64\.dmg\)/, 'works before the first universal release and, through the alias, after it');
+  assert.match(row, /Intel from the first release after 0\.18\.1/, 'main\'s README is read before that release exists: it must not offer Intel today');
 });

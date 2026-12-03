@@ -176,7 +176,8 @@ jobs:
       - name: Attach the universal dmg under its old name too (AIOS-arm64.dmg, install-only)
         run: |
           cp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg
-          if grep -q 'arm64' dist/latest-mac.yml; then
+          # url:/path: lines only — the sha512 values are base64 and could spell anything.
+          if grep -Eq '^[[:space:]]*(- url|path):.*arm64' dist/latest-mac.yml; then
             echo "::error::latest-mac.yml names an arm64 file — the alias must never be part of the update feed"; exit 1
           fi
           cmp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg && echo "AIOS-arm64.dmg is a byte-identical copy of AIOS-universal.dmg, absent from latest-mac.yml"
