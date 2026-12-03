@@ -114,6 +114,53 @@ re-run that lane for the tag.
 to the GitHub Release → confirm the assets landed. Verify runs *before* publish,
 so a broken signature never reaches a user.
 
+## Before you tag — the framework this release pairs with (#259)
+
+Each App release ships against one framework release, and declares it in `package.json`:
+
+```json
+"aios": { "requires": { "framework": "v0.8.22" } }
+```
+
+Set it at each cut to the framework release the shipment pairs with (the release plan names it; the
+framework's own CHANGELOG entry names this App version back, in its `pairs:` line). It ships inside
+the app, and a test fails when it is missing or not a release tag. What's New names the same release.
+
+What the App does with it, on each framework check:
+
+- **The vault's framework is older** (its `plugins/aios/.claude-plugin/plugin.json` version is below the
+  declared tag) **and the check says an update is there to bring.** With *Automatic updates: yes*, the
+  App runs `/aios:update` once for this App version, through the framework pill's own path: a named,
+  visible `update` session whose first prompt is the command. With *no*, the pill reads *update
+  needed*, names both versions in its tooltip, and one click runs it.
+- **It types the command and stops.** It never answers a question the update asks: *Automatic updates:
+  yes* is not consent to replace a script that runs by itself (The-AIOS/aios#347's hold), so the
+  question waits in the pane for the operator. `frameworkPair.test` runs a fake update that asks it,
+  and fails if anything was typed after the command.
+- **The other direction.** When the vault framework's `pairs:` line asks for a newer App than this one,
+  the App says so once per required version and points to *Check for AIOS App Updates*. The grammar is
+  the framework's (The-AIOS/aios#438); both repos test against one fixture,
+  `src/test/fixtures/changelog-pairs.cases.json` here, hash-pinned. Change it in one PR per repo.
+- **There is no beta channel until #294 decides one.** Every release today is a plain `vX.Y.Z`; what follows
+  is what the gate already does if a beta is ever cut, and nothing here asks for one.
+- **A beta (`vX.Y.Z-beta.N`) goes public as a pre-release, never latest** (`scripts/release-gate.mjs`, its
+  arguments in `src/core/releaseGate.ts` `publishArgs`), so the stable feed (`releases/latest`) never
+  offers it; any other tag shape is refused. Before cutting one, dry-run its feed names:
+  `npx electron-builder --mac zip:arm64 --publish never -c.mac.identity=null -c.mac.notarize=false -c.extraMetadata.version=X.Y.Z-beta.N -c.directories.output=/tmp/beta-dry`
+  must write `latest-mac.yml`, the name the gate requires (measured with electron-builder 26.15.2; a test
+  pins the conditions).
+- **Already on the pair, a framework that cannot be read, nothing to bring yet** (the framework
+  release is not out, or the vault is on a testing branch): nothing new is shown.
+- **The framework tag first, every time.** The App knows the release is out when its tag
+  (`aios.requires.framework`, e.g. `v0.8.22`) is on the framework's remote. Its update check reads the tags
+  in the same `ls-remote`. Until then the pair neither runs nor offers, even if `main` has moved, so the
+  one automatic run is never spent on something older than the pair. Publish the framework tag before
+  the App release. A vault whose framework remote has no upstream tags (a fork that never pushed them,
+  a mirror) never gets the pair: neither the run nor the offer. The ordinary update pill still works there.
+- **`-beta.N` only.** `publishArgs` makes `vX.Y.Z-beta.N` a pre-release and refuses any other suffix
+  (`-rc1`, `-hotfix`). `check:whatsnew` compares a cut with the newest plain `vX.Y.Z` tag, never a
+  beta, so the stable release after a beta does not compare itself with its own beta.
+
 ## Before you tag — What's New, seen in the App (operator rule, 0.11.0)
 
 The LAST step before any version tag. What's New is written when a release is scoped, and the release
