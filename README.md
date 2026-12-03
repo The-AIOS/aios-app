@@ -14,12 +14,13 @@ a terminal.
 
 | | |
 |---|---|
-| **macOS** (Apple Silicon, macOS 12+) | [AIOS-arm64.dmg](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) |
+| **macOS** (Apple Silicon; Intel from the first release after 0.18.1; macOS 12+) | [Download for Mac](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) <!-- From the first universal release on, the installer is AIOS-universal.dmg and each release also attaches it as AIOS-arm64.dmg, so this link works before and after that release (RELEASING.md › Download names). Once a published release carries AIOS-universal.dmg: point the link there and say "Apple Silicon and Intel". --> |
 | **Windows** (x64) | [AIOS-x64.exe](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x64.exe) |
 | **Linux** (x86_64) | [AIOS-x86_64.AppImage](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x86_64.AppImage) · [AIOS-amd64.deb](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-amd64.deb) |
 
 **macOS:** signed with a Developer ID, notarized by Apple, and stapled, so it opens on first
-launch with no warning. On an Intel Mac? Open an issue; the build is one flag away.
+launch with no warning. Releases up to 0.18.1 are Apple Silicon only; from the next one, the same
+link serves one universal installer that runs on both Apple Silicon and Intel Macs.
 
 **Windows:** the installer is code-signed (publisher **Pulsar Labs**). Each new version starts with
 no download history, so SmartScreen may still show *"Windows protected your PC"* the first time:

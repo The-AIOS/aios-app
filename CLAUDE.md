@@ -28,7 +28,7 @@ Read [The-AIOS/aios → CONTRIBUTING.md](https://github.com/The-AIOS/aios/blob/m
 - `npm start` — compile + launch
 - `npm run smoke` — SIX gates: window · pty · state · workbench · pulse · theme (also run against the packaged app)
 - `npm test` — unit suite over a fixture vault
-- `npm run dist` — unsigned arm64 `.dmg`
+- `npm run dist` — unsigned universal `.dmg` (Apple Silicon + Intel, from `build.mac.target`)
 - `npm run sync-core` — refresh the shared pure core from aios-glass
 - `npm run rebuild` — rebuild node-pty after an Electron version bump
 
