@@ -488,6 +488,7 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .vbody.fill { overflow: hidden; display: flex; }
 .vbody.fill .htmlview { flex: 1; height: auto; }
 .srcview { color: var(--ink); font-family: var(--mono); font-size: calc(12px * var(--edzoom)); line-height: 1.6; padding: 16px 18px; margin: 0; white-space: pre-wrap; word-break: break-word; }
+.lpedit { width: 100%; height: 100%; }   /* Live Preview: the editor fills the viewer and scrolls itself (editor/live/theme.mjs) */
 .srcedit { width: 100%; height: 100%; box-sizing: border-box; background: transparent; color: var(--ink); border: 0; outline: none;
            resize: none; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; padding: 18px 20px; caret-color: var(--accent); }
 .imgview { max-width: 100%; padding: 16px; }
@@ -1618,6 +1619,8 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .zview::before { content: ''; position: absolute; top: 2px; left: 2px; width: 28px; height: 20px; border-radius: 7px; background: var(--accent);
                  box-shadow: 0 1px 2px var(--line-strong); transition: transform .18s ease; }
 .zview[data-mode="terminal"]::before { transform: translateX(28px); }
+.zview.vview[data-pos="1"]::before { transform: translateX(28px); }   /* the viewer's Reading | Live Preview | Source: the thumb by position */
+.zview.vview[data-pos="2"]::before { transform: translateX(56px); }
 .zview[hidden] { display: none; }
 .zview:not([hidden]) + .zexp { margin-left: 0; }   /* a hidden switch leaves the expand button its own auto margin */
 .vview { margin-left: 0; margin-right: 0; }   /* in a viewer's header: placed by the header's own flow */

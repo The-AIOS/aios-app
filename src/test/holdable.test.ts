@@ -102,6 +102,12 @@ test('wiring: "use the version on disk" applies the fresh read\'s flag, and the 
   const locked = (x: string) => /lockedBtns\.push\(bS\)/.test(x);
   assert.ok(locked(v), 'the Edit button joins the locked set');
   assert.equal(locked(v.replace('lockedBtns.push(bS)', '')), false, 'negative control');
+  const lockedLive = (x: string) => /if \(bL\) lockedBtns\.push\(bL\)/.test(x);
+  assert.ok(lockedLive(v), 'the Live Preview button joins it too');
+  assert.equal(lockedLive(v.replace('if (bL) lockedBtns.push(bL)', '')), false, 'negative control');
+  const liveRo = (x: string) => /readOnly: file\.editable === false/.test(x);
+  assert.ok(liveRo(bodyOf(v, 'window.AiosLive.create({', 900)), 'and the Live Preview editor is told the note is read-only');
+  assert.equal(liveRo(bodyOf(v, 'window.AiosLive.create({', 900).replace('file.editable === false', 'false')), false, 'negative control');
   const ap = bodyOf(v, 'function applyReadOnly(', 700);
   const follows = (x: string) => /notice\.hidden = !ro; notice\.textContent = why;/.test(x) && /file\.reason === 'encoding'/.test(x) && /b\.disabled = ro; b\.title = ro \? why/.test(x);
   assert.ok(follows(ap), 'notice text and visibility, and the buttons\' disabled state and tooltip, follow file.reason / file.editable');

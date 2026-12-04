@@ -610,6 +610,7 @@
   "viewer.conflict.keptMineCopy": "Sua versão foi salva ao lado da nota em “{copy}”.",
   "viewer.rendered": "Renderizado",
   "viewer.edit": "Editar",
+  "viewer.live": "Pré-visualização ao vivo",
   "viewer.readOnlyLineEndings": "Somente leitura: esta nota mistura estilos de quebra de linha, e salvá-la mudaria linhas que você não tocou.",
   "viewer.readOnlyEncoding": "Somente leitura: esta nota tem bytes que não são texto válido, e salvá-la os substituiria.",
   "viewer.pngTitle": "Baixar como imagem em alta resolução",

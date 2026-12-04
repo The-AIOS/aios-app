@@ -213,6 +213,8 @@ const ICONS = {
   sync: '<path d="M21 12a9 9 0 0 0-9-9 9 9 0 0 0-6.4 2.6L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9 9 0 0 0 6.4-2.6L21 16"/><path d="M21 21v-5h-5"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   design: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  /* Live Preview: writing ON a page, beside `design`'s bare pencil (Source). The open frame is what tells them apart at 14px. */
+  pagePen: '<path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.6 3.6a1.9 1.9 0 0 1 2.8 2.8l-8.2 8.2-3.2.8.8-3.2Z"/>',
 };
 function icon(name, size = 14) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.file}</svg>`;
@@ -5286,6 +5288,7 @@ function closePane(id) {
   if (p.flushSave) p.flushSave();   // a note's waiting autosave is saved, not dropped, when its tab closes (#159)
   if (p.dropLease) p.dropLease();   // RFC live-preview § 4.5
   if (p.unwatch) p.unwatch();   // #177: its file is no longer watched
+  if (p.dispose) p.dispose();   // a Live Preview editor's listeners go with its tab
   const z = zoneOf(p);
   if (p.ro) { try { p.ro.disconnect(); } catch { /* already gone */ } }
   if (p.gl) { try { p.gl.dispose(); } catch { /* already gone */ } }
@@ -6652,7 +6655,7 @@ async function openViewer(p) {
      unchanged → mine, changed elsewhere → the merge of both, changed on the same lines → nothing written and the operator
      chooses: keep my changes, or use the version on disk. Whichever version is not kept is saved beside the note as a new
      file first, so nothing anyone wrote is lost. Saves run one at a time; line endings are main's business (the editor's
-     textarea speaks LF). `editorRef` is the Edit-mode editor while it is on screen. */
+     textarea speaks LF). `editorRef` is the editor on screen, Edit's or Live Preview's (both give value() and replaceText()). */
   const toEditor = (v) => String(v).replace(/\r\n/g, '\n');
   let base = file.content;
   let editorRef = null;
@@ -6772,6 +6775,8 @@ async function openViewer(p) {
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
   void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
   paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  /* Closing the tab: a Live Preview editor lets go of its listeners (its text stays readable for the save still to come). */
+  paneObj.dispose = () => { editorRef?.destroy?.(); };
   /* Closing the tab: the lease goes once the save chain (flushSave's save included) has settled, not before. */
   paneObj.dropLease = () => { void saveChain.then(() => window.glassShell.docLease?.(file.path, false)).catch(() => null); };
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
@@ -6787,8 +6792,9 @@ async function openViewer(p) {
   };
 
   if (renderable && editable) {
-    /* Rendered | Edit as ONE two-way switch, the same control as Chat | Terminal (0.14.0 round): an eye and a pencil on a
-       recessed track, the coral thumb on the chosen side; the words are the tooltips. */
+    /* Reading | Live Preview | Source as ONE switch, the same control as Chat | Terminal (0.14.0 round): an eye, a page being
+       written on and a pencil on a recessed track, the coral thumb on the chosen one; the words are the tooltips. Live Preview
+       is for notes only (RFC live-preview § 3.1): an HTML file keeps Reading | Source. */
     const seg = document.createElement('span');   // not el(): openViewer has its own local named el (a viewer-open threw on every file, 0.14.0 round)
     seg.className = 'zview vview';
     seg.setAttribute('role', 'radiogroup');
@@ -6803,11 +6809,14 @@ async function openViewer(p) {
       return b;
     };
     const bR = mk(t('viewer.rendered'), 'rendered', 'eye');
+    const bL = MD_EXT.test(name) ? mk(t('viewer.live'), 'live', 'pagePen') : null;
     const bS = mk(t('viewer.edit'), 'source', 'design');
     lockedBtns.push(bS);
+    if (bL) lockedBtns.push(bL);
+    const order = [[bR, 'rendered'], [bL, 'live'], [bS, 'source']].filter(([b]) => b);
     const sync = () => {
-      seg.dataset.mode = mode === 'source' ? 'terminal' : 'chat';   // the thumb's two sides, shared with the Chat | Terminal switch
-      for (const [b, on] of [[bR, mode === 'rendered'], [bS, mode === 'source']]) { b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }
+      seg.dataset.pos = String(order.findIndex(([, m]) => m === mode));   // the thumb's place, left to right (theme.css .vview[data-pos])
+      for (const [b, m] of order) { b.classList.toggle('on', mode === m); b.setAttribute('aria-checked', String(mode === m)); }
     };
     sync();
     syncSwitch = sync;
@@ -6834,11 +6843,34 @@ async function openViewer(p) {
   rev.addEventListener('click', () => { void window.glassShell.revealInOS(file.path); });
   head.appendChild(rev);
 
+  /* The hooks both editing modes share: what is on screen is file.content, every edit marks the note dirty (which renews the
+     editing lease), and it saves 700 ms after typing stops, on ⌘S and on blur, through `after`, which goes through save(). */
+  const editHooks = (after) => ({
+    onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
+    onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
+    onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
+  });
+
   function paint() {
-    editorRef = null;   // set again below when Edit mode builds its editor
+    editorRef?.destroy?.(); editorRef = null;   // the editor being replaced lets go of its listeners; set again below by an editing mode
     body.replaceChildren();
     body.classList.toggle('fill', mode === 'rendered' && (HTML_EXT.test(name) || PDF_EXT.test(name)));
     for (const old of head.querySelectorAll('.chgnav')) old.remove();   // one stepper at most: every switch to Edit added another (0.14.0 round)
+    /* Live Preview (RFC live-preview § 3): the note's text in a CodeMirror editor that hides markdown syntax off the cursor's
+       lines. The same text, hooks and save() chain as Edit; a reload or a merged save updates it in place through editorRef. */
+    if (mode === 'live') {
+      const after = (v) => save(v);
+      const host = document.createElement('div');
+      host.className = 'lpedit';
+      body.appendChild(host);
+      editorRef = window.AiosLive.create({
+        parent: host,
+        text: toEditor(file.content),
+        readOnly: file.editable === false,
+        ...editHooks(after),
+      });
+      return;
+    }
     if (mode === 'source') {
       // source IS the editor — now syntax-highlighted (code-editor style): autosaves
       // 700ms after you stop typing, on blur, and on ⌘S.
@@ -6861,9 +6893,7 @@ async function openViewer(p) {
       chg.append(chgN, mk('‹', -1), mk('›', 1));
       chg.title = t('viewer.changesTip');
       const editor = buildCodeEditor(toEditor(file.content), langFor(name), {
-        onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
-        onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
-        onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
+        ...editHooks(after),
         onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
         onStep: (i, n) => { chgN.textContent = i + '/' + n; },
         readOnly: file.editable === false,
