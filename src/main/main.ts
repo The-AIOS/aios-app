@@ -65,7 +65,8 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
-import { holdLease, releaseLease, releaseAll, createSenderLeases } from './editingLease';   // RFC live-preview § 4.5
+import { holdLease, releaseLease, releaseAll, createSenderLeases, leaseId } from './editingLease';   // RFC live-preview § 4.5
+import { soakNote, soakWrite, soakProblems } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -855,38 +856,40 @@ async function chatAssetsSmoke(win: BrowserWindow): Promise<SmokeAssetsVerdict> 
    ruler, and ⌘+'s editor zoom reaching the text and the bars. The editor is built on a detached node with no file behind
    it, so nothing is opened or saved. */
 type SmokeLiveVerdict = { ok: boolean; detail: string };
+/* The Edit menu's Undo or Redo item, as the App installed it (menu.ts editMenu). */
+function smokeEditItem(role: 'undo' | 'redo'): Electron.MenuItem | undefined {
+  const walk = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
+    for (const it of items) {
+      if (String(it.role || '').toLowerCase() === role || it.id === role) return it;
+      const inner = it.submenu ? walk(it.submenu.items) : undefined;
+      if (inner) return inner;
+    }
+    return undefined;
+  };
+  return walk(Menu.getApplicationMenu()?.items ?? []);
+}
+/* What a click on Edit › Undo runs in `win`'s page, with `front` the window in front. A role item is the browser's own
+   command: macOS sends `undo:` to the key window's first responder and the others call webContents.undo(), and both end in
+   the same WebContents::Undo, so it is called here directly (a hidden smoke window is nobody's first responder). An item of
+   the App's own runs its click; `front` null is no window in front. A hidden window's page is not one main sees as focused
+   (getFocusedWebContents() is null), so while the click runs, `pageFocused` has it report what a window in front reports:
+   its page holds the focus. */
+async function smokeMenu(win: BrowserWindow, role: 'undo' | 'redo', front: BrowserWindow | null = win, pageFocused = front === win): Promise<void> {
+  const it = smokeEditItem(role);
+  if (!it) throw new Error(`the Edit menu has no ${role} item`);
+  const realFocused = webContents.getFocusedWebContents;
+  if (pageFocused) webContents.getFocusedWebContents = () => win.webContents;
+  try {
+    if (it.role) win.webContents[role]();
+    else it.click(undefined, front ?? undefined, win.webContents);
+  } finally { webContents.getFocusedWebContents = realFocused; }
+  await sleep(250);
+}
 async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
   const say = (m: string): void => console.log(`shell-smoke: live parity — ${m}`);
   const js = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code) as Promise<T>;
   const value = (): Promise<string | null> => js<string | null>('window.__smokeLive ? window.__smokeLive.value() : null');
-  const editItem = (role: 'undo' | 'redo'): Electron.MenuItem | undefined => {
-    const walk = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
-      for (const it of items) {
-        if (String(it.role || '').toLowerCase() === role || it.id === role) return it;
-        const inner = it.submenu ? walk(it.submenu.items) : undefined;
-        if (inner) return inner;
-      }
-      return undefined;
-    };
-    return walk(Menu.getApplicationMenu()?.items ?? []);
-  };
-  /* What a click on Edit › Undo runs, with `front` the window in front. A role item is the browser's own command: macOS sends
-     `undo:` to the key window's first responder and the others call webContents.undo(), and both end in the same
-     WebContents::Undo, so it is called here directly (a hidden smoke window is nobody's first responder). An item of the
-     App's own runs its click; `front` null is no window in front. A hidden window's page is not one main sees as focused
-     (getFocusedWebContents() is null), so while the click runs, `pageFocused` has it report what a window in front reports:
-     its page holds the focus. */
-  const menu = async (role: 'undo' | 'redo', front: BrowserWindow | null = win, pageFocused = front === win): Promise<void> => {
-    const it = editItem(role);
-    if (!it) throw new Error(`the Edit menu has no ${role} item`);
-    const realFocused = webContents.getFocusedWebContents;
-    if (pageFocused) webContents.getFocusedWebContents = () => win.webContents;
-    try {
-      if (it.role) win.webContents[role]();
-      else it.click(undefined, front ?? undefined, win.webContents);
-    } finally { webContents.getFocusedWebContents = realFocused; }
-    await sleep(250);
-  };
+  const menu = (role: 'undo' | 'redo', front: BrowserWindow | null = win, pageFocused = front === win): Promise<void> => smokeMenu(win, role, front, pageFocused);
   const key = async (keyCode: string): Promise<void> => {
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode });
@@ -989,6 +992,383 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     await js(`(() => { window.__smokeLive?.destroy(); document.getElementById('smokeLive')?.remove(); delete window.__smokeLive; return true; })()`).catch(() => null);
   }
   return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'ok' };
+}
+
+/* ── SMOKE: Live Preview never loses, duplicates or fuses text (RFC live-preview § 4) ─────────────────────────────────
+   The safety gate. Real notes open in Live Preview in the real window, the operator's keystrokes reach them as typing does
+   (webContents.insertText), and "outside" writes come from main the way an agent writes: the whole note to a temp file in
+   its folder, renamed over it. Every round judges the bytes on disk, not only what the editor holds.
+   WHAT IT TOUCHES. Only a fixture: GLASS_FRAMEWORK_PATH set, and the framework root the App resolved is that folder (a
+   framework path stored in Settings outranks the variable, and this gate never writes into a real vault). Its notes live
+   in <root>/.glass/smoke-live/, removed afterwards, and AIOS_EDITING_DIR points at a temp folder for its run, so
+   ~/.aios/editing is never written. Without a fixture it is SKIPPED, which strict mode turns into a failure. */
+type SmokeSyncVerdict = { status: 'ok' | 'skipped' | 'failed'; detail: string };
+const SOAK_MS = 20000;
+async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
+  const fixture = process.env.GLASS_FRAMEWORK_PATH;
+  if (!fixture) return { status: 'skipped', detail: 'no fixture (GLASS_FRAMEWORK_PATH is not set); this gate never writes into a real vault' };
+  const root = aios.frameworkRoot();
+  let fixtureReal = '';
+  try { fixtureReal = fs.realpathSync(fixture); } catch { /* not there */ }
+  if (!root || root !== fixtureReal) return { status: 'skipped', detail: `the App's framework root (${root ?? 'none'}) is not the fixture, so the fixture did not take effect` };
+
+  const say = (m: string): void => console.log(`shell-smoke: live sync — ${m}`);
+  const js = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code) as Promise<T>;
+  const q = (v: unknown): string => JSON.stringify(v);
+  const dir = path.join(root, '.glass', 'smoke-live');
+  const leases = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-smoke-editing-'));
+  const leaseDirWas = process.env.AIOS_EDITING_DIR;
+  process.env.AIOS_EDITING_DIR = leases;
+  const errorsWere = rendererErrors.length;
+
+  const check = (ok: unknown, why: string): void => { if (!ok) throw new Error(why); };
+  const until = async (what: string, ms: number, test: () => boolean | Promise<boolean>): Promise<void> => {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (await test()) return;
+      if (Date.now() > end) throw new Error(`${what}: not within ${ms} ms`);
+      await sleep(25);
+    }
+  };
+  const note = (name: string, text: string): string => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+  const disk = (p: string): string => fs.readFileSync(p, 'utf8');
+  const mtime = (p: string): bigint => fs.statSync(p, { bigint: true }).mtimeNs;
+  /* An agent's write: the whole note to a temp file beside it, renamed over it. */
+  const agentWrite = (p: string, text: string): void => {
+    const tmp = path.join(dir, `.${path.basename(p)}.agent-tmp`);
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, p);
+  };
+  const leaseFiles = (): string[] => fs.readdirSync(leases).filter((f) => f.endsWith('.json'));
+  const value = (id: string): Promise<string | null> => js(`window.__liveSync.value(${q(id)})`);
+  const dirty = (id: string): Promise<boolean> => js(`window.__liveSync.dirty(${q(id)})`);
+  const caret = (id: string): Promise<{ line: string; col: number } | null> => js(`window.__liveSync.caret(${q(id)})`);
+  const question = (): Promise<{ title: string; kind: string } | null> => js('window.__liveSync.question()');
+  /* Opened in Live Preview (the switch's middle place) with the editor focused, as a click into the note leaves it. */
+  const openLive = async (p: string): Promise<string> => {
+    const id = await js<string | null>(`window.__liveSync.open(${q(p)})`);
+    check(id, `${path.basename(p)} did not open`);
+    const pos = await js<string | null>(`window.__liveSync.pos(${q(id)})`);
+    check(pos === '1' && (await value(id as string)) !== null, `${path.basename(p)} did not open in Live Preview (the switch is at ${pos})`);
+    win.webContents.focus();
+    check(await js<boolean>(`window.__liveSync.focus(${q(id)})`), 'the editor did not take the focus');
+    await sleep(100);
+    return id as string;
+  };
+  /* The caret on the line starting `prefix`, at `col` (-1: its end), checked where the editor shows it. */
+  const place = async (id: string, prefix: string, col: number): Promise<void> => {
+    check(await js<boolean>(`window.__liveSync.place(${q(id)}, ${q(prefix)}, ${col})`), `no line starting ${q(prefix)} to put the caret on`);
+    const c = await caret(id);
+    check(c && c.line.startsWith(prefix) && c.col === (col < 0 ? c.line.length : col), `the caret did not go to ${q(prefix)} at ${col}: ${q(c)}`);
+  };
+  const type = async (s: string): Promise<void> => { await win.webContents.insertText(s); await sleep(100); };
+  /* After every round: a question still open is answered "use the version on disk" (which keeps the screen's text beside the
+     note), the round's tabs close, and whatever the close set off has time to be written. */
+  const closeAll = async (): Promise<void> => {
+    if (await question()) { await js(`window.__liveSync.answer('viewer.conflict.takeTheirs')`); await sleep(500); }
+    await js('window.__liveSync.closeAll()');
+    await sleep(1000);
+  };
+  const failed: number[] = [];
+  const round = async (n: number, what: string, body: () => Promise<string>): Promise<void> => {
+    try {
+      const done = await body();
+      say(`round ${n} OK ✓ — ${what}: ${done}`);
+    } catch (e) {
+      failed.push(n);
+      console.error(`shell-smoke: live sync — round ${n} FAILED — ${what}: ${String((e as Error)?.message ?? e)}`);
+    } finally { await closeAll().catch(() => undefined); }
+  };
+
+  let setupError = '';
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    /* The page's side: the viewer's own functions (openViewer, closePane, the pane's liveEditor), and the caret put and read
+       through the page's selection, which CodeMirror keeps in step with its own while the editor holds the focus. */
+    await js(`(() => {
+      const opened = new Set();
+      const pane = (id) => panes.get(id);
+      const content = (id) => (pane(id) ? pane(id).el.querySelector('.cm-content') : null);
+      window.__liveSync = {
+        openWas: OPENNOTESIN,
+        async open(p) {
+          await openViewer(p);
+          for (const [id, v] of panes) if (v.kind === 'view' && v.path === p) { opened.add(id); return id; }
+          return null;
+        },
+        pos: (id) => pane(id)?.el.querySelector('.vview')?.dataset.pos ?? null,
+        value: (id) => pane(id)?.liveEditor?.()?.value() ?? null,
+        dirty: (id) => !!pane(id)?.dirty,
+        focus(id) { const ed = pane(id)?.liveEditor?.(); if (!ed) return false; ed.focus(); return document.activeElement === content(id); },
+        place(id, prefix, col) {
+          const line = [...(pane(id)?.el.querySelectorAll('.cm-line') ?? [])].find((l) => l.textContent.startsWith(prefix));
+          if (!line) return false;
+          let left = col < 0 ? line.textContent.length : col, node = null;
+          const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) { if (left <= n.length) { node = n; break; } left -= n.length; }
+          if (!node) return false;
+          const r = document.createRange();
+          r.setStart(node, left); r.collapse(true);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+          document.dispatchEvent(new Event('selectionchange'));   // CodeMirror takes it now, as it takes a click, not a task later
+          return true;
+        },
+        caret(id) {
+          const s = getSelection();
+          if (!s.focusNode || document.activeElement !== content(id)) return null;
+          const at = s.focusNode.nodeType === 1 ? s.focusNode : s.focusNode.parentElement;
+          const line = at && at.closest('.cm-line');
+          if (!line) return null;
+          const r = document.createRange();
+          r.setStart(line, 0); r.setEnd(s.focusNode, s.focusOffset);
+          return { line: line.textContent, col: r.toString().length };
+        },
+        question() {
+          const m = document.querySelector('.modal-wrap');
+          if (!m) return null;
+          const body = m.querySelector('.mbody')?.textContent ?? '';
+          return { title: m.querySelector('.mtitle')?.textContent ?? '', kind: body === t('viewer.conflict.body') ? 'conflict' : body === t('viewer.conflict.staleBody') ? 'stale' : 'other' };
+        },
+        answer(key) {
+          const b = [...document.querySelectorAll('.modal-wrap .macts button')].find((x) => x.textContent === t(key));
+          if (b) b.click();
+          return !!b;
+        },
+        readOnly(id) {
+          const el = pane(id)?.el;
+          if (!el) return null;
+          const btn = (label) => [...el.querySelectorAll('.vview .zv-b')].find((b) => b.getAttribute('aria-label') === label);
+          const boxes = [...el.querySelectorAll('.mdview input[type="checkbox"]')];
+          return { pos: el.querySelector('.vview')?.dataset.pos ?? null, liveLocked: !!btn(t('viewer.live'))?.disabled,
+            sourceLocked: !!btn(t('viewer.edit'))?.disabled, boxes: boxes.length, boxesLocked: boxes.every((b) => b.disabled),
+            notice: !!el.querySelector('.vnotice') && !el.querySelector('.vnotice').hidden, editor: !!pane(id).liveEditor?.() };
+        },
+        /* A click on each checkbox (what the browser does with the operator's click), and whether that ticked it on screen; then
+           the same click dispatched to it, which reaches the viewer's own handler even where the browser holds a click back from
+           a locked box (a dispatched click also runs the box's own toggle, locked or not, which no operator's click can). */
+        clickBoxes(id) {
+          const boxes = [...pane(id).el.querySelectorAll('.mdview input[type="checkbox"]')];
+          for (const b of boxes) b.click();
+          const ticked = boxes.map((b) => b.checked);
+          for (const b of boxes) b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          return ticked;
+        },
+        closeAll() { for (const id of opened) if (panes.has(id)) closePane(id); opened.clear(); return true; },
+      };
+      OPENNOTESIN = 'live';
+      return true;
+    })()`);
+
+    await round(1, 'open in Live Preview, no keystrokes for 1.5 s, close', async () => {
+      const p = note('open-close.md', ['---', 'title: Open and close', 'tags: [smoke]', '---', '# Open and close', '',
+        'Some **bold**, some _italic_, a `code span` and a [[Wiki Link|wikilink]].',
+        'A [web link](https://example.com) and two trailing spaces  ', '\tA tab-indented line.', '',
+        '- a bullet', '  - a nested bullet', '- [ ] an open task', '- [x] a done task', '',
+        '| a | b |', '|---|---|', '| 1 | 2 |', '', '```js', 'const x = 1;', '```', '', '> a quote', '',
+        'Ünïcödé, and no line break at the end'].join('\n'));
+      const bytes = fs.readFileSync(p), was = fs.statSync(p, { bigint: true });
+      await openLive(p);
+      await sleep(1500);
+      await js('window.__liveSync.closeAll()');
+      await sleep(1000);   // past the 700 ms autosave: a write the close set off has landed
+      const now = fs.statSync(p, { bigint: true });
+      check(fs.readFileSync(p).equals(bytes), 'the note\'s bytes changed');
+      check(now.mtimeNs === was.mtimeNs && now.ino === was.ino, 'the note was written (its mtime or inode moved)');
+      check(leaseFiles().length === 0, 'an editing lease was taken for a note nobody typed in');
+      return `${bytes.length} bytes and the mtime unchanged, no lease taken`;
+    });
+
+    await round(2, 'nothing unsaved, an outside write', async () => {
+      const p = note('reload.md', '# Reload\n\nfirst line\nthe caret line\nlast line\n');
+      const id = await openLive(p);
+      await place(id, 'the caret line', 4);
+      const outside = '# Reload\n\na line written above\nfirst line\nthe caret line\nlast line, rewritten\n';
+      agentWrite(p, outside);
+      const written = mtime(p);
+      await until('the new text to show', 3000, async () => (await value(id)) === outside);
+      const c = await caret(id);
+      check(c && c.line === 'the caret line' && c.col === 4, `the caret left its text: ${q(c)}`);
+      check(!(await dirty(id)), 'the reload marked the note unsaved');
+      await sleep(1000);
+      check(disk(p) === outside && mtime(p) === written, 'the App wrote the note after showing the outside write');
+      return 'the new text shows, the caret stayed after "the " on its line, nothing was written back';
+    });
+
+    await round(3, 'typed text, then an outside write to other lines', async () => {
+      const start = '# Merge\n\n- [ ] the agent\'s task\n\ntyped here:\n\nlast line\n';
+      const p = note('merge.md', start);
+      const id = await openLive(p);
+      await place(id, 'typed here:', -1);
+      await type(' mine');
+      const outside = start.replace('- [ ]', '- [x]') + 'the agent\'s line\n';
+      agentWrite(p, outside);
+      const want = outside.replace('typed here:', 'typed here: mine');
+      await until('the save to hold both', 4000, () => disk(p) === want);
+      await until('the editor to show both, saved', 2000, async () => (await value(id)) === want && !(await dirty(id)));
+      return 'after the save the disk holds the typed text, the tick and the appended line, each once; the editor shows the same';
+    });
+
+    await round(4, 'overlapping edits', async () => {
+      const start = '# Clash\n\nthe shared line\n\nanother line\n';
+      const p = note('clash.md', start);
+      const id = await openLive(p);
+      await place(id, 'the shared line', -1);
+      await type(', mine');
+      const outside = start.replace('the shared line', 'the shared line, theirs');
+      agentWrite(p, outside);
+      const written = mtime(p);
+      await until('the conflict question', 4000, async () => (await question())?.kind === 'conflict');
+      await sleep(1000);   // the question stays up, and nothing is written while it does
+      check((await question())?.kind === 'conflict', 'the conflict question went away unanswered');
+      check(disk(p) === outside && mtime(p) === written, 'the note was written while the question was open');
+      check(fs.readdirSync(dir).filter((f) => f.startsWith('clash')).length === 1, 'a file was written beside the note before the question was answered');
+      check((await value(id)) === start.replace('the shared line', 'the shared line, mine'), 'the operator\'s text left the screen');
+      return 'the question is up, the disk holds the outside write untouched, the screen keeps the typed text';
+    });
+
+    await round(5, 'the caret through an outside write, then menu Undo', async () => {
+      const start = '# Caret\n\n- [ ] tick me\n\nthe caret line\n\nlast line\n';
+      const p = note('caret.md', start);
+      const id = await openLive(p);
+      await place(id, 'the caret line', 4);
+      const outside = start.replace('- [ ] tick me', '- [x] tick me') + 'appended at the end\n';
+      agentWrite(p, outside);
+      await until('the write to show', 3000, async () => (await value(id)) === outside);
+      await type('Q');
+      const typed = await value(id);
+      check(typed === outside.replace('the caret line', 'the Qcaret line'), `Q did not land at the caret's text: ${q(typed)}`);
+      await smokeMenu(win, 'undo');
+      const undone = await value(id);
+      check(undone === outside, `menu Undo did not take back exactly Q: ${q(undone)}`);
+      await until('the undo to be saved', 3000, async () => !(await dirty(id)));
+      check(disk(p) === outside, `the disk does not hold the outside write: ${q(disk(p))}`);
+      return 'Q landed after "the ", menu Undo took back only Q, and the tick and the appended line stay on screen and on disk';
+    });
+
+    await round(6, 'the editing lease', async () => {
+      const start = '# Lease\n\ntyping here:\n';
+      const p = note('lease.md', start);
+      const real = fs.realpathSync.native(p);
+      const file = path.join(leases, `${leaseId(real)}.json`);
+      const id = await openLive(p);
+      await place(id, 'typing here:', -1);
+      const left: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        await win.webContents.insertText(String(i));
+        await sleep(150);
+        if (i !== 3 && i !== 9) continue;
+        check(fs.existsSync(file), `no lease file while typing (after ${i + 1} characters)`);
+        const l = JSON.parse(fs.readFileSync(file, 'utf8')) as { contract?: unknown; path?: unknown; pid?: unknown; until?: unknown };
+        const ms = Number(l.until) - Date.now();
+        check(l.contract === 1 && l.path === real && l.pid === process.pid && ms > 0, `not a live contract-1 lease on this note: ${q(l)}`);
+        left.push(ms);
+      }
+      await until('the save', 3000, () => disk(p) === start.replace('typing here:', 'typing here:0123456789'));
+      await until('the lease to go after the save', 2000, () => !fs.existsSync(file));
+      return `the lease was live while typing (${left.map((ms) => `${ms} ms left`).join(', ')}) and gone after the save`;
+    });
+
+    await round(7, 'a stale rewrite', async () => {
+      const start = '# Stale\n\nthe App\'s line\n- [ ] the writer\'s task\n';
+      const p = note('stale.md', start);
+      const id = await openLive(p);
+      await place(id, 'the App\'s line', -1);
+      const read = disk(p);   // the writer reads the note
+      await type(', saved');
+      const saved = start.replace('the App\'s line', 'the App\'s line, saved');
+      await until('the App\'s save', 3000, () => disk(p) === saved);
+      const stale = read.replace('- [ ]', '- [x]');
+      agentWrite(p, stale);   // and renames its copy, made from what it read, over the App's save
+      await until('the stale-rewrite question', 3000, async () => (await question())?.kind === 'stale');
+      const shown = await value(id);
+      check(shown === saved, `the screen does not hold the App's text: ${q(shown)}`);
+      check(disk(p) === stale, 'the App wrote over the rewrite before the question was answered');
+      return 'the question is up with the App\'s text on screen, and the disk holds the writer\'s copy untouched';
+    });
+
+    await round(8, `the soak: ${SOAK_MS / 1000} s of typing at the end and in the middle while a writer appends and ticks`, async () => {
+      const start = soakNote();
+      const p = note('soak.md', start);
+      const id = await openLive(p);
+      const typed = { middle: '', end: '' };
+      const ticked: number[] = [];
+      let writes = 0, writerError = '';
+      const writer = setInterval(() => {
+        try {
+          const w = soakWrite(disk(p), writes + 1);
+          agentWrite(p, w.text);
+          writes++;
+          if (w.ticked !== null) ticked.push(w.ticked);
+        } catch (e) { writerError = String((e as Error)?.message ?? e); }
+      }, 700);
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      let n = 0, turns = 0;
+      const t0 = Date.now();
+      try {
+        /* Each turn: the caret to the end of one line, typing, a pause in which the autosave merges the writer's blocks in
+           under the caret (and the clean note reloads the writes after it), then typing on from wherever the caret is, so a
+           caret the merge moved sends the rest of the turn somewhere else. The next turn moves to the other line unsaved. */
+        for (let at: 'end' | 'middle' = 'end'; Date.now() - t0 < SOAK_MS; at = at === 'end' ? 'middle' : 'end') {
+          await place(id, at === 'end' ? 'E:' : 'M:', -1);
+          turns++;
+          for (let half = 0; half < 2; half++) {
+            if (half) await sleep(1000);
+            const stop = Math.min(Date.now() + 1250, t0 + SOAK_MS);
+            while (Date.now() < stop) {
+              const ch = chars[n++ % chars.length];
+              await win.webContents.insertText(ch);
+              typed[at] += ch;
+              await sleep(150);
+            }
+          }
+        }
+      } finally { clearInterval(writer); }
+      check(!writerError, `the writer failed: ${writerError}`);
+      check(!(await question()), 'a conflict question came up during the soak');
+      await until('the last save', 5000, async () => !(await dirty(id)) && (await value(id)) === disk(p));
+      const problems = soakProblems(disk(p), typed, writes, ticked, start);
+      check(!problems.length, problems.slice(0, 8).join('; ') + (problems.length > 8 ? ` (and ${problems.length - 8} more)` : ''));
+      return `${typed.end.length} characters typed at the end and ${typed.middle.length} in the middle over ${turns} turns, ${writes} blocks and ${ticked.length} ticks written: each on disk exactly once, no line fused`;
+    });
+
+    await round(9, 'a mixed-line-ending note', async () => {
+      const p = note('mixed.md', '# Mixed\r\n\r\n- [ ] a task\n- [ ] another task\r\n');
+      const bytes = fs.readFileSync(p), was = fs.statSync(p, { bigint: true });
+      const id = await js<string | null>(`window.__liveSync.open(${q(p)})`);
+      check(id, 'the note did not open');
+      type ReadOnly = { pos: string | null; liveLocked: boolean; sourceLocked: boolean; boxes: number; boxesLocked: boolean; notice: boolean; editor: boolean };
+      const ro = await js<ReadOnly | null>(`window.__liveSync.readOnly(${q(id)})`);
+      check(ro && ro.pos === '0' && ro.liveLocked && ro.sourceLocked && ro.notice && !ro.editor, `it did not open read-only in Reading: ${q(ro)}`);
+      check(ro && ro.boxes === 2 && ro.boxesLocked, `its checkboxes are not locked: ${q(ro)}`);
+      const ticked = await js<boolean[]>(`window.__liveSync.clickBoxes(${q(id)})`);
+      check(ticked.every((c) => !c), 'a click ticked a checkbox on screen');
+      await sleep(1000);
+      const now = fs.statSync(p, { bigint: true });
+      check(fs.readFileSync(p).equals(bytes) && now.mtimeNs === was.mtimeNs, 'a checkbox click wrote the note');
+      return 'it opened in Reading with Live Preview, Source and both checkboxes locked; a click on each left its bytes and mtime unchanged';
+    });
+  } catch (e) {
+    setupError = String((e as Error)?.message ?? e);
+  } finally {
+    await closeAll().catch(() => undefined);
+    await js('(() => { if (window.__liveSync) { OPENNOTESIN = window.__liveSync.openWas; delete window.__liveSync; } return true; })()').catch(() => null);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* reported below */ }
+    if (leaseDirWas === undefined) delete process.env.AIOS_EDITING_DIR; else process.env.AIOS_EDITING_DIR = leaseDirWas;
+  }
+  const left = leaseFiles();
+  try { fs.rmSync(leases, { recursive: true, force: true }); } catch { /* temp */ }
+  const dirGone = !fs.existsSync(dir);
+  const thrown = rendererErrors.slice(errorsWere);
+  const cleanupOk = dirGone && !left.length;
+  if (cleanupOk) say('cleanup — .glass/smoke-live removed, no lease left in the temp editing folder');
+  else console.error(`shell-smoke: live sync — cleanup FAILED — ${dirGone ? '' : '.glass/smoke-live is still there; '}${left.length ? `leases left: ${left.join(', ')}` : ''}`);
+  const bad: string[] = [];
+  if (setupError) bad.push(`the gate could not run: ${setupError}`);
+  if (failed.length) bad.push(`round${failed.length > 1 ? 's' : ''} ${failed.join(', ')} failed`);
+  if (!cleanupOk) bad.push('cleanup failed');
+  if (thrown.length) bad.push(`the renderer threw: ${[...new Set(thrown)].slice(0, 3).join(' | ')}`);
+  return bad.length ? { status: 'failed', detail: bad.join('; ') } : { status: 'ok', detail: 'ok' };
 }
 
 /* ── SMOKE: the chat view over a REAL Claude Code session, end to end ───────────────────────────
@@ -3713,6 +4093,17 @@ app.whenReady().then(() => {
         if (parity.ok) console.log('shell-smoke: live parity OK ✓ — menu Undo and Redo reach the Live Preview history; Tab, find, change bars, ruler and zoom work in the bundle');
         else console.error(`shell-smoke: live parity FAILED — ${parity.detail}`);
         live = parity.ok;
+      }
+      /* The Live Preview safety gate: never loses, duplicates or fuses the operator's or an agent's text. Outside the fast gates'
+         ceiling (its soak alone types for 20 s); SKIPPED without a fixture, which strict mode fails. Like parity, it decides `live`. */
+      if (live) {
+        const sync = await liveSyncSmoke(win).catch((e): SmokeSyncVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));
+        if (sync.status === 'ok') console.log('shell-smoke: live sync OK ✓ — 9 rounds: Live Preview never lost, duplicated or fused the operator\'s or an agent\'s text on disk');
+        else if (sync.status === 'skipped' && !SMOKE_STRICT) console.log(`shell-smoke: live sync SKIPPED — ${sync.detail}`);
+        else if (sync.status === 'skipped') console.error(`shell-smoke: live sync FAILED: strict mode, but the gate did not run — ${sync.detail} (check GLASS_FRAMEWORK_PATH)`);
+        else console.error(`shell-smoke: live sync FAILED — ${sync.detail}`);
+        const liveSyncOk = sync.status === 'ok' || (sync.status === 'skipped' && !SMOKE_STRICT);
+        live = liveSyncOk;
       }
       let chat: SmokeChatVerdict = { status: 'skipped', detail: 'an earlier gate failed' };
       if (ok && assets.ok) chat = await chatViewSmoke(win).catch((e): SmokeChatVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));
