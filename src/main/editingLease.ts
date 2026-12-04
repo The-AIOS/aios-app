@@ -3,7 +3,8 @@
  * `<id>.json` in the editing folder so agents can wait. The App only writes leases; it never reads
  * one to decide anything. Contract 1: { contract, path (real), pid, until }, until = now + 3 s,
  * rewritten at most once a second. The id is the first 16 hex of SHA-256 of the real path,
- * lowercased first on macOS and Windows (their file systems ignore case).
+ * normalised to NFC and lowercased first on macOS and Windows (their file systems ignore case
+ * and their names may arrive in either Unicode form).
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -20,7 +21,7 @@ export function leaseDir(): string {
 }
 
 export function leaseId(realPath: string, platform: NodeJS.Platform = process.platform): string {
-  const key = platform === 'darwin' || platform === 'win32' ? realPath.toLowerCase() : realPath;
+  const key = platform === 'darwin' || platform === 'win32' ? realPath.normalize('NFC').toLowerCase() : realPath;
   return createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
