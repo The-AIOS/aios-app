@@ -41,7 +41,7 @@ function ensureReadme(dir: string): void {
   fs.writeFileSync(path.join(dir, 'README.md'),
     `${STAMP}\n\nThe AIOS App writes one lease file here while a note has unsaved changes.\n\n` +
     `Each file is \`<id>.json\` = \`{ "contract": 1, "path": "<real path>", "pid": <App pid>, "until": <epoch ms> }\`.\n` +
-    `\`<id>\` is the first 16 hex characters of the SHA-256 of the real path (lowercased first on macOS and Windows).\n` +
+    `\`<id>\` is the first 16 hex characters of the SHA-256 of the real path (normalised to NFC and lowercased first on macOS and Windows).\n` +
     `A lease whose pid is not running, or whose until has passed, is void. Wait, read the note again, then write.\n`);
   readmeDir = dir;
 }

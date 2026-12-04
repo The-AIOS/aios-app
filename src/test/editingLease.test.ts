@@ -103,6 +103,7 @@ test('a dead pid or a passed until is void', () => {
 test('the README carries the contract stamp', () => {
   holdLease(note(), 1000);
   assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /<!-- aios-editing: contract 1 -->/);
+  assert.match(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), /normalised to NFC and lowercased first on macOS and Windows/);
 });
 
 test('holding never throws, even when the folder cannot be made', () => {
