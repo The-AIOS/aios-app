@@ -66,7 +66,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
 import { holdLease, releaseLease, releaseAll, createSenderLeases, leaseId } from './editingLease';   // RFC live-preview § 4.5
-import { soakNote, soakWrite, soakProblems } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
+import { soakNote, soakWrite, soakProblems, type EndTurn } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -1004,6 +1004,14 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
    ~/.aios/editing is never written. Without a fixture it is SKIPPED, which strict mode turns into a failure. */
 type SmokeSyncVerdict = { status: 'ok' | 'skipped' | 'failed'; detail: string };
 const SOAK_MS = 20000;
+/* How long the soak holds each of its note's saves in main before the disk is read, so the operator's typing can land while
+   one is in flight; and the bound on each round, generous for the soak (20 s of typing, up to ~3 s of waits per turn, the
+   last save and the close). A round past it fails the gate instead of hanging it. */
+const SOAK_SAVE_HOLD_MS = 300;
+const LIVE_SYNC_ROUND_MS = 60000;
+/* Set only by the live sync gate's soak, under --smoke: fs:saveMerged awaits it first, before it reads the disk, so a save is
+   held in flight without opening a gap between that read and the write. */
+let smokeSaveHold: ((target: string) => Promise<void>) | null = null;
 async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
   const fixture = process.env.GLASS_FRAMEWORK_PATH;
   if (!fixture) return { status: 'skipped', detail: 'no fixture (GLASS_FRAMEWORK_PATH is not set); this gate never writes into a real vault' };
@@ -1063,21 +1071,41 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
   };
   const type = async (s: string): Promise<void> => { await win.webContents.insertText(s); await sleep(100); };
   /* After every round: a question still open is answered "use the version on disk" (which keeps the screen's text beside the
-     note), the round's tabs close, and whatever the close set off has time to be written. */
+     note), the round's tabs close, and whatever the close set off has time to be written. A question that cannot be
+     answered fails the round it was left open by, not the next one. */
   const closeAll = async (): Promise<void> => {
-    if (await question()) { await js(`window.__liveSync.answer('viewer.conflict.takeTheirs')`); await sleep(500); }
+    const open = await question();
+    if (open) {
+      check(await js<boolean>(`window.__liveSync.answer('viewer.conflict.takeTheirs')`), `a question was left open with no "use the version on disk" answer: ${q(open)}`);
+      await sleep(500);
+    }
     await js('window.__liveSync.closeAll()');
     await sleep(1000);
   };
+  /* A page call that never settles fails the gate rather than hanging it: `p` past `ms` is an error. */
+  const within = <T>(ms: number, what: string, p: Promise<T>): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms / 1000} s`)), ms); });
+    return Promise.race([p, late]).finally(() => clearTimeout(timer));
+  };
+  let stopSoak = (): void => undefined;   // the soak's writer and save hold, stopped from here too if its round never ends
   const failed: number[] = [];
+  let hung = '';
   const round = async (n: number, what: string, body: () => Promise<string>): Promise<void> => {
+    const fail = (why: string): void => {
+      failed.push(n);
+      console.error(`shell-smoke: live sync — round ${n} FAILED — ${what}: ${why}`);
+    };
+    if (hung) return fail(`not run: ${hung}, so the page may still be busy with it`);
     try {
-      const done = await body();
+      const done = await within(LIVE_SYNC_ROUND_MS, `round ${n}`, (async () => { const d = await body(); await closeAll(); return d; })());
       say(`round ${n} OK ✓ — ${what}: ${done}`);
     } catch (e) {
-      failed.push(n);
-      console.error(`shell-smoke: live sync — round ${n} FAILED — ${what}: ${String((e as Error)?.message ?? e)}`);
-    } finally { await closeAll().catch(() => undefined); }
+      const why = String((e as Error)?.message ?? e);
+      if (why.endsWith(`did not finish within ${LIVE_SYNC_ROUND_MS / 1000} s`)) { hung = why; stopSoak(); }
+      fail(why);
+      if (!hung) await within(15000, 'closing the round', closeAll()).catch(() => undefined);   // the next round starts with no tab open
+    }
   };
 
   let setupError = '';
@@ -1086,7 +1114,7 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
     fs.mkdirSync(dir, { recursive: true });
     /* The page's side: the viewer's own functions (openViewer, closePane, the pane's liveEditor), and the caret put and read
        through the page's selection, which CodeMirror keeps in step with its own while the editor holds the focus. */
-    await js(`(() => {
+    await within(15000, 'setting up the page', js(`(() => {
       const opened = new Set();
       const pane = (id) => panes.get(id);
       const content = (id) => (pane(id) ? pane(id).el.querySelector('.cm-content') : null);
@@ -1100,6 +1128,7 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
         pos: (id) => pane(id)?.el.querySelector('.vview')?.dataset.pos ?? null,
         value: (id) => pane(id)?.liveEditor?.()?.value() ?? null,
         dirty: (id) => !!pane(id)?.dirty,
+        typedDuringSave: (id) => pane(id)?.typedDuringSave ?? 0,
         focus(id) { const ed = pane(id)?.liveEditor?.(); if (!ed) return false; ed.focus(); return document.activeElement === content(id); },
         place(id, prefix, col) {
           const line = [...(pane(id)?.el.querySelectorAll('.cm-line') ?? [])].find((l) => l.textContent.startsWith(prefix));
@@ -1158,7 +1187,7 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
       };
       OPENNOTESIN = 'live';
       return true;
-    })()`);
+    })()`));
 
     await round(1, 'open in Live Preview, no keystrokes for 1.5 s, close', async () => {
       const p = note('open-close.md', ['---', 'title: Open and close', 'tags: [smoke]', '---', '# Open and close', '',
@@ -1291,7 +1320,8 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
       const start = soakNote();
       const p = note('soak.md', start);
       const id = await openLive(p);
-      const typed = { middle: '', end: '' };
+      const ends: EndTurn[] = [];
+      let middle = '';
       const ticked: number[] = [];
       let writes = 0, writerError = '';
       const writer = setInterval(() => {
@@ -1302,36 +1332,86 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
           if (w.ticked !== null) ticked.push(w.ticked);
         } catch (e) { writerError = String((e as Error)?.message ?? e); }
       }, 700);
+      /* Each save of this note waits in main before it reads the disk, so a turn can type on while one is in flight. */
+      let held = 0, holdEnds = 0;
+      smokeSaveHold = async (target) => {
+        if (target !== p) return;
+        held++;
+        holdEnds = Date.now() + SOAK_SAVE_HOLD_MS;
+        await sleep(SOAK_SAVE_HOLD_MS);
+      };
+      stopSoak = () => { clearInterval(writer); smokeSaveHold = null; };
+      const mod: 'meta' | 'control' = process.platform === 'darwin' ? 'meta' : 'control';
+      const modKey = async (keyCode: 'End' | 'Home'): Promise<void> => {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers: [mod] });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers: [mod] });
+        await sleep(100);
+      };
       const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-      let n = 0, turns = 0;
+      let n = 0, turns = 0, through = 0;
       const t0 = Date.now();
-      try {
-        /* Each turn: the caret to the end of one line, typing, a pause in which the autosave merges the writer's blocks in
-           under the caret (and the clean note reloads the writes after it), then typing on from wherever the caret is, so a
-           caret the merge moved sends the rest of the turn somewhere else. The next turn moves to the other line unsaved. */
-        for (let at: 'end' | 'middle' = 'end'; Date.now() - t0 < SOAK_MS; at = at === 'end' ? 'middle' : 'end') {
-          await place(id, at === 'end' ? 'E:' : 'M:', -1);
-          turns++;
-          for (let half = 0; half < 2; half++) {
-            if (half) await sleep(1000);
-            const stop = Math.min(Date.now() + 1250, t0 + SOAK_MS);
-            while (Date.now() < stop) {
-              const ch = chars[n++ % chars.length];
-              await win.webContents.insertText(ch);
-              typed[at] += ch;
-              await sleep(150);
-            }
-          }
+      const typeFor = async (ms: number): Promise<string> => {
+        let s = '';
+        const stop = Math.min(Date.now() + ms, t0 + SOAK_MS);
+        while (Date.now() < stop) {
+          const ch = chars[n++ % chars.length];
+          await win.webContents.insertText(ch);
+          s += ch;
+          await sleep(150);
         }
-      } finally { clearInterval(writer); }
+        return s;
+      };
+      try {
+        /* Each turn: the caret to the note's end (⌘End, as the operator gets there: the end it has at that moment, a new last
+           line or a typed one with no line break after it) or to the middle line, typing, then the autosave. In two turns of
+           every four the typing goes on while that save is held in flight, so what is on screen moves past what was sent; in
+           the others it goes on once the save is back and its merge is on screen. Either way it goes on from wherever the
+           caret is, so a caret the merge moved sends the rest of the turn somewhere else. */
+        for (let at: 'end' | 'middle' = 'end'; Date.now() - t0 < SOAK_MS; at = at === 'end' ? 'middle' : 'end') {
+          turns++;
+          let turn: EndTurn | null = null;
+          if (at === 'end') {
+            await modKey('End');
+            const text = (await value(id)) ?? '';
+            const last = text.slice(text.lastIndexOf('\n') + 1);
+            const c = await caret(id);
+            check(c && c.line === last && c.col === last.length, `⌘End did not take the caret to the note's end (${q(last)}): ${q(c)}`);
+            ends.push(turn = { startsOn: last, text: '' });
+          } else {
+            await modKey('Home');
+            await place(id, 'M:', -1);
+          }
+          const typed = (s: string): void => { if (turn) turn.text += s; else middle += s; };
+          const first = await typeFor(1250);
+          typed(first);
+          if (!first) break;
+          const was = held;
+          await until('the autosave to reach main', 3000, async () => held > was || !!(await question()));
+          check(!(await question()), 'a conflict question came up during the soak');
+          const inFlight = turns % 4 === 1 || turns % 4 === 2;
+          if (inFlight && holdEnds - Date.now() > 120) {
+            const s = await typeFor(1250);   // its first character lands while the save is held, before main reads the disk
+            if (s) through++;
+            typed(s);
+            continue;
+          }
+          await until('the save to come back', 3000, () => Date.now() >= holdEnds);
+          await sleep(300);
+          typed(await typeFor(1250));
+        }
+      } finally { stopSoak(); }
       check(!writerError, `the writer failed: ${writerError}`);
       check(!(await question()), 'a conflict question came up during the soak');
       await until('the last save', 5000, async () => !(await dirty(id)) && (await value(id)) === disk(p));
-      const problems = soakProblems(disk(p), typed, writes, ticked, start);
+      const kept = await js<number>(`window.__liveSync.typedDuringSave(${q(id)})`);
+      check(through >= 1 && kept >= through, `typing went on during a save in flight in ${through} turn(s), and ${kept} save(s) came back to typing made since they were sent: the path that keeps that typing did not run`);
+      check(ends.some((t) => t.startsOn === ''), `no turn at the end began on a new last line: ${q(ends.map((t) => t.startsOn))}`);
+      const problems = soakProblems(disk(p), { middle, ends }, writes, ticked, start);
       check(!problems.length, problems.slice(0, 8).join('; ') + (problems.length > 8 ? ` (and ${problems.length - 8} more)` : ''));
-      return `${typed.end.length} characters typed at the end and ${typed.middle.length} in the middle over ${turns} turns, ${writes} blocks and ${ticked.length} ticks written: each on disk exactly once, no line fused`;
+      const atEnd = ends.reduce((k, t) => k + t.text.length, 0), newLines = ends.filter((t) => t.startsOn === '').length;
+      return `${atEnd} characters typed at the note's end over ${ends.length} turns (${newLines} on a new last line, ${ends.length - newLines} on one with no line break after it) and ${middle.length} in the middle; `
+        + `${held} saves held ${SOAK_SAVE_HOLD_MS} ms in flight, typing went on during ${through} of them and ${kept} came back to it; ${writes} blocks and ${ticked.length} ticks written: each on disk exactly once, no line fused`;
     });
-
     await round(9, 'a mixed-line-ending note', async () => {
       const p = note('mixed.md', '# Mixed\r\n\r\n- [ ] a task\n- [ ] another task\r\n');
       const bytes = fs.readFileSync(p), was = fs.statSync(p, { bigint: true });
@@ -1342,6 +1422,8 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
       check(ro && ro.pos === '0' && ro.liveLocked && ro.sourceLocked && ro.notice && !ro.editor, `it did not open read-only in Reading: ${q(ro)}`);
       check(ro && ro.boxes === 2 && ro.boxesLocked, `its checkboxes are not locked: ${q(ro)}`);
       const ticked = await js<boolean[]>(`window.__liveSync.clickBoxes(${q(id)})`);
+      /* Defence in depth: by spec .click() on a disabled box does nothing, so this holds while the boxes are locked (checked
+         above). The bytes below are the round's verdict: the dispatched click reaches the viewer's handler regardless. */
       check(ticked.every((c) => !c), 'a click ticked a checkbox on screen');
       await sleep(1000);
       const now = fs.statSync(p, { bigint: true });
@@ -1351,13 +1433,16 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
   } catch (e) {
     setupError = String((e as Error)?.message ?? e);
   } finally {
-    await closeAll().catch(() => undefined);
-    await js('(() => { if (window.__liveSync) { OPENNOTESIN = window.__liveSync.openWas; delete window.__liveSync; } return true; })()').catch(() => null);
+    stopSoak();
+    await within(15000, 'closing the last round', closeAll()).catch(() => undefined);
+    await within(5000, 'restoring the page', js('(() => { if (window.__liveSync) { OPENNOTESIN = window.__liveSync.openWas; delete window.__liveSync; } return true; })()')).catch(() => null);
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* reported below */ }
-    if (leaseDirWas === undefined) delete process.env.AIOS_EDITING_DIR; else process.env.AIOS_EDITING_DIR = leaseDirWas;
   }
+  /* The temp editing folder stays the App's until its leases are counted and it is removed: a lease taken or let go late
+     (a close's last save) lands there, never in the operator's own. */
   const left = leaseFiles();
   try { fs.rmSync(leases, { recursive: true, force: true }); } catch { /* temp */ }
+  if (leaseDirWas === undefined) delete process.env.AIOS_EDITING_DIR; else process.env.AIOS_EDITING_DIR = leaseDirWas;
   const dirGone = !fs.existsSync(dir);
   const thrown = rendererErrors.slice(errorsWere);
   const cleanupOk = dirGone && !left.length;
@@ -2701,7 +2786,8 @@ ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: 
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
    from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
    The plain fs:write stays for writers that own their file outright (the Designer). */
-ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown, recent?: unknown) => {
+ipcMain.handle('fs:saveMerged', async (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown, recent?: unknown) => {
+  if (SMOKE && smokeSaveHold) await smokeSaveHold(String(relOrAbs));   // the live sync smoke's save in flight; nothing below waits, so read, merge and write stay one step
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };
   let disk: string | null = null;

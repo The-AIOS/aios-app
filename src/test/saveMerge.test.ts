@@ -95,6 +95,10 @@ guarded('main reads the disk and decides BEFORE writing; a conflict writes nothi
   (s) => { const h = handlerOf(s, 'fs:saveMerged'); const read = h.indexOf('readFileSync(abs'), dec = h.indexOf('decideSave(base, mine, disk'), conf = h.indexOf("if ('conflict' in d) return"), write = h.indexOf('writeFileSync(tmp'); return read > 0 && read < dec && dec < conf && conf < write; },
   (s) => s.replace("if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };", ''));
 
+guarded('only the smoke holds a save in flight, and only before the disk is read: from the read to the write nothing waits', main,
+  (s) => { const h = handlerOf(s, 'fs:saveMerged'); const hold = h.indexOf('if (SMOKE && smokeSaveHold) await smokeSaveHold('), read = h.indexOf('readFileSync(abs'); return hold > 0 && hold < read && (h.match(/\bawait\b/g) ?? []).length === 1; },
+  (s) => s.replace('if (SMOKE && smokeSaveHold) await smokeSaveHold(', 'if (smokeSaveHold) await smokeSaveHold('));
+
 guarded('the viewer saves through fs:saveMerged with its base, never with a plain write to the note', app,
   (s) => { const v = viewerSave(s); return /fsSaveMerged\(file\.path, base, content, prefer(, undefined, recent)?\)/.test(v) && !/fsWrite\(/.test(v) && !/fsWrite\(/.test(ask(s)); },
   (s) => s.replace('window.glassShell.fsSaveMerged(file.path, base, content, prefer, undefined, recent)', 'window.glassShell.fsWrite(file.path, content)'));

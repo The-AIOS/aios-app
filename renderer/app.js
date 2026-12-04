@@ -6692,7 +6692,11 @@ async function openViewer(p) {
       /* The ancestor is the disk the save merged onto, not the editor's base. Typed since AND merged an outside write: the screen
          keeps `content`, which lacks the merged lines, so the disk is no ancestor of it; the base the save was sent with is. */
       lastSave = { at: Date.now(), before: typedSince && r.merged ? before : typeof r.disk === 'string' ? r.disk : before, after: r.content };
-      if (typedSince) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
+      if (typedSince) {   // typed since: what's on screen descends from what was sent; the next save merges the rest
+        paneObj.typedDuringSave = (paneObj.typedDuringSave || 0) + 1;   // counted for the live sync smoke, which must reach this branch
+        base = content;
+        return r;
+      }
       base = file.content = r.content;
       setDirty(false);
       if (r.merged) { if (editorRef) editorRef.replaceText(toEditor(r.content)); else paint(); }   // the agent's lines in place, caret kept
