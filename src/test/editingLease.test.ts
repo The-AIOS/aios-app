@@ -25,6 +25,17 @@ test('the id is the first 16 hex of SHA-256 of the real path, lowercased on macO
   assert.equal(leaseDir(), dir);
 });
 
+test('a name with accents gets one id whichever Unicode form it arrives in', () => {
+  const nfc = '/Users/Test/aios/Reflexi\u00f3n.md'.normalize('NFC');
+  const nfd = nfc.normalize('NFD');
+  assert.notEqual(nfc, nfd, 'the two forms must differ as strings for this test to mean anything');
+  assert.equal(leaseId(nfc, 'darwin'), 'd83d2b3125c95a8a');
+  assert.equal(leaseId(nfd, 'darwin'), 'd83d2b3125c95a8a');
+  assert.notEqual(leaseId(nfc, 'linux'), leaseId(nfd, 'linux'), 'Linux file names are bytes; no normalisation there');
+  assert.equal(leaseId('/Users/Test/aios/Note.md', 'darwin'), 'ee58c8d72f58c8c9');
+  assert.equal(leaseId('/home/test/aios/Note.md', 'linux'), '1cb210784e7f85f1');
+});
+
 test('a symlinked path and its target give one lease file', () => {
   const f = note();
   const link = path.join(work, 'link.md');
