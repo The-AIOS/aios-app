@@ -2156,14 +2156,14 @@ function writeConflictCopy(abs: string, content: string): string | null {
   }
   return null;
 }
+/* The viewer's stale-rewrite net asks here: the renderer cannot import the merge code (RFC live-preview § 4.5). */
+ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: unknown) =>
+  typeof before === 'string' && typeof saved === 'string' && typeof disk === 'string' && isStaleRewrite(before, saved, disk));
 /* The viewer's save (#159): decided against the disk NOW, not the copy the editor read. `base` is the text the editor
    started from; if an agent changed the note since, both changes are merged, or nothing is written and the renderer asks.
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
    from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
    The plain fs:write stays for writers that own their file outright (the Designer). */
-/* The viewer's stale-rewrite net asks here: the renderer cannot import the merge code (RFC live-preview § 4.5). */
-ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: unknown) =>
-  typeof before === 'string' && typeof saved === 'string' && typeof disk === 'string' && isStaleRewrite(before, saved, disk));
 ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown) => {
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };
@@ -2183,7 +2183,7 @@ ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: strin
     const tmp = abs + '.glass-tmp';
     fs.writeFileSync(tmp, d.write);
     fs.renameSync(tmp, abs);
-    return { ok: true, content: d.write, merged: d.write !== mine, copy };
+    return { ok: true, content: d.write, merged: d.write !== mine, copy, disk };   // disk: what the save merged onto (the stale-rewrite net's ancestor)
   } catch { return { ok: false }; }
 });
 /* "Use the version on disk": the operator's own text is kept beside the note first. */

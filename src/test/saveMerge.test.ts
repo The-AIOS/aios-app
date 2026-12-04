@@ -193,13 +193,44 @@ test('a rewrite that clashes with the save is not this net\'s', () => {
 test('CRLF on disk compares in LF', () => {
   assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\r\nB\r\n'), true);
 });
-test('stale-rewrite wiring: window checked before the IPC, staleBody asked, every locale has the key', () => {
-  const body = app.slice(app.indexOf('paneObj.onDiskMaybeChanged = async'));
-  const win = body.indexOf('Date.now() - lastSave.at <= 3000');
-  const ipc = body.indexOf('fsIsStaleRewrite(');
-  assert.ok(win > 0 && ipc > win, 'the 3 s window is checked before fsIsStaleRewrite');
-  assert.match(body, /askConflict\('viewer\.conflict\.staleBody'\)/);
-  assert.match(app, /async function askConflict\(bodyKey = 'viewer\.conflict\.body'\)/);
+test('a blank or repeated line the save added is not hidden by lines the disk already has (set membership missed it)', () => {
+  assert.equal(isStaleRewrite('- [ ] x\n\nnotes\n', '- [ ] x\n\nnotes\n- [ ] x\n', '- [ ] x\n\nNOTES\n'), true);
+});
+test('"keep my changes" after the net merges both: mine and the writer\'s own change', () => {
+  const d = decideSave('a\nb\n', 'a\nb\nmine\n', 'a\nB\n', 'mine');
+  assert.ok('write' in d && d.write.includes('mine') && d.write.includes('B'), JSON.stringify(d));
+});
+test('with the disk the save merged onto as ancestor, "keep mine" keeps the agent\'s line once, mine and the rewrite\'s own', () => {
+  const base = 'a\n', X = 'x\n', D0 = base + X, saved = base + X + 'M\n';   // the save merged an agent's X; the agent then rewrites from D0 and appends Y
+  const stale = D0 + 'Y\n';
+  assert.equal(isStaleRewrite(D0, saved, stale), true);
+  const d = decideSave(D0, saved, stale, 'mine');
+  assert.ok('write' in d);
+  const w = (d as { write: string }).write;
+  assert.equal(w.split('\n').filter((l) => l === 'x').length, 1, w);
+  assert.ok(w.includes('M') && w.includes('Y'), w);
+  const wrong = decideSave(base, saved, stale, 'mine') as { write: string };
+  assert.equal(wrong.write.split('\n').filter((l) => l === 'x').length, 2, 'negative control: the editor base as ancestor duplicates the line');
+});
+
+/* The net's wiring, scoped to onDiskMaybeChanged's own body. */
+const diskBody = (s: string): string => { const i = s.indexOf('paneObj.onDiskMaybeChanged = async'); return s.slice(i, s.indexOf('\n  };', i)); };
+guarded('stale-rewrite wiring: the window is checked before the IPC, then dirty/asking are re-checked after the await, then staleBody is asked', app,
+  (s) => {
+    const b = diskBody(s);
+    const win = b.indexOf('Date.now() - ls.at <= 3000'), ipc = b.indexOf('fsIsStaleRewrite('), re = b.indexOf('if (paneObj.dirty || paneObj.asking || lastSave !== ls)'), ask = b.indexOf("askConflict('viewer.conflict.staleBody')"), reload = b.indexOf('base = file.content = f.content');
+    return win > 0 && win < ipc && ipc < re && re < ask && ask < reload && /lastSave = null;/.test(b);
+  },
+  (s) => s.replace('if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;', ''));
+guarded('stale-rewrite wiring: lastSave records the disk the save merged onto, captured from the result', app,
+  (s) => /lastSave = \{ at: Date\.now\(\), before: typeof r\.disk === 'string' \? r\.disk : before,/.test(s) && s.indexOf('const before = base;') < s.indexOf('fsSaveMerged(file.path, base, content, prefer)'),
+  (s) => s.replace("typeof r.disk === 'string' ? r.disk : before", 'before'));
+guarded('fs:saveMerged returns the disk it merged onto', main, (s) => /return \{ ok: true, content: d\.write, merged: d\.write !== mine, copy, disk \}/.test(s),
+  (s) => s.replace('copy, disk };', 'copy };'));
+guarded('"Use the version on disk" clears lastSave; askConflict takes the body key', app,
+  (s) => /base = file\.content = disk; lastSave = null;/.test(s) && /async function askConflict\(bodyKey = 'viewer\.conflict\.body'\)/.test(s) && s.includes('t(bodyKey)'),
+  (s) => s.replace('lastSave = null; setDirty(false);', 'setDirty(false);'));
+test('every locale has viewer.conflict.staleBody', () => {
   for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'));
     assert.ok(typeof j['viewer.conflict.staleBody'] === 'string' && j['viewer.conflict.staleBody'].length > 20, l);

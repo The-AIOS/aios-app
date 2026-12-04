@@ -6657,7 +6657,7 @@ async function openViewer(p) {
     const before = base;
     const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
     if (r && r.ok) {
-      lastSave = { at: Date.now(), before, after: r.content };
+      lastSave = { at: Date.now(), before: typeof r.disk === 'string' ? r.disk : before, after: r.content };   // the ancestor is the disk the save merged onto, not the editor's base
       if (shownNow() !== content) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
       base = file.content = r.content;
       setDirty(false);
@@ -6690,7 +6690,7 @@ async function openViewer(p) {
       const copy = disk === null ? null : await window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
       paneObj.asking = false;
       if (!copy) { toast(t('viewer.saveFailed', { name })); return; }   // nothing decided; the tab stays unsaved and is saved on close
-      base = file.content = disk; setDirty(false);
+      base = file.content = disk; lastSave = null; setDirty(false);
       if (editorRef) editorRef.replaceText(toEditor(disk)); else paint();
       toast(t('viewer.conflict.keptMineCopy', { copy: xBase(copy) }));
       return;
@@ -6707,8 +6707,12 @@ async function openViewer(p) {
     if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
     /* A writer that read the note before our save and wrote it back right after it: the screen's last edit is missing from
        the disk. Showing the disk in place would lose it silently, so ask (RFC live-preview § 4.5). */
-    if (lastSave && Date.now() - lastSave.at <= 3000 && await window.glassShell.fsIsStaleRewrite(lastSave.before, lastSave.after, f.content).catch(() => false) && !paneObj.dirty) {
-      base = lastSave.before; setDirty(true);   // the screen keeps the saved text; "keep mine" merges both from the pre-save base
+    const ls = lastSave;
+    const stale = !!ls && Date.now() - ls.at <= 3000 && await window.glassShell.fsIsStaleRewrite(ls.before, ls.after, f.content).catch(() => false);
+    if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;   // typed, or another call got here first, during the await: the screen is theirs
+    if (stale) {
+      lastSave = null;   // asked once
+      base = ls.before; setDirty(true);   // the screen keeps the saved text; "keep mine" merges both from the pre-save base
       void askConflict('viewer.conflict.staleBody');
       return;
     }

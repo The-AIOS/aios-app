@@ -128,15 +128,18 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
 
 /**
  * The net for a writer that does not check the disk (live-preview § 4.5): it read the note before the operator's save and
- * wrote its stale copy back right after. True when a line the save added (a line inside a `before → saved` hunk) is missing
- * from `disk`, and the disk's own changes still merge with the save cleanly (a clash is the ordinary conflict question's,
- * not this net's). Compared in LF.
+ * wrote its stale copy back right after. True when the disk's own changes still merge with the save cleanly (a clash is the
+ * ordinary conflict question's, not this net's) AND the save added a line (a line inside a `before → saved` hunk) that the
+ * disk holds fewer times than the saved text does. Counting occurrences, not membership, so a blank or repeated line the
+ * save added is not hidden by copies the disk already has. (A plain "the merge differs from the disk" test is not used: a
+ * rewrite that kept the save's line and changed another line elsewhere merges with that line doubled, and is not stale.)
+ * `before` should be the text the save merged onto. Compared in LF.
  */
 export function isStaleRewrite(before: string, saved: string, disk: string): boolean {
   const b = lf(before), s = lf(saved), d = lf(disk);
   const hs = hunks(b.split('\n'), s.split('\n'));
-  if (!hs) return false;
-  const onDisk = new Set(d.split('\n'));
-  if (!hs.some((h) => h.lines.some((l) => !onDisk.has(l)))) return false;
-  return merge3(b, s, d).ok;
+  if (!hs || !merge3(b, s, d).ok) return false;
+  const count = (t: string): Map<string, number> => { const m = new Map<string, number>(); for (const l of t.split('\n')) m.set(l, (m.get(l) ?? 0) + 1); return m; };
+  const inSaved = count(s), inDisk = count(d);
+  return hs.some((h) => h.lines.some((l) => (inDisk.get(l) ?? 0) < (inSaved.get(l) ?? 0)));
 }

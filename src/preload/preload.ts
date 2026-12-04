@@ -168,8 +168,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   busComposing: (name: string, composing: boolean): void => { ipcRenderer.send('bus:composing', { name, composing }); },
   vaultRoot: (): Promise<string | null> => ipcRenderer.invoke('shell:vaultRoot'),
   fsWrite: (p: string, content: string): Promise<boolean> => ipcRenderer.invoke('fs:write', p, content),
-  /** Save a note against the disk now (#159): merges an agent's change, or reports a conflict and writes nothing. */
+  /** The viewer's stale-rewrite net (RFC live-preview § 4.5): did a write right after my save drop what the save added? */
   fsIsStaleRewrite: (before: string, saved: string, disk: string): Promise<boolean> => ipcRenderer.invoke('fs:isStaleRewrite', before, saved, disk),
+  /** Save a note against the disk now (#159): merges an agent's change, or reports a conflict and writes nothing. */
   fsSaveMerged: (p: string, base: string, mine: string, prefer?: 'mine', keepOnConflict?: boolean): Promise<{ ok: boolean; conflict?: boolean; disk?: string | null; content?: string; merged?: boolean; copy?: string | null }> => ipcRenderer.invoke('fs:saveMerged', p, base, mine, prefer, keepOnConflict),
   /** A save conflict's other version, written beside the note as a new file that never overwrites anything (#159). */
   fsWriteConflictCopy: (p: string, content: string): Promise<string | null> => ipcRenderer.invoke('fs:writeConflictCopy', p, content),
