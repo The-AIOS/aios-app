@@ -1,7 +1,7 @@
 /* Live Preview editor: bundled by scripts/build-editor.mjs into renderer/vendor/cm-live.js as `window.AiosLive`.
    RFC live-preview § 4.2: the editor holds the note's markdown text and only decorates it. There is no serialisation step:
    what is saved is the text, exactly as typed, through the viewer's own save chain (§ 4.1). */
-import { EditorState, RangeSetBuilder } from '@codemirror/state';
+import { EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, drawSelection, keymap } from '@codemirror/view';
 import { deleteCharBackwardStrict, history, historyKeymap, insertNewline, standardKeymap } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
@@ -10,6 +10,10 @@ import { html } from '@codemirror/lang-html';
 import { activeLinesOf, hiddenRanges } from './hide.mjs';
 import { TaskWidget, taskClicks } from './tasks.mjs';
 import { OutsideFeed, operatorEdited } from './external.mjs';
+import { wikiLinks } from './wikilink.mjs';
+import { frontmatterAware, frontmatterBlock } from './frontmatter.mjs';
+import { codeLanguage, liveBlocks } from './blocks.mjs';
+import { linkClicks, linkSpans } from './links.mjs';
 import { liveTheme } from './theme.mjs';
 
 export const version = '0';
@@ -26,18 +30,20 @@ class BulletWidget extends WidgetType {
 }
 const hidden = Decoration.replace({});
 const bullet = Decoration.replace({ widget: new BulletWidget() });
+const linkText = Decoration.mark({ class: 'cm-lp-link' });   // what a click opens (links.mjs)
 
 /* Only what is on screen is walked. Unfocused, no line is the cursor's, so every line shows rendered. */
 function decorations(view) {
   const { state } = view;
   const active = view.hasFocus ? activeLinesOf(state) : new Set();
-  const b = new RangeSetBuilder();
+  const out = [];
   for (const r of hiddenRanges(state, active, view.visibleRanges)) {
-    if (r.kind === 'list') b.add(r.from, r.to, bullet);
-    else if (r.kind === 'task') b.add(r.from, r.to, Decoration.replace({ widget: new TaskWidget(/[xX]/.test(state.doc.sliceString(r.to - 2, r.to - 1)), state.readOnly) }));
-    else b.add(r.from, r.to, hidden);
+    if (r.kind === 'list') out.push(bullet.range(r.from, r.to));
+    else if (r.kind === 'task') out.push(Decoration.replace({ widget: new TaskWidget(/[xX]/.test(state.doc.sliceString(r.to - 2, r.to - 1)), state.readOnly) }).range(r.from, r.to));
+    else out.push(hidden.range(r.from, r.to));
   }
-  return b.finish();
+  for (const l of linkSpans(state, active, view.visibleRanges)) out.push(linkText.range(l.from, l.to));
+  return Decoration.set(out, true);
 }
 
 const livePreview = ViewPlugin.fromClass(class {
@@ -64,10 +70,21 @@ const keys = (save) => keymap.of([
    no transaction filter (livePreviewCore.test.ts pins both). */
 const noteHtml = html({ matchClosingTags: false, autoCloseTags: false });
 
-/** Everything the editor's state is built with, minus the viewer's hooks. Pasting a URL stays a paste (no link is made). */
+/* The note's markdown (§ 3.3): GFM, plus wikilinks, frontmatter kept out of the parse, and fenced code parsed in its
+   language (blocks.mjs: only the parsers, so no language adds an input handler either). Pasting a URL stays a paste. */
+const noteMarkdown = frontmatterAware(markdown({
+  base: markdownLanguage,
+  extensions: [frontmatterBlock, wikiLinks],
+  codeLanguages: codeLanguage,
+  htmlTagLanguage: noteHtml,
+  addKeymap: false,
+  pasteURLAsLink: false,
+}));
+
+/** Everything the editor's state is built with, minus the viewer's hooks. */
 function liveExtensions({ readOnly = false, save = () => {} } = {}) {
   return [
-    markdown({ base: markdownLanguage, htmlTagLanguage: noteHtml, addKeymap: false, pasteURLAsLink: false }),
+    noteMarkdown,
     history(),
     drawSelection(),
     EditorView.lineWrapping,
@@ -75,6 +92,7 @@ function liveExtensions({ readOnly = false, save = () => {} } = {}) {
     EditorView.editable.of(!readOnly),
     keys(save),
     livePreview,
+    liveBlocks,
     taskClicks,
     liveTheme,
   ];
@@ -88,7 +106,9 @@ export function liveState(text, opts) {
 /**
  * The Live Preview editor in `opts.parent`, holding `opts.text` (LF: the viewer passes `toEditor(file.content)`).
  * `onInput(text)` after every edit the operator makes (never for an outside change), `onSave(text)` on ⌘S, `onBlur(text)`
- * when it loses focus; none of them for a read-only note. `onOpenLink(target, kind)` is declared for link clicks.
+ * when it loses focus; none of them for a read-only note. `onOpenLink(target, kind)` on a plain click on a link off the
+ * cursor's line: kind 'wiki' with the note's name, or 'url' with the address as written; the click neither moves the cursor
+ * nor changes the text.
  * The handle gives the viewer what Source's editor does: `value()`, `replaceText(text)`, plus `focus()`, `hasFocus()` and
  * `destroy()`. Creating it dispatches nothing.
  */
@@ -103,6 +123,7 @@ export function create(opts) {
       if (operatorEdited(u.transactions, readOnly)) opts.onInput(feed.value());
     }),
     EditorView.domEventHandlers({ blur: () => { if (!readOnly) opts.onBlur(feed.value()); } }),
+    linkClicks((target, kind) => opts.onOpenLink?.(target, kind)),
   ];
   const save = () => { if (!readOnly) opts.onSave(feed.value()); };
   const view = new EditorView({ parent: opts.parent, state: EditorState.create({ doc: opts.text, extensions: [liveExtensions({ readOnly, save }), hooks] }) });

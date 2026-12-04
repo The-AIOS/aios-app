@@ -24,6 +24,61 @@ const load = async () => ({
   ext: await importEsm('editor/live/external.mjs'),
   tasks: await importEsm('editor/live/tasks.mjs'),
 });
+/** What renders beyond inline markup (§ 3.3): wikilinks, frontmatter, tables, fenced code, and link clicks. */
+const loadBlocks = async () => ({
+  ...(await load()),
+  lang: await cm('language'),
+  js: await cm('lang-javascript'),
+  html: await cm('lang-html'),
+  hl: await importEsm('node_modules/@lezer/highlight/dist/index.js'),
+  wiki: await importEsm('editor/live/wikilink.mjs'),
+  fm: await importEsm('editor/live/frontmatter.mjs'),
+  blocks: await importEsm('editor/live/blocks.mjs'),
+  links: await importEsm('editor/live/links.mjs'),
+});
+
+/** The whole syntax tree of `s`, parsed to the end (a state with no view parses only its start on creation). */
+const fullTree = (lang: any, s: any) => lang.ensureSyntaxTree(s, s.doc.length, 5000);
+/** The node names in [from, to] of `s`'s tree, outermost first. */
+const namesIn = (lang: any, s: any, from: number, to: number) => {
+  const out: string[] = [];
+  fullTree(lang, s).iterate({ from, to, enter: (n: { name: string }) => { out.push(n.name); } });
+  return out;
+};
+/** The decorations the editor's state provides itself (the block field: widgets, fences, code lines), as { from, to, spec }.
+    The inline ones come from a view plugin, which a state alone does not run. */
+const blockDecos = (view: any, s: any) => {
+  const out: Array<{ from: number; to: number; spec: any }> = [];
+  for (const set of s.facet(view.EditorView.decorations)) {
+    if (typeof set === 'function') continue;
+    set.between(0, s.doc.length, (from: number, to: number, d: any) => { out.push({ from, to, spec: d.spec }); });
+  }
+  return out.sort((a, b) => a.from - b.from || a.to - b.to);
+};
+/** The text each replacing decoration of the block field covers (fences, widgets), in document order. */
+const replaced = (view: any, s: any) => blockDecos(view, s).filter((d) => d.from < d.to).map((d) => s.doc.sliceString(d.from, d.to));
+/** The state with the cursor at `pos` and the editor focused: the cursor's lines then show raw. */
+const focusedAt = (blocks: any, s: any, pos: number) => s.update({ selection: { anchor: pos }, effects: blocks.focusEffect.of(true) }).state;
+/** A plain left click on `target` (a stand-in for a DOM element), recording whether its default was prevented. */
+const press = (target: unknown, mods: Record<string, unknown> = {}) => {
+  const e: any = { button: 0, detail: 1, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods, target, prevented: false };
+  e.preventDefault = () => { e.prevented = true; };
+  return e;
+};
+/** A view as the click handlers see it: its state, focus, the position a DOM node maps to, and every dispatch. */
+const clickView = (s: any, at: number, hasFocus = false) => {
+  const v: any = { state: s, hasFocus, dispatched: [] as any[], focused: 0 };
+  v.posAtDOM = () => at;
+  v.focus = () => { v.focused++; };
+  v.dispatch = (spec: any) => { v.dispatched.push(spec); };
+  return v;
+};
+/** A stand-in for a DOM element: `closest(selector)` answers from `map` ('self' is the element itself). */
+const elem = (map: Record<string, unknown>, dataset: Record<string, string> = {}) => {
+  const n: any = { dataset };
+  n.closest = (sel: string) => (sel in map ? (map[sel] === 'self' ? n : map[sel]) : null);
+  return n;
+};
 
 /** The text the reader sees: the document with the hidden ranges taken out. */
 const shown = (doc: string, ranges: Array<{ from: number; to: number }>) => {
@@ -196,11 +251,12 @@ test('bullets become one list range and keep their indentation', async () => {
 
 test('unknown constructs are untouched', async () => {
   const { live, hide } = await load();
-  for (const doc of ['> [!note] x', '$$x$$', '> **quoted** and *it*', '![img](p.png)', '---\ntitle: x\n# comment\n---\n']) {
+  for (const doc of ['> [!note] x', '$$x$$', '> **quoted** and *it*', '![img](p.png)', '---\ntitle: x\n# comment\n---\n',
+                     '![[x.png]]', '> [!note] see [[Note]]', '<div>\n[[Note]] **b**\n</div>', '[^1] and [^1]: note', '[[]] [[#h]]']) {
     assert.deepEqual(hide.hiddenRanges(live.liveState(doc), new Set()), [], JSON.stringify(doc));
   }
   const fm = '---\ntitle: **x**\n---\n**y**';
-  assert.deepEqual(texts(fm, hide.hiddenRanges(live.liveState(fm), new Set())), ['**', '**'], 'frontmatter stays raw; the body after it does not');
+  assert.deepEqual(texts(fm, hide.hiddenRanges(live.liveState(fm), new Set())), ['**', '**'], 'frontmatter is not markdown; the body after it is');
 });
 
 test('task toggle changes exactly one character', async () => {
@@ -435,4 +491,319 @@ test('lines added at the top keep a caret at the start of the first line on its 
   assert.equal(neu.slice(v.state.selection.main.head, v.state.selection.main.head + 7), '# Title', 'the same when it lands after a composition');
   const one = st.EditorState.create({ doc: '- [ ] a', selection: { anchor: 0 } });
   assert.equal(one.update(ext.outsideUpdate(one, '- [x] a')).state.selection.main.head, 0, 'a change within the line leaves it alone');
+});
+
+/* ── What renders beyond inline markup (§ 3.3): wikilinks, frontmatter, tables, fenced code, and link clicks. ── */
+
+test('wikiTarget parses the plain, |alias, #heading and combined forms', async () => {
+  const { wiki, live, hide, lang } = await loadBlocks();
+  assert.deepEqual(wiki.wikiTarget('[[Note]]'), { target: 'Note', heading: null, alias: null });
+  assert.deepEqual(wiki.wikiTarget('[[Note|shown]]'), { target: 'Note', heading: null, alias: 'shown' });
+  assert.deepEqual(wiki.wikiTarget('[[Note#Plan]]'), { target: 'Note', heading: 'Plan', alias: null });
+  assert.deepEqual(wiki.wikiTarget('[[ Daily Note #Plan | today ]]'), { target: 'Daily Note', heading: 'Plan', alias: 'today' }, 'trimmed, as Reading trims');
+  assert.deepEqual(wiki.wikiTarget('Daily Note#Plan|today'), { target: 'Daily Note', heading: 'Plan', alias: 'today' }, 'the inner text alone too');
+  assert.deepEqual(wiki.wikiTarget('[[a|b#c]]'), { target: 'a', heading: null, alias: 'b#c' }, 'the first | ends the target, as in Reading');
+
+  /* In the editor: one WikiLink node each, its brackets (and a target an alias replaces) hidden off the cursor's line. */
+  const doc = '[[Note]] [[Note|shown]] [[Note#Plan]] [[a#h|al]]\nnext';
+  const s = live.liveState(doc);
+  assert.equal(namesIn(lang, s, 0, doc.indexOf('\n')).filter((n) => n === 'WikiLink').length, 4, 'four wikilinks');
+  const off = hide.hiddenRanges(s, new Set([2]));
+  assert.deepEqual(texts(doc, off), ['[[', ']]', '[[Note|', ']]', '[[', '#Plan]]', '[[a#h|', ']]']);
+  assert.ok(off.every((r: { kind: string }) => r.kind === 'link'));
+  assert.equal(shown(doc, off), 'Note shown Note al\nnext', 'each shows what Reading shows: the alias, else the target');
+  assert.deepEqual(hide.hiddenRanges(s, new Set([1])), [], 'on the cursor line the markdown shows');
+  for (const raw of ['![[x.png]]', '[[]]', '[[#h]]', '`[[code]]`']) {
+    assert.ok(!namesIn(lang, live.liveState(raw), 0, raw.length).includes('WikiLink'), `${raw} is not a wikilink`);
+  }
+});
+
+test('frontmatterRange finds every top-level key and rejects a --- not at offset 0', async () => {
+  const { fm } = await loadBlocks();
+  const head = ['---', 'a: 1', 'b: two words', 'c:', '  - x', '  - y', 'd: [p, q]', '# a comment', 'e: "quoted: colon"',
+    'f: 6', 'g: 7', 'h: 8', 'i: 9', 'j:', '---'].join('\n');
+  const r = fm.frontmatterRange(head + '\n# Body\n');
+  assert.ok(r, 'found');
+  assert.deepEqual([r.from, r.to], [0, head.length], 'from offset 0 to the end of the closing ---');
+  assert.deepEqual(r.props.map((p: { key: string }) => p.key), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'], 'every top-level key, past Reading\'s 8');
+  const value = (k: string) => r.props.find((p: { key: string }) => p.key === k).value;
+  assert.equal(value('b'), 'two words');
+  assert.equal(value('c'), '- x\n- y', 'a nested value is its raw text');
+  assert.equal(value('d'), '[p, q]');
+  assert.equal(value('e'), '"quoted: colon"', 'a value is never interpreted');
+  assert.equal(value('j'), '');
+  assert.deepEqual(Object.keys(r.props[0]).sort(), ['key', 'value']);
+  assert.deepEqual(fm.frontmatterRange('---\n---'), { from: 0, to: 7, props: [] }, 'an empty block is one');
+  assert.equal(fm.frontmatterRange('---\na: 1\n---')?.to, 12, 'closing at the end of the text');
+  for (const text of ['\n---\na: 1\n---\n', 'x\n---\na: 1\n---\n', ' ---\na: 1\n---\n', '---\na: 1\n', '---\na: 1\n----\n', '--- \na: 1\n---\n', '---']) {
+    assert.equal(fm.frontmatterRange(text), null, JSON.stringify(text));
+  }
+});
+
+test('frontmatter is not parsed as markdown', async () => {
+  const { st, live, md, fm, lang, hl, hide } = await loadBlocks();
+  /* Its last line above the closing --- would be a setext heading, and a YAML comment an ATX heading. */
+  const doc = '---\ntitle: x\n# a yaml comment\ntags: [daily]\n---\n# Body\ntext\n';
+  const end = doc.indexOf('\n# Body');
+  const s = live.liveState(doc);
+  assert.deepEqual(namesIn(lang, s, 0, end), ['Document', 'Frontmatter'], 'one node, and nothing markdown inside it');
+  assert.ok(namesIn(lang, s, end + 1, doc.length).includes('ATXHeading1'), 'the body after it is markdown');
+  const h = hl.tagHighlighter([{ tag: hl.tags.heading, class: 'h' }, { tag: hl.tags.contentSeparator, class: 'rule' }]);
+  const styledIn = (state: any) => {
+    const out: string[] = [];
+    hl.highlightTree(fullTree(lang, state), h, (from: number, _to: number, cls: string) => { if (from < end) out.push(cls); });
+    return out;
+  };
+  assert.deepEqual(styledIn(s), [], 'no heading or rule styling inside it');
+  assert.deepEqual(hide.hiddenRanges(s, new Set(), [{ from: 0, to: end }]), [], 'and nothing hidden');
+  const stock = st.EditorState.create({ doc, extensions: md.markdown({ base: md.markdownLanguage }) });
+  const without = namesIn(lang, stock, 0, end);
+  assert.ok(without.includes('SetextHeading2') && without.includes('ATXHeading1'), 'negative control: plain markdown makes both headings');
+  assert.ok(styledIn(stock).includes('h'), 'negative control: and styles them as headings');
+
+  /* A closing --- typed far below an opening one, past blank lines, turns the top into frontmatter at once; deleting it
+     turns it back. An incremental parse would otherwise keep the old blocks it can reuse. */
+  const filler = Array.from({ length: 12 }, (_, i) => `paragraph ${i} with some words in it`).join('\n\n');
+  const open = '---\ntitle: x\n\n# heading\n\n' + filler + '\n\nlast\n';
+  const at = open.indexOf('last');
+  const grow = (ext?: unknown) => {
+    const before = ext ? st.EditorState.create({ doc: open, extensions: ext }) : live.liveState(open);
+    fullTree(lang, before);
+    const after = before.update({ changes: { from: at, insert: '---\n' } }).state;
+    return { after, top: fullTree(lang, after).topNode.firstChild };
+  };
+  const { after: closed, top } = grow();
+  assert.deepEqual([top.name, top.to], ['Frontmatter', at + 3], 'the frontmatter now reaches the new ---');
+  const reopened = closed.update({ changes: { from: at, to: at + 4 } }).state;
+  assert.equal(fullTree(lang, reopened).topNode.firstChild.name, 'HorizontalRule', 'and without it the top is a rule again');
+  const stale = grow(md.markdown({ base: md.markdownLanguage, extensions: [fm.frontmatterBlock] })).top;
+  assert.equal(stale.name, 'HorizontalRule', 'negative control: the block parser alone keeps the stale rule');
+});
+
+test('frontmatter shows every property as a chip until the cursor enters it', async () => {
+  const { live, view, blocks, fm } = await loadBlocks();
+  const s = live.liveState(DAILY);
+  const end = DAILY.indexOf('\n\n# Friday');
+  const [w] = blockDecos(view, s).filter((d) => d.spec.widget);
+  assert.ok(w.spec.widget instanceof fm.PropsWidget, 'unfocused, as on opening: chips');
+  assert.deepEqual([w.from, w.to, w.spec.block], [0, end, true]);
+  assert.deepEqual(w.spec.widget.props.map((p: { key: string; value: string }) => `${p.key}: ${p.value}`), ['title: 2026-12-04', 'tags: [daily]', 'updated: 2026-12-04']);
+  for (let n = 1; n <= 5; n++) {
+    const on = focusedAt(blocks, s, s.doc.line(n).from);
+    assert.equal(blockDecos(view, on).filter((d) => d.spec.widget instanceof fm.PropsWidget).length, 0, `the cursor on line ${n}: raw YAML`);
+  }
+  assert.equal(blockDecos(view, focusedAt(blocks, s, DAILY.indexOf('# Friday'))).filter((d) => d.spec.widget instanceof fm.PropsWidget).length, 1, 'elsewhere: chips');
+  assert.equal(s.doc.toString(), DAILY, 'the text is untouched');
+});
+
+test('a table off the cursor becomes one widget and its source is untouched', async () => {
+  const { live, view, blocks, hide } = await loadBlocks();
+  const doc = 'Before\n\n' + TABLE + '\nAfter\n';
+  const from = doc.indexOf('| Item'), to = from + TABLE.length - 1;
+  const s = focusedAt(blocks, live.liveState(doc), doc.length);
+  const widgets = blockDecos(view, s).filter((d) => d.spec.widget);
+  assert.equal(widgets.length, 1, 'one widget');
+  const [w] = widgets;
+  assert.deepEqual([w.from, w.to, w.spec.block], [from, to, true], 'a block covering the table\'s lines exactly');
+  assert.ok(w.spec.widget instanceof blocks.TableWidget);
+  const { head, aligns, rows } = w.spec.widget.model;
+  assert.deepEqual(head.map((c: { text: string }) => c.text), ['Item', 'Owner', 'Done']);
+  assert.deepEqual(aligns, ['left', 'right', 'center']);
+  assert.deepEqual(rows.map((r: Array<{ text: string }>) => r.map((c) => c.text)), [['**one**', 'ana', '[x]'], ['two', '`bo`', '']], 'cell text as written, an empty cell kept');
+  for (const c of [...head, ...rows.flat()]) assert.equal(doc.slice(from + c.at, from + c.at + c.text.length), c.text, 'each cell knows where its text is');
+  assert.equal(s.doc.toString(), doc, 'its source is untouched');
+  assert.deepEqual(hide.hiddenRanges(s, hide.activeLinesOf(s), [{ from, to }]), [], 'and nothing inside it is hidden inline');
+  const typed = s.update({ changes: { from: 0, insert: 'Z' }, userEvent: 'input.type' }).state;
+  const back = typed.update({ changes: { from: 0, to: 1 }, userEvent: 'delete.backward' }).state;
+  assert.equal(back.doc.toString(), doc, 'an edit beside it undone leaves the text byte-identical');
+  const [again] = blockDecos(view, back).filter((d) => d.spec.widget);
+  assert.ok(again.spec.widget.eq(w.spec.widget), 'and the same table, so its DOM is kept');
+  const src = ['editor/live/blocks.mjs', 'editor/live/frontmatter.mjs'].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const textOnly = (x: string) => !/innerHTML|insertAdjacentHTML|outerHTML/.test(x) && /\.textContent = /.test(x);
+  assert.ok(textOnly(src), 'widget DOM holds note text as text, never as markup');
+  assert.equal(textOnly(src + '\ncell.innerHTML = text;'), false, 'negative control');
+});
+
+test('a table with the cursor inside shows raw', async () => {
+  const { live, view, blocks, hide } = await loadBlocks();
+  const doc = 'Before\n\n' + TABLE + '\nAfter\n';
+  const from = doc.indexOf('| Item'), to = from + TABLE.length - 1;
+  const s = live.liveState(doc);
+  const tables = (st: any) => blockDecos(view, st).filter((d) => d.spec.widget instanceof blocks.TableWidget).length;
+  for (let n = s.doc.lineAt(from).number; n <= s.doc.lineAt(to).number; n++) {
+    const on = focusedAt(blocks, s, s.doc.line(n).from + 1);
+    assert.equal(tables(on), 0, `the cursor on table line ${n}: raw`);
+    assert.deepEqual(hide.hiddenRanges(on, hide.activeLinesOf(on), [{ from, to }]), [], 'all of it, markup included');
+  }
+  assert.equal(tables(focusedAt(blocks, s, 2)), 1, 'the cursor elsewhere: the widget');
+  assert.equal(tables(s.update({ selection: { anchor: from + 3 } }).state), 1, 'unfocused, with the cursor inside: the widget, as on opening');
+  assert.equal(tables(s.update({ selection: { anchor: from - 2, head: from + 3 } , effects: blocks.focusEffect.of(true) }).state), 0, 'a selection reaching into it: raw');
+
+  /* Clicking the widget puts the cursor in the clicked cell's source: a selection, never a change. */
+  const [w] = blockDecos(view, s).filter((d) => d.spec.widget);
+  const owner = w.spec.widget.model.head[1];
+  const root = elem({ '.cm-lp-block': 'self' });
+  const cell = elem({ '[data-at]': 'self', '.cm-lp-block': root }, { at: String(owner.at) });
+  const v = clickView(s, from);
+  const e = press(cell);
+  assert.equal(blocks.blockHandlers.mousedown(e, v), true, 'handled');
+  assert.equal(e.prevented, true);
+  assert.equal(v.dispatched.length, 1, 'one dispatch');
+  assert.equal(v.dispatched[0].changes, undefined, 'with no change');
+  const after = s.update(v.dispatched[0]);
+  assert.equal(after.docChanged, false);
+  assert.equal(after.state.selection.main.head, from + owner.at, 'the cursor at the clicked cell\'s text');
+  assert.equal(v.focused, 1, 'and the editor focused');
+  assert.equal(tables(after.state.update({ effects: blocks.focusEffect.of(true) }).state), 0, 'so the raw table appears');
+  assert.equal(blocks.blockHandlers.mousedown(press(elem({})), clickView(s, from)), false, 'a press anywhere else is the editor\'s');
+});
+
+test('a fenced block hides its fences off the cursor and keeps its body editable', async () => {
+  const { live, view, blocks, lang } = await loadBlocks();
+  const doc = 'Intro\n\n```js\nconst a = 1;\n```\n\nAfter';
+  const open = doc.indexOf('```js'), body = doc.indexOf('const'), close = doc.lastIndexOf('```');
+  const s = live.liveState(doc);
+  const off = focusedAt(blocks, s, doc.length);
+  assert.deepEqual(replaced(view, off), ['```js', '```'], 'both fence lines');
+  const fences = blockDecos(view, off).filter((d) => d.from < d.to);
+  for (const f of fences) {
+    assert.equal(f.spec.block, true, 'each hidden as a whole line, so Home and End stay on the body\'s own lines');
+    assert.deepEqual([off.doc.lineAt(f.from).from, off.doc.lineAt(f.to).to], [f.from, f.to]);
+  }
+  const visible = off.doc.toString().split('\n').filter((_l: string, i: number) => !fences.some((f) => off.doc.lineAt(f.from).number === i + 1));
+  assert.deepEqual(visible, ['Intro', '', 'const a = 1;', '', 'After']);
+  for (let p = body; p <= body + 'const a = 1;'.length; p++) {
+    assert.ok(!fences.some((d) => d.from < p && p < d.to), `the body at ${p} is not covered`);
+  }
+  const lines = blockDecos(view, off).filter((d) => d.from === d.to && d.spec.class === 'cm-lp-code').map((d) => off.doc.lineAt(d.from).number);
+  assert.deepEqual(lines, [3, 4, 5], 'every line of the block looks like code');
+  assert.deepEqual(replaced(view, focusedAt(blocks, s, open + 2)), ['```'], 'the cursor on the opening fence shows it raw');
+  assert.deepEqual(replaced(view, focusedAt(blocks, s, close + 1)), ['```js'], 'and on the closing one');
+  const inBody = focusedAt(blocks, s, body);
+  assert.deepEqual(replaced(view, inBody), ['```js', '```'], 'the cursor in the body: both stay hidden');
+  const typed = inBody.update({ changes: { from: body, insert: 'Z' }, selection: { anchor: body + 1 }, userEvent: 'input.type' }).state;
+  assert.equal(typed.doc.sliceString(body, body + 6), 'Zconst', 'typing in the body edits it');
+  assert.deepEqual(replaced(view, typed), ['```js', '```']);
+  const back = typed.update({ changes: { from: body, to: body + 1 }, userEvent: 'delete.backward' }).state;
+  assert.equal(back.doc.toString(), doc, 'and deleting it leaves the text byte-identical');
+  assert.notEqual(fullTree(lang, off).resolveInner(body + 1, 1).name, 'CodeText', 'the body is parsed as JavaScript, so it is highlighted');
+
+  /* Raw: an empty block, a fence on a list item's line, a fence in a blockquote. */
+  for (const raw of ['```\n```\n', '- ```js\n  x\n  ```\n', '> ```js\n> x\n> ```\n']) {
+    assert.deepEqual(replaced(view, focusedAt(blocks, live.liveState('p\n\n' + raw), 0)), [], JSON.stringify(raw));
+  }
+});
+
+test('fenced code is highlighted for the listed languages, plain monospace for any other', async () => {
+  const { live, lang, blocks } = await loadBlocks();
+  const samples: Array<[string, string]> = [
+    ['js', 'let x = 1;'], ['javascript', 'let x = 1;'], ['ts', 'let x: number = 1;'], ['typescript', 'let x: number = 1;'],
+    ['jsx', 'const a = <b>x</b>;'], ['tsx', 'const a: number = <b>x</b>;'], ['json', '{"a": 1}'], ['python', 'def f(): pass'],
+    ['py', 'def f(): pass'], ['css', 'a { color: red }'], ['html', '<p class="x">y</p>'], ['yaml', 'a: 1'], ['yml', 'a: 1'],
+    ['shell', 'echo "hi"'], ['sh', 'echo "hi"'], ['bash', 'echo "hi"'], ['zsh', 'echo "hi"'], ['JS', 'let x = 1;'],
+  ];
+  for (const [info, code] of samples) {
+    assert.ok(blocks.codeLanguage(info), `${info} has a language`);
+    const doc = '```' + info + '\n' + code + '\n```\n';
+    const s = live.liveState(doc);
+    const at = doc.indexOf(code) + 1;
+    assert.notEqual(fullTree(lang, s).resolveInner(at, 1).name, 'CodeText', `${info}: parsed`);
+  }
+  for (const info of ['brainfuck', '', 'rust']) {
+    const doc = '```' + info + '\nlet x = 1;\n```\n';
+    assert.equal(blocks.codeLanguage(info), null, `${JSON.stringify(info)}: no language`);
+    assert.equal(fullTree(lang, live.liveState(doc)).resolveInner(doc.indexOf('let') + 1, 1).name, 'CodeText', `${JSON.stringify(info)}: plain text`);
+  }
+});
+
+test('with code languages loaded, nothing takes a keystroke over', async () => {
+  const { st, view, live, js, html } = await loadBlocks();
+  const doc = '```jsx\nconst a = <div\n```\n\n```html\n<p\n```\n\n```tsx\n<b\n```\n';
+  for (const at of [doc.indexOf('<div') + 4, doc.indexOf('<p') + 2, doc.indexOf('<b') + 2]) {
+    const s = live.liveState(doc).update({ selection: { anchor: at } }).state;
+    assert.deepEqual(s.facet(view.EditorView.inputHandler), [], `no input handler with the cursor at ${at}`);
+    for (const f of [st.EditorState.transactionFilter, st.EditorState.changeFilter, view.EditorView.clipboardInputFilter]) assert.deepEqual(s.facet(f), []);
+  }
+  const handlers = (ext: unknown) => st.EditorState.create({ doc: '<div', extensions: ext }).facet(view.EditorView.inputHandler).length;
+  assert.equal(handlers(js.javascript({ jsx: true, typescript: true })), 1, 'negative control: javascript() with JSX closes tags as you type');
+  assert.equal(handlers(html.html()), 1, 'negative control: so does html()');
+});
+
+test('wikilink click dispatches no change', async () => {
+  const { live, links, hide } = await loadBlocks();
+  const doc = 'See [[Daily Note#Plan|today]], [site](https://example.com "t"), <https://a.example> and https://b.example/x.\nsecond';
+  const s = live.liveState(doc).update({ selection: { anchor: doc.length } }).state;
+  const spans = links.linkSpans(s, new Set([2]));
+  assert.deepEqual(spans.map((x: { from: number; to: number; target: string; kind: string }) => [doc.slice(x.from, x.to), x.target, x.kind]), [
+    ['today', 'Daily Note', 'wiki'],
+    ['site', 'https://example.com', 'url'],
+    ['https://a.example', 'https://a.example', 'url'],
+    ['https://b.example/x', 'https://b.example/x', 'url'],
+  ], 'what is clickable is what shows as the link');
+  for (const sp of spans) {
+    const opened: unknown[] = [];
+    const v = clickView(s, sp.from, true);
+    const e = press(elem({ '.cm-lp-link': 'self' }));
+    assert.equal(links.linkHandlers((t: string, k: string) => opened.push([t, k])).mousedown(e, v), true, `${sp.target}: handled`);
+    assert.deepEqual(opened, [[sp.target, sp.kind]], 'opened through onOpenLink');
+    assert.equal(e.prevented, true, 'the press never reaches the editor, so the cursor stays');
+    assert.equal(v.dispatched.length, 0, 'nothing dispatched: no change, no selection');
+    assert.equal(v.focused, 0);
+  }
+  /* The cursor already on the link's line: the markdown shows raw and a click edits it. */
+  const onLine = s.update({ selection: { anchor: 2 } }).state;
+  assert.deepEqual(links.linkSpans(onLine, hide.activeLinesOf(onLine)), [], 'nothing on the cursor\'s line is a link to click');
+  const stale = (hasFocus: boolean) => {
+    const opened: unknown[] = [];
+    const handled = links.linkHandlers((t: string) => opened.push(t)).mousedown(press(elem({ '.cm-lp-link': 'self' })), clickView(onLine, spans[0].from, hasFocus));
+    return { handled, opened };
+  };
+  assert.deepEqual(stale(true), { handled: false, opened: [] }, 'even a press on a link mark there is the editor\'s');
+  assert.deepEqual(stale(false), { handled: true, opened: ['Daily Note'] }, 'negative control: unfocused, every line shows rendered, so it opens');
+  for (const mods of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    const opened: unknown[] = [];
+    assert.equal(links.linkHandlers((t: string) => opened.push(t)).mousedown(press(elem({ '.cm-lp-link': 'self' }), mods), clickView(s, spans[0].from)), false, JSON.stringify(mods));
+    assert.deepEqual(opened, [], 'only a plain click opens');
+  }
+  const twice: unknown[] = [];
+  const dbl = press(elem({ '.cm-lp-link': 'self' }), { detail: 2 });
+  assert.equal(links.linkHandlers((t: string) => twice.push(t)).mousedown(dbl, clickView(s, spans[0].from)), true);
+  assert.deepEqual(twice, [], 'the second press of a double click opens nothing more');
+  assert.equal(links.linkHandlers(() => {}).mousedown(press(elem({})), clickView(s, 0)), false, 'a press off any link is the editor\'s');
+});
+
+test('a link click in Live Preview opens the note or the page as Reading does', async () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const v = viewerSource(app);
+  const live = bodyOf(v, "if (mode === 'live') {", 1800);
+  const m = /onOpenLink: (async \(target, kind\) => \{[\s\S]*?\n {8}\}),/.exec(live);
+  assert.ok(m, 'the live branch passes onOpenLink');
+  const run = async (src: string, target: string, kind: string, hit: string | null = '/v/Daily Note.md') => {
+    const calls: unknown[][] = [];
+    const win = { glassShell: { resolveNote: async (n: string) => { calls.push(['resolve', n]); return hit; }, openExternal: async (u: string) => { calls.push(['external', u]); } } };
+    const fn = new Function('window', 'openViewer', 'toast', 't', `return ${src};`)(win, (p: string) => { calls.push(['open', p]); },
+      (msg: string) => { calls.push(['toast', msg]); }, (k: string, o: { name: string }) => `${k}:${o.name}`);
+    await fn(target, kind);
+    return calls;
+  };
+  const src = m![1];
+  assert.deepEqual(await run(src, 'Daily Note', 'wiki'), [['resolve', 'Daily Note'], ['open', '/v/Daily Note.md']], 'a wikilink resolves and opens its note');
+  assert.deepEqual(await run(src, 'Missing', 'wiki', null), [['resolve', 'Missing'], ['toast', 'viewer.noNote:Missing']], 'no such note: the toast Reading shows');
+  assert.deepEqual(await run(src, 'https://example.com', 'url'), [['external', 'https://example.com']], 'a web link opens in the browser');
+  assert.deepEqual(await run(src, 'HTTP://example.com', 'url'), [['external', 'HTTP://example.com']]);
+  for (const other of ['javascript:alert(1)', 'file:///etc/passwd', 'mailto:a@b.c', 'other.md', 'www.example.com']) {
+    assert.deepEqual(await run(src, other, 'url'), [], `${other}: nothing`);
+  }
+  const unguarded = src.replace(" && /^https?:/i.test(target)", '');
+  assert.notEqual(unguarded, src);
+  assert.deepEqual(await run(unguarded, 'javascript:alert(1)', 'url'), [['external', 'javascript:alert(1)']], 'negative control: without the scheme check it would open');
+  const reading = bodyOf(v, "if (a.classList.contains('wikilink')) {", 300);
+  assert.match(reading, /const hit = await window\.glassShell\.resolveNote\(a\.dataset\.target\);\s*if \(hit\) void openViewer\(hit\);\s*else toast\(t\('viewer\.noNote', \{ name: a\.dataset\.target \}\)\);/, 'the same three steps as Reading');
+
+  const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const head = index.indexOf('export function create(');
+  const create = index.slice(head, index.indexOf('  return {', head));
+  const wired = (x: string) => /linkClicks\(\(target, kind\) => opts\.onOpenLink\?\.\(target, kind\)\)/.test(x);
+  assert.ok(wired(create), 'the editor hands link clicks to onOpenLink');
+  assert.equal(wired(create.replace('opts.onOpenLink?.(target, kind)', 'void 0')), false, 'negative control');
 });

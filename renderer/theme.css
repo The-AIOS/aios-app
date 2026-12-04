@@ -125,6 +125,10 @@ body.unfocused .cs-in, body.unfocused .cs-in *, body.unfocused .tickline:not(.ou
   --depth: 0 10px 26px -16px rgba(0,0,0,.6);
   --font: -apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  /* Code blocks: Reading's block ground (.mdview pre), and the highlight palette Live Preview's code blocks use
+     (editor/live/theme.mjs), the same hues as the .hljs rules below. Light values in body.light. */
+  --md-pre-bg: #0d0d10;
+  --code-string: #3ec77a; --code-number: #e8b75a; --code-title: #6cb0ff; --code-variable: #c792ea; --code-deletion: #ff6b5e;
 }
 
 /* status helpers — set the local --sc (directly or via a .st-* modifier) and the class
@@ -520,7 +524,7 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .mdview a, .mdview .wikilink { color: var(--accent-ink); text-decoration: none; cursor: pointer; }
 .mdview .wikilink:hover, .mdview a:hover { text-decoration: underline; }
 .mdview code { background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: .1em .38em; font-size: .86em; font-family: var(--mono); }
-.mdview pre { background: #0d0d10; border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; overflow-x: auto; box-shadow: var(--edge); }
+.mdview pre { background: var(--md-pre-bg); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; overflow-x: auto; box-shadow: var(--edge); }
 .mdview pre code { background: none; border: 0; padding: 0; }
 .mdview blockquote { border-left: 3px solid var(--accent); margin: 0; padding: 3px 0 3px 15px; color: var(--subtle); }
 .mdview table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
@@ -820,6 +824,8 @@ body.light {
   --chat-claude-bg: color-mix(in srgb, var(--ink) 3.5%, var(--surface));   /* light: tool rows, neutral */
   --chat-claude-line: var(--line);
   --chat-code-bg: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  --md-pre-bg: #f7f7f5;
+  --code-string: #1f9d57; --code-number: #a8740f; --code-title: #2f6fd0;
   --chat-tool-ink: var(--faint);
   --chat-code-head: color-mix(in srgb, var(--ink) 8%, var(--surface));
   --chat-out-bg: color-mix(in srgb, var(--ink) 3.5%, var(--surface));
@@ -868,7 +874,6 @@ body.light .pbtn.primary { color: #fff; }  /* white-on-coral Launch reads better
 body.light .pbtn.primary .pblabel { color: #fff; }
 /* (zone tones now come from --zone-edit / --zone-term, set per theme) */
 body.light .pane.termcard { background: #faf9f6; } /* terminals follow the theme */
-body.light .mdview pre { background: #f7f7f5; }
 body.light .modal-wrap { background: rgba(0,0,0,.25); }
 
 /* picker list + chips */

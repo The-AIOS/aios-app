@@ -6868,6 +6868,15 @@ async function openViewer(p) {
         text: toEditor(file.content),
         readOnly: file.editable === false,
         ...editHooks(after),
+        /* A link clicked off the cursor's line (RFC live-preview § 3.3): a wikilink opens its note exactly as Reading's does,
+           a web link opens in the browser, and any other address does nothing. The editor keeps its cursor and its text. */
+        onOpenLink: async (target, kind) => {
+          if (kind === 'wiki') {
+            const hit = await window.glassShell.resolveNote(target);
+            if (hit) void openViewer(hit);
+            else toast(t('viewer.noNote', { name: target }));
+          } else if (kind === 'url' && /^https?:/i.test(target)) void window.glassShell.openExternal(target);
+        },
       });
       return;
     }
