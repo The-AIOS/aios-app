@@ -24,6 +24,14 @@ const look = EditorView.theme({
   '.cm-lp-mono': { fontFamily: 'var(--mono)', fontSize: '.86em' },
   '.cm-line.cm-lp-code': { backgroundColor: 'var(--md-pre-bg)', fontFamily: 'var(--mono)', fontSize: '.86em', padding: '0 15px' },
   '.cm-lp-code .cm-lp-mono': { fontSize: '1em' },
+  /* Code tokens in a rendered fenced block (code.mjs gives these classes there and nowhere else): Reading's .hljs hues. */
+  '.cm-lp-c-comment': { color: 'var(--subtle)', fontStyle: 'italic' },
+  '.cm-lp-c-keyword': { color: 'var(--accent-ink)' },
+  '.cm-lp-c-string': { color: 'var(--code-string)' },
+  '.cm-lp-c-number': { color: 'var(--code-number)' },
+  '.cm-lp-c-title': { color: 'var(--code-title)' },
+  '.cm-lp-c-variable': { color: 'var(--code-variable)' },
+  '.cm-lp-c-deletion': { color: 'var(--code-deletion)' },
   /* Tables and frontmatter chips (blocks.mjs, frontmatter.mjs), at Reading's measures (.mdview table, .mdprop). */
   '.cm-lp-table': { overflowX: 'auto', padding: '6px 0', cursor: 'text' },
   '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%' },
@@ -34,8 +42,8 @@ const look = EditorView.theme({
                    padding: '2px 9px', fontSize: '11px', fontFamily: 'var(--mono)', lineHeight: '1.5', whiteSpace: 'pre-wrap' },
 });
 
-/* Headings at Reading's sizes; the markup shown on the cursor's line is quiet. Code in a fenced block takes the palette of
-   Reading's highlighted code (the .hljs rules), through theme.css's --code-* tokens. */
+/* Headings at Reading's sizes; the markup shown on the cursor's line is quiet. No code colours here: a global style would
+   colour inline HTML, comments and link titles too, which are not rendered yet (code.mjs colours fenced code only). */
 const marks = HighlightStyle.define([
   { tag: t.heading1, fontSize: '1.65em', fontWeight: '700' },
   { tag: t.heading2, fontSize: '1.3em', fontWeight: '700' },
@@ -51,13 +59,6 @@ const marks = HighlightStyle.define([
   { tag: t.monospace, class: 'cm-lp-mono' },
   { tag: [t.processingInstruction, t.contentSeparator], color: 'var(--faint)' },
   { tag: t.quote, color: 'var(--subtle)' },
-  { tag: t.comment, color: 'var(--subtle)', fontStyle: 'italic' },
-  { tag: [t.keyword, t.bool, t.null, t.self, t.tagName], color: 'var(--accent-ink)' },   // not t.atom: a task's raw [ ] is one
-  { tag: [t.string, t.attributeName, t.inserted], color: 'var(--code-string)' },
-  { tag: [t.number, t.meta, t.standard(t.variableName)], color: 'var(--code-number)' },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.typeName, t.className, t.namespace], color: 'var(--code-title)' },
-  { tag: [t.regexp, t.special(t.variableName)], color: 'var(--code-variable)' },
-  { tag: t.deleted, color: 'var(--code-deletion)' },
 ]);
 
 export const liveTheme = [look, syntaxHighlighting(marks)];

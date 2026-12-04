@@ -1,10 +1,11 @@
 /* Blocks in Live Preview (RFC live-preview § 3.3): what spans lines. Off the cursor's lines a table shows as one rendered
    table, frontmatter as its property chips, and a fenced code block loses its fence lines while its body stays editable
-   text, highlighted for the languages below. The cursor entering a table or frontmatter shows all of it raw; a fence line
-   shows raw when the cursor is on it. The text is never changed: these are decorations over it (§ 4.2).
+   text, highlighted for the languages below. The cursor entering a table, frontmatter or a fenced block shows all of its
+   markup raw, so no line the cursor can reach or edit is hidden. The text is never changed: these are decorations over it
+   (§ 4.2).
    CodeMirror takes block-level decorations (widgets, and whole lines hidden) only from the state, so they live in a field
    here; the inline hiding stays in index.mjs's view plugin. A fence line is hidden whole, its line break kept, so the
-   body's lines stay lines of their own: Home and End stay on them, and Left or Right off the body steps onto the fence. */
+   body's lines stay lines of their own. */
 import { StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { StreamLanguage, syntaxTree } from '@codemirror/language';
@@ -41,7 +42,8 @@ const blank = (s) => /^[ \t]*$/.test(s);
 /**
  * The multi-line pieces to render, in document order: `{ from, to, kind }` with kind 'frontmatter' (plus `props`, `src`)
  * or 'table' (plus `model`, `src`), each covering whole lines and only when no line of it is in `activeLines`;
- * 'fence' (a whole fence line, off the cursor's lines); and 'code' (every line of a fenced block).
+ * 'fence' (a whole fence line, only when no line of its block is in `activeLines`); and 'code' (every line of a fenced
+ * block).
  */
 export function blockRanges(state, activeLines) {
   const { doc } = state;
@@ -62,16 +64,18 @@ export function blockRanges(state, activeLines) {
         if (blank(doc.sliceString(first.from, ref.from)) && ref.to === last.to && !touched(first.from, last.to)) {
           out.push({ from: first.from, to: last.to, kind: 'table', model: tableModel(doc, ref.node, first.from), src: doc.sliceString(first.from, last.to) });
         }
-      } else if (ref.name === 'FencedCode') fenced(doc, ref.node, activeLines, out);
+      } else if (ref.name === 'FencedCode') fenced(doc, ref.node, touched, out);
       return false;
     },
   });
   return out.sort((a, b) => a.from - b.from);
 }
 
-/** A fenced block's lines are code; its fence lines hide off the cursor's line. A block with no line between its fences,
-    or a fence sharing its line with other markup (a list marker), is not rendered at all: all of it stays raw (§ 4.4). */
-function fenced(doc, node, activeLines, out) {
+/** A fenced block's lines are code; its fence lines hide while no cursor line is in the block. With one there, both show:
+    Backspace at the start of the body, Delete at its end and Up or Down all reach a fence, so the fence must be in view.
+    A block with no line between its fences, or a fence sharing its line with other markup (a list marker), is not rendered
+    at all: all of it stays raw (§ 4.4). */
+function fenced(doc, node, touched, out) {
   const marks = node.getChildren('CodeMark');
   const closeMark = marks.length > 1 ? marks[marks.length - 1] : null;
   const open = doc.lineAt(node.from);
@@ -80,8 +84,9 @@ function fenced(doc, node, activeLines, out) {
   const body = (close ? close.number : last.number + 1) - open.number - 1;
   if (body < 1 || !blank(doc.sliceString(open.from, node.from)) || (close && !blank(doc.sliceString(close.from, closeMark.from)))) return;
   out.push({ from: open.from, to: last.to, kind: 'code' });
-  if (!activeLines.has(open.number)) out.push({ from: open.from, to: open.to, kind: 'fence' });
-  if (close && !activeLines.has(close.number)) out.push({ from: close.from, to: close.to, kind: 'fence' });
+  if (touched(open.from, last.to)) return;
+  out.push({ from: open.from, to: open.to, kind: 'fence' });
+  if (close) out.push({ from: close.from, to: close.to, kind: 'fence' });
 }
 
 /** A table as rows of `{ text, at }` (the cell's text as written, and its offset from `base`), with each column's alignment. */
@@ -151,33 +156,41 @@ export const focusEffect = StateEffect.define();
 const fenceLine = Decoration.replace({ block: true });
 const codeLine = Decoration.line({ class: 'cm-lp-code' });
 
+/** The field's value: the decorations, and the fenced blocks rendered as code (code.mjs colours those and nothing else). */
 function decorate(state, focused) {
   const { doc } = state;
-  const out = [];
+  const out = [], code = [];
   for (const r of blockRanges(state, focused ? activeLinesOf(state) : new Set())) {
     if (r.kind === 'fence') out.push(fenceLine.range(r.from, r.to));
-    else if (r.kind === 'code') for (let n = doc.lineAt(r.from).number, last = doc.lineAt(r.to).number; n <= last; n++) out.push(codeLine.range(doc.line(n).from));
-    else {
+    else if (r.kind === 'code') {
+      code.push({ from: r.from, to: r.to });
+      for (let n = doc.lineAt(r.from).number, last = doc.lineAt(r.to).number; n <= last; n++) out.push(codeLine.range(doc.line(n).from));
+    } else {
       const widget = r.kind === 'table' ? new TableWidget(r.model, r.src) : new PropsWidget(r.props, r.src);
       out.push(Decoration.replace({ widget, block: true }).range(r.from, r.to));
     }
   }
-  return Decoration.set(out, true);
+  return { focused, decorations: Decoration.set(out, true), code };
 }
 
 const sameLines = (a, b) => a.size === b.size && [...a].every((n) => b.has(n));
 
 const blocks = StateField.define({
-  create: (state) => ({ focused: false, decorations: decorate(state, false) }),
+  create: (state) => decorate(state, false),
   update(value, tr) {
     let focused = value.focused;
     for (const e of tr.effects) if (e.is(focusEffect)) focused = e.value;
     const moved = tr.selection && focused && !sameLines(activeLinesOf(tr.startState), activeLinesOf(tr.state));
     if (!tr.docChanged && focused === value.focused && !moved && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
-    return { focused, decorations: decorate(tr.state, focused) };
+    return decorate(tr.state, focused);
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
+
+/** The fenced blocks rendered as code, `{ from, to }` over whole lines, in document order; none without the field. */
+export function renderedCode(state) {
+  return state.field(blocks, false)?.code ?? [];
+}
 
 /** A plain press on a table or the chips puts the cursor in their source (the clicked cell's text, or the property's line),
     so the raw markdown appears. A selection only: the text is not changed. */

@@ -658,13 +658,14 @@ test('a table with the cursor inside shows raw', async () => {
   assert.equal(blocks.blockHandlers.mousedown(press(elem({})), clickView(s, from)), false, 'a press anywhere else is the editor\'s');
 });
 
-test('a fenced block hides its fences off the cursor and keeps its body editable', async () => {
+test('a fenced block hides its fences off the block and keeps its body editable', async () => {
   const { live, view, blocks, lang } = await loadBlocks();
   const doc = 'Intro\n\n```js\nconst a = 1;\n```\n\nAfter';
   const open = doc.indexOf('```js'), body = doc.indexOf('const'), close = doc.lastIndexOf('```');
   const s = live.liveState(doc);
   const off = focusedAt(blocks, s, doc.length);
-  assert.deepEqual(replaced(view, off), ['```js', '```'], 'both fence lines');
+  assert.deepEqual(replaced(view, off), ['```js', '```'], 'the cursor off the block: both fence lines hidden');
+  assert.deepEqual(replaced(view, focusedAt(blocks, s, open - 1)), ['```js', '```'], 'the line just above it is off the block too');
   const fences = blockDecos(view, off).filter((d) => d.from < d.to);
   for (const f of fences) {
     assert.equal(f.spec.block, true, 'each hidden as a whole line, so Home and End stay on the body\'s own lines');
@@ -677,13 +678,14 @@ test('a fenced block hides its fences off the cursor and keeps its body editable
   }
   const lines = blockDecos(view, off).filter((d) => d.from === d.to && d.spec.class === 'cm-lp-code').map((d) => off.doc.lineAt(d.from).number);
   assert.deepEqual(lines, [3, 4, 5], 'every line of the block looks like code');
-  assert.deepEqual(replaced(view, focusedAt(blocks, s, open + 2)), ['```'], 'the cursor on the opening fence shows it raw');
-  assert.deepEqual(replaced(view, focusedAt(blocks, s, close + 1)), ['```js'], 'and on the closing one');
+  assert.deepEqual(replaced(view, focusedAt(blocks, s, open + 2)), [], 'the cursor on the opening fence: both fences show');
+  assert.deepEqual(replaced(view, focusedAt(blocks, s, close + 1)), [], 'and on the closing one');
   const inBody = focusedAt(blocks, s, body);
-  assert.deepEqual(replaced(view, inBody), ['```js', '```'], 'the cursor in the body: both stay hidden');
+  assert.deepEqual(replaced(view, inBody), [], 'the cursor in the body: both fences show, so Up and Down reach them');
+  assert.equal(blockDecos(view, inBody).filter((d) => d.spec.class === 'cm-lp-code').length, 3, 'and the block still looks like code');
   const typed = inBody.update({ changes: { from: body, insert: 'Z' }, selection: { anchor: body + 1 }, userEvent: 'input.type' }).state;
   assert.equal(typed.doc.sliceString(body, body + 6), 'Zconst', 'typing in the body edits it');
-  assert.deepEqual(replaced(view, typed), ['```js', '```']);
+  assert.deepEqual(replaced(view, typed), [], 'with the fences still shown');
   const back = typed.update({ changes: { from: body, to: body + 1 }, userEvent: 'delete.backward' }).state;
   assert.equal(back.doc.toString(), doc, 'and deleting it leaves the text byte-identical');
   assert.notEqual(fullTree(lang, off).resolveInner(body + 1, 1).name, 'CodeText', 'the body is parsed as JavaScript, so it is highlighted');
@@ -692,6 +694,110 @@ test('a fenced block hides its fences off the cursor and keeps its body editable
   for (const raw of ['```\n```\n', '- ```js\n  x\n  ```\n', '> ```js\n> x\n> ```\n']) {
     assert.deepEqual(replaced(view, focusedAt(blocks, live.liveState('p\n\n' + raw), 0)), [], JSON.stringify(raw));
   }
+});
+
+test('Backspace at the start of a code body and Delete at its end edit a fence line that is in view', async () => {
+  const { live, view, blocks } = await loadBlocks();
+  /* Backspace at column 0 of the first body line joins it onto the opening fence (changing its language), and Delete at the
+     end of the last body line pulls the closing fence up: each edits a fence line, so that line must not be hidden. */
+  const doc = 'Intro\n\n```js\nconst a = 1;\n```\n\nAfter';
+  const body = doc.indexOf('const'), end = body + 'const a = 1;'.length;
+  /** The key run as the view runs it: the editor's bindings for it, in order, until one handles it. */
+  const key = (s: any, name: string) => {
+    let out = s;
+    const target = { state: s, dispatch: (tr: any) => { out = tr.state; } };
+    for (const b of s.facet(view.keymap).flat()) if (b.key === name && b.run && b.run(target)) break;
+    return out;
+  };
+  /** The lines the block field hides (its replacing decorations), by number. */
+  const hiddenLines = (s: any) => blockDecos(view, s).filter((d) => d.from < d.to).map((d) => s.doc.lineAt(d.from).number);
+  const s = live.liveState(doc);
+  assert.deepEqual(hiddenLines(focusedAt(blocks, s, doc.length)), [3, 5], 'negative control: off the block, both fence lines are hidden');
+
+  const atStart = focusedAt(blocks, s, body);
+  assert.deepEqual(hiddenLines(atStart), [], 'the cursor at column 0 of the first body line: no fence line hidden');
+  const joined = key(atStart, 'Backspace');
+  assert.equal(joined.doc.line(3).text, '```jsconst a = 1;', 'Backspace there edits the opening fence line, which was in view');
+  assert.equal(joined.selection.main.head, joined.doc.line(3).from + 5, 'and the cursor stays on that line');
+
+  const atEnd = focusedAt(blocks, s, end);
+  assert.deepEqual(hiddenLines(atEnd), [], 'the cursor at the end of the last body line: no fence line hidden');
+  const pulled = key(atEnd, 'Delete');
+  assert.equal(pulled.doc.line(4).text, 'const a = 1;```', 'Delete there edits the closing fence line, which was in view');
+});
+
+test('code colours stay in fenced code: inline HTML, comments and link titles outside are uncoloured', async () => {
+  const { st, live, lang, hl } = await loadBlocks();
+  const code = await importEsm('editor/live/code.mjs');
+  const outside = 'A <span class="x">y</span>, [l](https://e.com "title") and <!-- c -->\n\n<div class="b">\n</div>\n\n';
+  const fences = '```html\n<span class="x">y</span> <!-- c -->\n```\n\n```js\nconst s = "title"; // c\n```\n';
+  const doc = outside + fences;
+  const s = live.liveState(doc);
+  fullTree(lang, s);
+  const split = outside.length;
+  /** The classes given to each of `words` at or after `from` (before `to`), by a list of { from, to, cls }. */
+  const classesOf = (toks: Array<{ from: number; to: number; cls: string }>, words: string[], from: number, to: number) =>
+    words.map((w) => {
+      const at = doc.indexOf(w, from);
+      return [w, toks.filter((x) => x.from < at + w.length && at < x.to && at < to).map((x) => x.cls).join(' ')];
+    });
+  const words = ['span', 'class', '"title"', '<!-- c -->'];
+  const toks = code.codeTokens(s);
+  assert.ok(toks.length > 0 && toks.every((x: { from: number }) => x.from >= split), 'every code token is inside a fence');
+  for (const [w, cls] of classesOf(toks, words, split, doc.length)) assert.match(cls, /cm-lp-c-/, `${w} in a fence is coloured`);
+  assert.deepEqual(classesOf(toks, ['const', 'title', '// c'], doc.indexOf('```js'), doc.length).map(([, c]) => c),
+    ['cm-lp-c-keyword', 'cm-lp-c-string', 'cm-lp-c-comment'], 'and so is JavaScript');
+  for (const [w, cls] of classesOf(toks, words, 0, split)) assert.equal(cls, '', `${w} outside a fence: no code colour`);
+
+  const unscoped: Array<{ from: number; to: number; cls: string }> = [];
+  hl.highlightTree(fullTree(lang, s), code.codePalette, (from: number, to: number, cls: string) => { unscoped.push({ from, to, cls }); });
+  for (const [w, cls] of classesOf(unscoped, words, 0, split)) assert.match(cls, /cm-lp-c-/, `negative control: unscoped, ${w} outside a fence is coloured`);
+
+  /* And the editor's own style colours none of these tags, as before code blocks were rendered. */
+  const t = hl.tags;
+  for (const tag of [t.tagName, t.attributeName, t.string, t.comment, t.keyword, t.meta]) assert.equal(lang.highlightingFor(s, [tag]), null, `${tag} is not styled`);
+  const global = st.EditorState.create({ doc, extensions: lang.syntaxHighlighting(lang.HighlightStyle.define([{ tag: t.tagName, color: 'red' }])) });
+  assert.notEqual(lang.highlightingFor(global, [t.tagName]), null, 'negative control: a global style does colour a tag name');
+  const src = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const wired = (x: string) => /liveBlocks,\s*codeColours,/.test(x);
+  assert.ok(wired(src), 'the scoped colours are part of the editor');
+  assert.equal(wired(src.replace('codeColours,', '')), false, 'negative control');
+});
+
+test('an edit below unchanged frontmatter reuses the parse before it', async () => {
+  const { live, lang } = await loadBlocks();
+  /* RFC live-preview § 4.3: typing stays incremental. The frontmatter wrapper drops the reused head only when the block's
+     extent changes; an edit far below leaves the head, frontmatter included, to be reused. */
+  const wrapper = live.liveState('x').facet(lang.language).parser;
+  const inner = wrapper.inner;
+  const seen: Array<Array<[number, number]>> = [];
+  const proto = Object.getPrototypeOf(inner);
+  inner.createParse = function (this: unknown, input: unknown, fragments: Array<{ from: number; to: number }>, ranges: unknown) {
+    seen.push(fragments.map((f) => [f.from, f.to]));
+    return proto.createParse.call(this, input, fragments, ranges);
+  };
+  try {
+    const body = Array.from({ length: 400 }, (_, i) => `paragraph ${i} with [[Link ${i}]] and **bold** words`).join('\n\n');
+    const doc = '---\ntitle: x\ntags: [a]\n---\n# H\n\n' + body + '\n';
+    /** The fragments the inner parser is handed for the first parse after inserting `text` at `at` of `note`. */
+    const fragmentsAfter = (at: number, text: string, note = doc) => {
+      const s = live.liveState(note);
+      fullTree(lang, s);
+      seen.length = 0;
+      fullTree(lang, s.update({ changes: { from: at, insert: text } }).state);
+      return seen[0];
+    };
+    const at = doc.length - 20;
+    assert.deepEqual(fragmentsAfter(at, 'z')[0], [0, at], 'an edit far below: everything before it is reused');
+    const unclosed = '---\ntitle: x\n\n' + body + '\n\nlast\n';
+    const closing = fragmentsAfter(unclosed.indexOf('last'), '---\n', unclosed);
+    assert.ok(closing.every(([from]) => from !== 0), 'a closing --- typed far below: the head is parsed again, now as frontmatter');
+
+    wrapper.createParse = (input: unknown, fragments: unknown[], ranges: unknown) => inner.createParse(input, fragments.slice(1), ranges);
+    try {
+      assert.notEqual(fragmentsAfter(at, 'z')[0]?.[0], 0, 'negative control: a wrapper that always re-reads the head is caught');
+    } finally { delete wrapper.createParse; }
+  } finally { delete inner.createParse; }
 });
 
 test('fenced code is highlighted for the listed languages, plain monospace for any other', async () => {

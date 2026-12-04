@@ -13,6 +13,7 @@ import { OutsideFeed, operatorEdited } from './external.mjs';
 import { wikiLinks } from './wikilink.mjs';
 import { frontmatterAware, frontmatterBlock } from './frontmatter.mjs';
 import { codeLanguage, liveBlocks } from './blocks.mjs';
+import { codeColours } from './code.mjs';
 import { linkClicks, linkSpans } from './links.mjs';
 import { liveTheme } from './theme.mjs';
 
@@ -93,6 +94,7 @@ function liveExtensions({ readOnly = false, save = () => {} } = {}) {
     keys(save),
     livePreview,
     liveBlocks,
+    codeColours,
     taskClicks,
     liveTheme,
   ];
