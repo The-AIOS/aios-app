@@ -66,6 +66,15 @@ function chatAssetsProven(out, label) {
   return g.assets;
 }
 
+/* The live editor is one generated script (renderer/vendor/cm-live.js), git-ignored, so a build that skipped the bundling
+   step would otherwise package without it. The packaged smoke prints this line only when window.AiosLive is there. */
+function liveEditorProven(out, label) {
+  const found = out.split('\n').some((l) => /^shell-smoke: live editor bundle OK/.test(l.trim()));
+  if (found) console.log('verify-package:   shell-smoke: live editor bundle OK');
+  else fail(`${label}: packaged --smoke exited 0 but never printed "live editor bundle OK" — the live editor bundle (renderer/vendor/cm-live.js) was not proven inside the asar`);
+  return found;
+}
+
 const fail = (msg) => { console.error(`verify-package: ✗ ${msg}`); process.exitCode = 1; };
 const ok = (msg) => console.log(`verify-package: ✓ ${msg}`);
 
@@ -209,6 +218,8 @@ function checkLive(app) {
         for (const l of g.lines) console.log(`verify-package:   ${l}`);
         if (!g.assets) {
           fail(`${app}: packaged --smoke exited 0 but never printed "chat assets OK" — the chat view's assets (marked, highlight.js, stylesheet, preload, sanitizer) were not proven inside the asar`);
+        } else if (!liveEditorProven(out, app)) {
+          /* reported by liveEditorProven */
         } else if (process.env.AIOS_SMOKE_CHAT === '1' && g.view !== 'ran') {
           fail(`${app}: AIOS_SMOKE_CHAT=1 but the real-session chat gate did not run (${g.view})`);
         } else {
@@ -343,7 +354,7 @@ function checkLiveLinux(tree) {
       } else if (code !== 0) {
         fail(`${label}: packaged --smoke exited ${code}${signal ? ` (${signal})` : ''}:\n    ${out.split('\n').filter(Boolean).slice(-6).join('\n    ')}`);
       } else {
-        if (chatAssetsProven(out, label)) ok(`${label}: packaged --smoke passed${suid ? '' : ' (--no-sandbox: chrome-sandbox not SUID in an unpacked tree)'} — the shipped artifact launches (chat assets: proven)`);
+        if (chatAssetsProven(out, label) && liveEditorProven(out, label)) ok(`${label}: packaged --smoke passed${suid ? '' : ' (--no-sandbox: chrome-sandbox not SUID in an unpacked tree)'} — the shipped artifact launches (chat assets + live editor: proven)`);
       }
       resolve(!fatal && code === 0);
     });
@@ -442,7 +453,7 @@ function checkLiveWindows(tree) {
       } else if (code !== 0) {
         fail(`${label}: packaged --smoke exited ${code}${signal ? ` (${signal})` : ''}:\n    ${out.split('\n').filter(Boolean).slice(-6).join('\n    ')}`);
       } else {
-        if (chatAssetsProven(out, label)) ok(`${label}: packaged --smoke passed — the shipped artifact launches (chat assets: proven)`);
+        if (chatAssetsProven(out, label) && liveEditorProven(out, label)) ok(`${label}: packaged --smoke passed — the shipped artifact launches (chat assets + live editor: proven)`);
       }
       resolve(!fatal && code === 0);
     });

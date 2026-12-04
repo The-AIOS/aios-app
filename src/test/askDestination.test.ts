@@ -46,7 +46,7 @@ test('0.15.0 round 2: the Ask panel uses the shared picker, never a native <sele
   assert.match(modal, /window\.AskDest\.mount\(chipHost, listHost, \{/);
   assert.match(modal, /if \(e\.key === 'Tab' && !e\.shiftKey\) \{ e\.preventDefault\(\); destPick\.open\(\); \}/);
   assert.match(app, /if \(destPick\) out\.dest = destPick\.dest\.kind === 'new' \? \{ kind: 'new' \} : \{ kind: destPick\.dest\.kind, name: destPick\.dest\.name \};/);
-  assert.match(fs.readFileSync('renderer/index.html', 'utf8'), /<script src="askdest\.js"><\/script>\s*<script src="app\.js"><\/script>/, 'loaded before the App');
+  assert.match(fs.readFileSync('renderer/index.html', 'utf8'), /<script src="askdest\.js"><\/script>\s*(?:<script src="vendor\/cm-live\.js"><\/script>\s*)?<script src="app\.js"><\/script>/, 'loaded before the App');
   assert.match(app, /case 'ask': void onIntentAsk\(\); return;/, 'the menu bar and the bus open the same Ask, destinations included');
 });
 

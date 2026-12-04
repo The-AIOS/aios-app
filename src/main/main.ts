@@ -3550,13 +3550,19 @@ app.whenReady().then(() => {
         if (assets.ok) console.log('shell-smoke: chat assets OK ✓ — marked, highlight.js, stylesheet, preload bridge and sanitizer all work from where this build was loaded');
         else console.error(`shell-smoke: chat assets FAILED — ${assets.detail}`);
       }
+      let live = false;
+      if (ok && assets.ok) {
+        live = await win.webContents.executeJavaScript(`typeof window.AiosLive?.create === 'function'`).catch(() => false);
+        if (live) console.log('shell-smoke: live editor bundle OK ✓ — vendor/cm-live.js loaded and window.AiosLive.create is a function');
+        else console.error('shell-smoke: live editor bundle FAILED — window.AiosLive.create is missing; renderer/vendor/cm-live.js was not built or not loaded');
+      }
       let chat: SmokeChatVerdict = { status: 'skipped', detail: 'an earlier gate failed' };
       if (ok && assets.ok) chat = await chatViewSmoke(win).catch((e): SmokeChatVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));
       if (chat.status === 'ok') console.log('shell-smoke: chat view OK ✓ — a real claude session, the chat mode, the composer and the bubbles agree');
       else if (chat.status === 'skipped') console.log(`shell-smoke: chat view SKIPPED — ${chat.detail}`);
       else console.error(`shell-smoke: chat view FAILED — ${chat.detail}`);
       dropSmokeUserData();
-      app.exit(ok && assets.ok && chat.status !== 'failed' ? 0 : 1);
+      app.exit(ok && assets.ok && live && chat.status !== 'failed' ? 0 : 1);
     });
   }
 });
