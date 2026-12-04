@@ -6649,13 +6649,17 @@ async function openViewer(p) {
   let editorRef = null;
   let saveChain = Promise.resolve();
   let lastSave = null;   // { at, before, after } of the latest successful save: the stale-rewrite net's evidence (§ 4.5)
+  /* The previous save as the net's evidence, only while it is fresh (measured when the save is sent). */
+  const recentOf = (ls) => (ls && Date.now() - ls.at <= 3000 ? { before: ls.before, after: ls.after } : undefined);
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
   const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
   async function saveNow(content, prefer) {
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
     const before = base;
-    const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
+    const ls = lastSave;   // captured before the await: lastSave may have changed by the time the result arrives
+    const recent = !prefer && ls && Date.now() - ls.at <= 3000 ? { before: ls.before, after: ls.after } : undefined;   // an operator's answer (prefer) never carries it
+    const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer, undefined, recent).catch(() => null);
     if (r && r.ok) {
       lastSave = { at: Date.now(), before: typeof r.disk === 'string' ? r.disk : before, after: r.content };   // the ancestor is the disk the save merged onto, not the editor's base
       if (shownNow() !== content) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
@@ -6664,6 +6668,7 @@ async function openViewer(p) {
       if (r.merged) { if (editorRef) editorRef.replaceText(toEditor(r.content)); else paint(); }   // the agent's lines in place, caret kept
       return r;
     }
+    if (r && r.conflict && r.stale && ls) { base = ls.before; lastSave = null; setDirty(true); void askConflict('viewer.conflict.staleBody'); return r; }   // the disk undid the last save: ask from its pre-save base
     if (r && r.conflict) { setDirty(true); void askConflict(); return r; }
     setDirty(true);
     toast(t('viewer.saveFailed', { name }));
@@ -6737,7 +6742,7 @@ async function openViewer(p) {
     /* Quitting: the window will not wait for the save chain, so send now, outside it. A question still open: keep the text on
        screen beside the note, the note itself untouched. */
     if (paneObj.asking) void window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
-    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true).catch(() => null);   // a conflict keeps the text beside the note
+    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true, recentOf(lastSave)).catch(() => null);   // a conflict keeps the text beside the note
   };
 
   if (renderable && editable) {

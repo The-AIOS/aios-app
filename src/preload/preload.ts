@@ -171,7 +171,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   /** The viewer's stale-rewrite net (RFC live-preview § 4.5): did a write right after my save drop what the save added? */
   fsIsStaleRewrite: (before: string, saved: string, disk: string): Promise<boolean> => ipcRenderer.invoke('fs:isStaleRewrite', before, saved, disk),
   /** Save a note against the disk now (#159): merges an agent's change, or reports a conflict and writes nothing. */
-  fsSaveMerged: (p: string, base: string, mine: string, prefer?: 'mine', keepOnConflict?: boolean): Promise<{ ok: boolean; conflict?: boolean; disk?: string | null; content?: string; merged?: boolean; copy?: string | null }> => ipcRenderer.invoke('fs:saveMerged', p, base, mine, prefer, keepOnConflict),
+  fsSaveMerged: (p: string, base: string, mine: string, prefer?: 'mine', keepOnConflict?: boolean, recent?: { before: string; after: string }): Promise<{ ok: boolean; conflict?: boolean; stale?: boolean; disk?: string | null; content?: string; merged?: boolean; copy?: string | null }> => ipcRenderer.invoke('fs:saveMerged', p, base, mine, prefer, keepOnConflict, recent),
   /** A save conflict's other version, written beside the note as a new file that never overwrites anything (#159). */
   fsWriteConflictCopy: (p: string, content: string): Promise<string | null> => ipcRenderer.invoke('fs:writeConflictCopy', p, content),
   setupCheck: (): Promise<{ id: string; label: string; status: 'pass' | 'warn' | 'fail'; message: string; repairHint?: string; repairCmd?: string; canRepair: boolean }[]> => ipcRenderer.invoke('setup:check'),

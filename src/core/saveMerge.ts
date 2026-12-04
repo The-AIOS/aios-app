@@ -12,7 +12,7 @@
  * Never a silent overwrite. Pure (no fs, no Electron) so a test can drive every case.
  */
 
-export type SaveDecision = { write: string } | { conflict: true };
+export type SaveDecision = { write: string } | { conflict: true; stale?: true };
 
 /** One change from base to another version: base lines [start, end) become `lines`. */
 interface Hunk { start: number; end: number; lines: string[] }
@@ -115,13 +115,17 @@ const allCrlf = (t: string): boolean => /\r\n/.test(t) && !/(^|[^\r])\n/.test(t)
  * LF; written back in CRLF only when the disk's note is CRLF throughout (a mixed note is saved in LF, as the editor
  * always did). `disk` null means the file is gone or unreadable: the editor's text is written, as before. `prefer:
  * 'mine'` is the operator's answer to a conflict: their lines win where both changed (the viewer first saves the disk's
- * version beside the note, so nothing is lost).
+ * version beside the note, so nothing is lost). `recent` is the viewer's previous save (the text it merged onto and what it
+ * wrote): a disk that is a stale rewrite of it is a conflict flagged `stale`, not a merge.
  */
-export function decideSave(base: string, mine: string, disk: string | null, prefer?: 'mine'): SaveDecision {
+export function decideSave(base: string, mine: string, disk: string | null, prefer?: 'mine', recent?: { before: string; after: string }): SaveDecision {
   if (disk === null) return { write: mine };
   const out = (t: string): string => (allCrlf(disk) ? t.replace(/\n/g, '\r\n') : t);
   const b = lf(base), m = lf(mine), d = lf(disk);
   if (d === b) return { write: out(m) };
+  /* The net, for a save made right after the last one (live-preview § 4.5): the disk is a stale rewrite of that last save, so
+     merging would drop what it added. Never with `prefer`: that is the operator's answer to a question. */
+  if (recent && !prefer && isStaleRewrite(recent.before, recent.after, d)) return { conflict: true, stale: true };
   const r = merge3(b, m, d, prefer);
   return r.ok ? { write: out(r.text) } : { conflict: true };
 }
@@ -132,7 +136,8 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
  * ordinary conflict question's, not this net's) AND the save added a line (a line inside a `before → saved` hunk) that the
  * disk holds fewer times than the saved text does. Counting occurrences, not membership, so a blank or repeated line the
  * save added is not hidden by copies the disk already has. (A plain "the merge differs from the disk" test is not used: a
- * rewrite that kept the save's line and changed another line elsewhere merges with that line doubled, and is not stale.)
+ * rewrite that kept the save's line merges with that line doubled only if it also changed the line right before the save's
+ * insertion; that is a different change on the same spot, not a stale copy, so it is not flagged.)
  * `before` should be the text the save merged onto. Compared in LF.
  */
 export function isStaleRewrite(before: string, saved: string, disk: string): boolean {

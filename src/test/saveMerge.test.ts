@@ -93,11 +93,11 @@ function guarded(name: string, src: string, check: (s: string) => boolean, break
 
 guarded('main reads the disk and decides BEFORE writing; a conflict writes nothing', main,
   (s) => { const h = handlerOf(s, 'fs:saveMerged'); const read = h.indexOf('readFileSync(abs'), dec = h.indexOf('decideSave(base, mine, disk'), conf = h.indexOf("if ('conflict' in d) return"), write = h.indexOf('writeFileSync(tmp'); return read > 0 && read < dec && dec < conf && conf < write; },
-  (s) => s.replace("if ('conflict' in d) return { ok: false, conflict: true, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };", ''));
+  (s) => s.replace("if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };", ''));
 
 guarded('the viewer saves through fs:saveMerged with its base, never with a plain write to the note', app,
-  (s) => { const v = viewerSave(s); return /fsSaveMerged\(file\.path, base, content, prefer\)/.test(v) && !/fsWrite\(/.test(v) && !/fsWrite\(/.test(ask(s)); },
-  (s) => s.replace('window.glassShell.fsSaveMerged(file.path, base, content, prefer)', 'window.glassShell.fsWrite(file.path, content)'));
+  (s) => { const v = viewerSave(s); return /fsSaveMerged\(file\.path, base, content, prefer(, undefined, recent)?\)/.test(v) && !/fsWrite\(/.test(v) && !/fsWrite\(/.test(ask(s)); },
+  (s) => s.replace('window.glassShell.fsSaveMerged(file.path, base, content, prefer, undefined, recent)', 'window.glassShell.fsWrite(file.path, content)'));
 
 guarded('a conflict copy is a NEW file: created exclusively, never over an existing one, and never deleted by the App (second pass #1)', main,
   (s) => { const h = s.slice(s.indexOf('function writeConflictCopy('), s.indexOf('\n}\n', s.indexOf('function writeConflictCopy('))); return /writeFileSync\(target, content, \{ flag: 'wx' \}\)/.test(h) && /code !== 'EEXIST'/.test(h) && !/unlinkSync|rmSync|removeSideCopy/.test(s.slice(s.indexOf("ipcMain.handle('fs:saveMerged'"), s.indexOf("ipcMain.handle('fs:writeConflictCopy'") + 2000)); },
@@ -127,7 +127,7 @@ guarded('every mode paints from the text on screen, so switching Rendered/Edit n
 
 const flushOf = (src: string) => src.slice(src.indexOf('paneObj.flushSave = (quitting) => {'), src.indexOf('\n  };\n', src.indexOf('paneObj.flushSave = (quitting) => {')));
 guarded('closing the tab or quitting saves an unsaved note, timer or not, and a quit sends it outside the queue (third pass #2, #4)', app,
-  (s) => { const f = flushOf(s); return /if \(!saveTimer && !paneObj\.dirty\) return;/.test(f) && /else void window\.glassShell\.fsSaveMerged\(file\.path, base, shownNow\(\)(, undefined, true)?\)/.test(f)
+  (s) => { const f = flushOf(s); return /if \(!saveTimer && !paneObj\.dirty\) return;/.test(f) && /else void window\.glassShell\.fsSaveMerged\(file\.path, base, shownNow\(\)(, undefined, true(, recentOf\(lastSave\))?)?\)/.test(f)
     && /if \(p\.flushSave\) p\.flushSave\(\);/.test(s.slice(s.indexOf('function closePane('), s.indexOf('function closePane(') + 400)) && /p\.flushSave\(true\)/.test(s); },
   (s) => s.replace('if (!saveTimer && !paneObj.dirty) return;', 'if (!saveTimer) return;'));
 
@@ -172,9 +172,9 @@ guarded('the caret stays on the operator\'s line when an agent changes text abov
   (s) => s.replace("  else {\n    const hit = N.indexOf(O[line], pre);\n    to = hit >= 0 && hit < N.length - suf ? hit : pre;\n  }", '  else to = line + (N.length - O.length);'));
 
 guarded('quitting into a conflict keeps the operator\'s text beside the note: nobody is there to answer (fourth review)', main + '\n' + app,
-  (s) => /if \('conflict' in d\) return \{ ok: false, conflict: true, disk, copy: keepOnConflict === true \? writeConflictCopy\(abs, mine\) : null \};/.test(s)
-    && /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true\)/.test(s),
-  (s) => s.replace('fsSaveMerged(file.path, base, shownNow(), undefined, true)', 'fsSaveMerged(file.path, base, shownNow())'));
+  (s) => /if \('conflict' in d\) return \{ ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true \? writeConflictCopy\(abs, mine\) : null \};/.test(s)
+    && /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, recentOf\(lastSave\)\)/.test(s),
+  (s) => s.replace('fsSaveMerged(file.path, base, shownNow(), undefined, true, recentOf(lastSave))', 'fsSaveMerged(file.path, base, shownNow())'));
 
 
 /* The stale-rewrite net (live-preview § 4.5): a writer that read the note before the save and wrote it back right after. */
@@ -223,7 +223,7 @@ guarded('stale-rewrite wiring: the window is checked before the IPC, then dirty/
   },
   (s) => s.replace('if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;', ''));
 guarded('stale-rewrite wiring: lastSave records the disk the save merged onto, captured from the result', app,
-  (s) => /lastSave = \{ at: Date\.now\(\), before: typeof r\.disk === 'string' \? r\.disk : before,/.test(s) && s.indexOf('const before = base;') < s.indexOf('fsSaveMerged(file.path, base, content, prefer)'),
+  (s) => /lastSave = \{ at: Date\.now\(\), before: typeof r\.disk === 'string' \? r\.disk : before,/.test(s) && s.indexOf('const before = base;') < s.indexOf('fsSaveMerged(file.path, base, content, prefer, undefined, recent)'),
   (s) => s.replace("typeof r.disk === 'string' ? r.disk : before", 'before'));
 guarded('fs:saveMerged returns the disk it merged onto', main, (s) => /return \{ ok: true, content: d\.write, merged: d\.write !== mine, copy, disk \}/.test(s),
   (s) => s.replace('copy, disk };', 'copy };'));
@@ -235,4 +235,47 @@ test('every locale has viewer.conflict.staleBody', () => {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'));
     assert.ok(typeof j['viewer.conflict.staleBody'] === 'string' && j['viewer.conflict.staleBody'].length > 20, l);
   }
+});
+
+/* Task 2b: the net also guards a save made right after the last one (the note has unsaved edits). */
+const recentSave = { before: 'a\nb\n', after: 'a\nb\nmine\n' };
+test('a stale rewrite under unsaved edits is a conflict, not a merge', () => {
+  assert.deepEqual(decideSave('a\nb\nmine\n', 'a\nb\nmine\nmore\n', 'a\nB\n', undefined, recentSave), { conflict: true, stale: true });
+});
+test('without recent it merges as before', () => {
+  assert.deepEqual(decideSave('a\nb\nmine\n', 'a\nb\nmine\nmore\n', 'a\nB\n'), { write: 'a\nB\nmore\n' });
+});
+test('an ordinary write under unsaved edits still merges', () => {
+  const d = decideSave('a\nb\nmine\n', 'a\nb\nmine\nmore\n', 'a\nb\nmine\nagent\n', undefined, recentSave);
+  assert.ok('write' in d && d.write.includes('agent') && d.write.includes('mine') && d.write.includes('more'), JSON.stringify(d));
+});
+test('recent is ignored when the disk still equals the base, and when prefer is given', () => {
+  assert.deepEqual(decideSave('a\nb\nmine\n', 'a\nb\nmine\nmore\n', 'a\nb\nmine\n', undefined, recentSave), { write: 'a\nb\nmine\nmore\n' });
+  const d = decideSave('a\nb\n', 'a\nb\nmine\nmore\n', 'a\nB\n', 'mine', recentSave);
+  assert.ok('write' in d, 'prefer wins over the net');
+});
+test('keep mine after a stale conflict keeps everything', () => {
+  const d = decideSave('a\nb\n', 'a\nb\nmine\nmore\n', 'a\nB\n', 'mine');
+  assert.ok('write' in d && d.write.includes('B') && d.write.includes('mine') && d.write.includes('more'), JSON.stringify(d));
+});
+guarded('stale-under-edits wiring: saveNow sends recent only inside 3000 ms and never with prefer; stale is handled from the captured lastSave', app,
+  (s) => {
+    const b = viewerSave(s);
+    const cap = b.indexOf('const ls = lastSave;'), rec = b.indexOf('recent'), ipc = b.indexOf('fsSaveMerged(file.path, base, content, prefer, undefined, recent)'), st = b.indexOf('r.stale');
+    return cap > 0 && cap < rec && rec < ipc && ipc < st && /!prefer && ls && Date\.now\(\) - ls\.at <= 3000/.test(b)
+      && /base = ls\.before; lastSave = null; setDirty\(true\); void askConflict\('viewer\.conflict\.staleBody'\)/.test(b);
+  },
+  (s) => s.replace('!prefer && ls &&', 'ls &&'));
+guarded('stale-under-edits wiring: flushSave passes recent when quitting', app,
+  (s) => /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, recentOf\(lastSave\)\)/.test(s),
+  (s) => s.replace(', undefined, true, recentOf(lastSave))', ', undefined, true)'));
+guarded('main and preload pass recent through; a stale conflict says so', main,
+  (s) => { const h = handlerOf(s, 'fs:saveMerged'); return /keepOnConflict\?: unknown, recent\?: unknown/.test(h) && /decideSave\(base, mine, disk, keepMine \? 'mine' : undefined, rec\)/.test(h) && /stale: 'stale' in d/.test(h); },
+  (s) => s.replace("keepMine ? 'mine' : undefined, rec)", "keepMine ? 'mine' : undefined)"));
+guarded('preload forwards recent', fs.readFileSync('src/preload/preload.ts', 'utf8'),
+  (s) => /fsSaveMerged: \(p: string, base: string, mine: string, prefer\?: 'mine', keepOnConflict\?: boolean, recent\?:[^)]*\)/.test(s) && s.includes("prefer, keepOnConflict, recent)"),
+  (s) => s.replace("prefer, keepOnConflict, recent)", "prefer, keepOnConflict)"));
+test('isStaleRewrite comment names the right condition', () => {
+  const s = fs.readFileSync('src/core/saveMerge.ts', 'utf8');
+  assert.ok(s.includes('changed the line right before the save'), 'the doubling needs the line before the insertion changed');
 });

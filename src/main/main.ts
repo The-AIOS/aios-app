@@ -2164,15 +2164,17 @@ ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: 
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
    from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
    The plain fs:write stays for writers that own their file outright (the Designer). */
-ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown) => {
+ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown, recent?: unknown) => {
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };
   let disk: string | null = null;
   try { disk = fs.readFileSync(abs, 'utf8'); } catch { disk = null; }
   const keepMine = prefer === 'mine';
-  const d = decideSave(base, mine, disk, keepMine ? 'mine' : undefined);
+  const r = recent as { before?: unknown; after?: unknown } | null | undefined;
+  const rec = r && typeof r.before === 'string' && typeof r.after === 'string' ? { before: r.before, after: r.after } : undefined;
+  const d = decideSave(base, mine, disk, keepMine ? 'mine' : undefined, rec);
   /* Quitting, nobody is there to answer: on a conflict the operator's text is kept beside the note instead (never lost). */
-  if ('conflict' in d) return { ok: false, conflict: true, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };
+  if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };
   let copy: string | null = null;
   if (keepMine && disk !== null && disk !== base && disk !== d.write) {
     copy = writeConflictCopy(abs, disk);
