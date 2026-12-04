@@ -127,13 +127,13 @@ guarded('every mode paints from the text on screen, so switching Rendered/Edit n
 
 const flushOf = (src: string) => src.slice(src.indexOf('paneObj.flushSave = (quitting) => {'), src.indexOf('\n  };\n', src.indexOf('paneObj.flushSave = (quitting) => {')));
 guarded('closing the tab or quitting saves an unsaved note, timer or not, and a quit sends it outside the queue (third pass #2, #4)', app,
-  (s) => { const f = flushOf(s); return /if \(!saveTimer && !paneObj\.dirty\) return;/.test(f) && /else void window\.glassShell\.fsSaveMerged\(file\.path, base, shownNow\(\)(, undefined, true(, recentOf\(lastSave\))?)?\)/.test(f)
+  (s) => { const f = flushOf(s); return /if \(!saveTimer && !paneObj\.dirty\) return;/.test(f) && /else void window\.glassShell\.fsSaveMerged\(file\.path, base, shownNow\(\)(, undefined, true(, staleRecent\(lastSave, Date\.now\(\)\))?)?\)/.test(f)
     && /if \(p\.flushSave\) p\.flushSave\(\);/.test(s.slice(s.indexOf('function closePane('), s.indexOf('function closePane(') + 400)) && /p\.flushSave\(true\)/.test(s); },
   (s) => s.replace('if (!saveTimer && !paneObj.dirty) return;', 'if (!saveTimer) return;'));
 
 guarded('an open note that changed on disk reloads only when nothing is unsaved and no question is open', app,
   (s) => /paneObj\.onDiskMaybeChanged = async \(\) => \{\n\s*if \(paneObj\.dirty \|\| paneObj\.asking/.test(s) && /p\.onDiskMaybeChanged\(\)/.test(s),
-  (s) => s.replace('if (paneObj.dirty || paneObj.asking || !editable) return;', 'if (!editable) return;'));
+  (s) => s.replace('if (paneObj.dirty || paneObj.asking || !editable) {', 'if (!editable) {'));
 
 test('a checkbox ticked in Rendered mode is counted on the text on screen and saves through the same path', () => {
   const box = app.slice(app.indexOf('// live task checkboxes'), app.indexOf('wrap.appendChild(md);', app.indexOf('// live task checkboxes')));
@@ -173,8 +173,8 @@ guarded('the caret stays on the operator\'s line when an agent changes text abov
 
 guarded('quitting into a conflict keeps the operator\'s text beside the note: nobody is there to answer (fourth review)', main + '\n' + app,
   (s) => /if \('conflict' in d\) return \{ ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true \? writeConflictCopy\(abs, mine\) : null \};/.test(s)
-    && /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, recentOf\(lastSave\)\)/.test(s),
-  (s) => s.replace('fsSaveMerged(file.path, base, shownNow(), undefined, true, recentOf(lastSave))', 'fsSaveMerged(file.path, base, shownNow())'));
+    && /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, staleRecent\(lastSave, Date\.now\(\)\)\)/.test(s),
+  (s) => s.replace('fsSaveMerged(file.path, base, shownNow(), undefined, true, staleRecent(lastSave, Date.now()))', 'fsSaveMerged(file.path, base, shownNow())'));
 
 
 /* The stale-rewrite net (live-preview § 4.5): a writer that read the note before the save and wrote it back right after. */
@@ -218,13 +218,13 @@ const diskBody = (s: string): string => { const i = s.indexOf('paneObj.onDiskMay
 guarded('stale-rewrite wiring: the window is checked before the IPC, then dirty/asking are re-checked after the await, then staleBody is asked', app,
   (s) => {
     const b = diskBody(s);
-    const win = b.indexOf('Date.now() - ls.at <= 3000'), ipc = b.indexOf('fsIsStaleRewrite('), re = b.indexOf('if (paneObj.dirty || paneObj.asking || lastSave !== ls)'), ask = b.indexOf("askConflict('viewer.conflict.staleBody')"), reload = b.indexOf('base = file.content = f.content');
+    const win = b.indexOf('Date.now() - ls.at <= STALE_WINDOW_MS'), ipc = b.indexOf('fsIsStaleRewrite('), re = b.indexOf('if (paneObj.dirty || paneObj.asking || lastSave !== ls)'), ask = b.indexOf("askConflict('viewer.conflict.staleBody')"), reload = b.indexOf('base = file.content = f.content');
     return win > 0 && win < ipc && ipc < re && re < ask && ask < reload && /lastSave = null;/.test(b);
   },
   (s) => s.replace('if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;', ''));
 guarded('stale-rewrite wiring: lastSave records the disk the save merged onto, captured from the result', app,
-  (s) => /lastSave = \{ at: Date\.now\(\), before: typeof r\.disk === 'string' \? r\.disk : before,/.test(s) && s.indexOf('const before = base;') < s.indexOf('fsSaveMerged(file.path, base, content, prefer, undefined, recent)'),
-  (s) => s.replace("typeof r.disk === 'string' ? r.disk : before", 'before'));
+  (s) => /lastSave = \{ at: Date\.now\(\), before: typedSince && r\.merged \? before : typeof r\.disk === 'string' \? r\.disk : before,/.test(s) && s.indexOf('const before = base;') < s.indexOf('fsSaveMerged(file.path, base, content, prefer, undefined, recent)'),
+  (s) => s.replace(": typeof r.disk === 'string' ? r.disk : before", ': before'));
 guarded('fs:saveMerged returns the disk it merged onto', main, (s) => /return \{ ok: true, content: d\.write, merged: d\.write !== mine, copy, disk \}/.test(s),
   (s) => s.replace('copy, disk };', 'copy };'));
 guarded('"Use the version on disk" clears lastSave; askConflict takes the body key', app,
@@ -237,7 +237,7 @@ test('every locale has viewer.conflict.staleBody', () => {
   }
 });
 
-/* Task 2b: the net also guards a save made right after the last one (the note has unsaved edits). */
+/* The net also guards a save made right after the last one (the note has unsaved edits). */
 const recentSave = { before: 'a\nb\n', after: 'a\nb\nmine\n' };
 test('a stale rewrite under unsaved edits is a conflict, not a merge', () => {
   assert.deepEqual(decideSave('a\nb\nmine\n', 'a\nb\nmine\nmore\n', 'a\nB\n', undefined, recentSave), { conflict: true, stale: true });
@@ -262,20 +262,48 @@ guarded('stale-under-edits wiring: saveNow sends recent only inside 3000 ms and 
   (s) => {
     const b = viewerSave(s);
     const cap = b.indexOf('const ls = lastSave;'), rec = b.indexOf('recent'), ipc = b.indexOf('fsSaveMerged(file.path, base, content, prefer, undefined, recent)'), st = b.indexOf('r.stale');
-    return cap > 0 && cap < rec && rec < ipc && ipc < st && /!prefer && ls && Date\.now\(\) - ls\.at <= 3000/.test(b)
+    return cap > 0 && cap < rec && rec < ipc && ipc < st && /const recent = prefer \? undefined : staleRecent\(ls, Date\.now\(\)\);/.test(b)
       && /base = ls\.before; lastSave = null; setDirty\(true\); void askConflict\('viewer\.conflict\.staleBody'\)/.test(b);
   },
-  (s) => s.replace('!prefer && ls &&', 'ls &&'));
+  (s) => s.replace('const recent = prefer ? undefined : staleRecent(ls, Date.now());', 'const recent = staleRecent(ls, Date.now());'));
 guarded('stale-under-edits wiring: flushSave passes recent when quitting', app,
-  (s) => /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, recentOf\(lastSave\)\)/.test(s),
-  (s) => s.replace(', undefined, true, recentOf(lastSave))', ', undefined, true)'));
+  (s) => /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, staleRecent\(lastSave, Date\.now\(\)\)\)/.test(s),
+  (s) => s.replace(', undefined, true, staleRecent(lastSave, Date.now()))', ', undefined, true)'));
 guarded('main and preload pass recent through; a stale conflict says so', main,
   (s) => { const h = handlerOf(s, 'fs:saveMerged'); return /keepOnConflict\?: unknown, recent\?: unknown/.test(h) && /decideSave\(base, mine, disk, keepMine \? 'mine' : undefined, rec\)/.test(h) && /stale: 'stale' in d/.test(h); },
   (s) => s.replace("keepMine ? 'mine' : undefined, rec)", "keepMine ? 'mine' : undefined)"));
 guarded('preload forwards recent', fs.readFileSync('src/preload/preload.ts', 'utf8'),
   (s) => /fsSaveMerged: \(p: string, base: string, mine: string, prefer\?: 'mine', keepOnConflict\?: boolean, recent\?:[^)]*\)/.test(s) && s.includes("prefer, keepOnConflict, recent)"),
   (s) => s.replace("prefer, keepOnConflict, recent)", "prefer, keepOnConflict)"));
-test('isStaleRewrite comment names the right condition', () => {
-  const s = fs.readFileSync('src/core/saveMerge.ts', 'utf8');
-  assert.ok(s.includes('changed the line right before the save'), 'the doubling needs the line before the insertion changed');
+
+/* The window counts from when the change lands: a change seen while the note is dirty marks lastSave, and staleRecent honours it. */
+const staleRecentFn = (src: string) => new Function(src.slice(src.indexOf('const STALE_WINDOW_MS'), src.indexOf('const SEEN_AFTER_MS')) + '\nreturn staleRecent;')() as (ls: unknown, now: number) => unknown;
+test('staleRecent: fresh or marked saves carry recent, an old unmarked one does not', () => {
+  const f = staleRecentFn(app);
+  const ls = { at: 1000, before: 'a\n', after: 'a\nb\n' };
+  assert.deepEqual(f(ls, 3000), { before: 'a\n', after: 'a\nb\n' });
+  assert.equal(f(ls, 4500), undefined, 'unmarked at 3500 ms');
+  assert.deepEqual(f({ ...ls, landed: true }, 4500), { before: 'a\n', after: 'a\nb\n' }, 'marked at 3500 ms');
+  assert.equal(f(null, 1), undefined);
+});
+guarded('staleRecent is the one place the window is applied, and a negative control drops the mark', app,
+  (s) => /ls\.landed \|\| now - ls\.at <= STALE_WINDOW_MS/.test(s) && !/<= 3000 \? \{ before/.test(s),
+  (s) => s.replace('ls.landed || ', ''));
+const dirtyEarly = (s: string): string => { const b = diskBody(s); return b.slice(0, b.indexOf('const f = await')); };
+guarded('onDiskMaybeChanged marks lastSave when a change lands inside the window while dirty or asking, with no IPC', app,
+  (s) => { const e = dirtyEarly(s); return /paneObj\.dirty \|\| paneObj\.asking/.test(e) && /Date\.now\(\) - lastSave\.at <= STALE_WINDOW_MS\) lastSave\.landed = true;/.test(e) && !/glassShell/.test(e); },
+  (s) => s.replace('lastSave.landed = true;', ''));
+guarded('saveNow without a window check on recent is caught, and the stale branch uses the captured ls', app,
+  (s) => { const b = viewerSave(s); return /staleRecent\(ls, Date\.now\(\)\)/.test(b) && /r\.conflict && r\.stale && ls\) \{ base = ls\.before;/.test(b) && !/base = lastSave\.before/.test(b); },
+  (s) => s.replace('base = ls.before; lastSave = null; setDirty(true); void askConflict(\'viewer.conflict.staleBody\')', 'base = lastSave.before; lastSave = null; setDirty(true); void askConflict(\'viewer.conflict.staleBody\')'));
+guarded('typed-since save that merged an outside write records the sent base as lastSave.before', app,
+  (s) => /typedSince && r\.merged \? before :/.test(viewerSave(s)),
+  (s) => s.replace('typedSince && r.merged ? before : ', ''));
+test('keep mine after a typed-since merge keeps the merged outside write', () => {
+  const d = decideSave('a\nb\n', 'a\nb\nmine\nmore\n', 'a\nB\nX\n', 'mine');
+  assert.ok('write' in d && d.write.includes('X') && d.write.includes('mine') && d.write.includes('more'), JSON.stringify(d));
+});
+test('merge3 doubles a line when the rewrite changed the line after the insertion too (comment is accurate)', () => {
+  const r = merge3('a\nb\nc\nd\n', 'a\nb\nmine\nc\nd\n', 'a\nb\nmine\nC\nd\n');
+  assert.ok(r.ok && r.text.split('mine').length === 3, JSON.stringify(r));
 });

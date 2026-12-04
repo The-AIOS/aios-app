@@ -1863,6 +1863,12 @@ function statusInfo(raw) {
    myself rechecking the same tabs again". Clicking past a tab on the way to another does not
    count as reading it, so a flicked-over result keeps its marker. Measured on the 2s pulse, so
    in practice a tab clears on the second tick it is watched. */
+/* The stale-rewrite net's window (RFC live-preview § 4.5): a change that lands within this long of a save may be a writer undoing it. */
+const STALE_WINDOW_MS = 3000;
+/* The previous save as the net's evidence: fresh (inside the window) or marked (a change landed inside it while the note was dirty). */
+function staleRecent(ls, now) {
+  return ls && (ls.landed || now - ls.at <= STALE_WINDOW_MS) ? { before: ls.before, after: ls.after } : undefined;
+}
 const SEEN_AFTER_MS = 3000;
 const UNSEEN_CLEAR_ON_CHOOSE_MS = 1000;   // a tab you clicked and stayed on for this long has been seen
 function paneWatched(id, p) {
@@ -6649,8 +6655,6 @@ async function openViewer(p) {
   let editorRef = null;
   let saveChain = Promise.resolve();
   let lastSave = null;   // { at, before, after } of the latest successful save: the stale-rewrite net's evidence (§ 4.5)
-  /* The previous save as the net's evidence, only while it is fresh (measured when the save is sent). */
-  const recentOf = (ls) => (ls && Date.now() - ls.at <= 3000 ? { before: ls.before, after: ls.after } : undefined);
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
   const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
@@ -6658,11 +6662,14 @@ async function openViewer(p) {
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
     const before = base;
     const ls = lastSave;   // captured before the await: lastSave may have changed by the time the result arrives
-    const recent = !prefer && ls && Date.now() - ls.at <= 3000 ? { before: ls.before, after: ls.after } : undefined;   // an operator's answer (prefer) never carries it
+    const recent = prefer ? undefined : staleRecent(ls, Date.now());   // an operator's answer (prefer) never carries it
     const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer, undefined, recent).catch(() => null);
     if (r && r.ok) {
-      lastSave = { at: Date.now(), before: typeof r.disk === 'string' ? r.disk : before, after: r.content };   // the ancestor is the disk the save merged onto, not the editor's base
-      if (shownNow() !== content) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
+      const typedSince = shownNow() !== content;
+      /* The ancestor is the disk the save merged onto, not the editor's base. Typed since AND merged an outside write: the screen
+         keeps `content`, which lacks the merged lines, so the disk is no ancestor of it; the base the save was sent with is. */
+      lastSave = { at: Date.now(), before: typedSince && r.merged ? before : typeof r.disk === 'string' ? r.disk : before, after: r.content };
+      if (typedSince) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
       base = file.content = r.content;
       setDirty(false);
       if (r.merged) { if (editorRef) editorRef.replaceText(toEditor(r.content)); else paint(); }   // the agent's lines in place, caret kept
@@ -6707,13 +6714,17 @@ async function openViewer(p) {
   /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
      leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   paneObj.onDiskMaybeChanged = async () => {
-    if (paneObj.dirty || paneObj.asking || !editable) return;
+    if (paneObj.dirty || paneObj.asking || !editable) {
+      /* Unsaved edits: the next save merges this change. Remember that it landed inside the window, so that save still carries the net. */
+      if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true;
+      return;
+    }
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
     if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
     /* A writer that read the note before our save and wrote it back right after it: the screen's last edit is missing from
        the disk. Showing the disk in place would lose it silently, so ask (RFC live-preview § 4.5). */
     const ls = lastSave;
-    const stale = !!ls && Date.now() - ls.at <= 3000 && await window.glassShell.fsIsStaleRewrite(ls.before, ls.after, f.content).catch(() => false);
+    const stale = !!ls && Date.now() - ls.at <= STALE_WINDOW_MS && await window.glassShell.fsIsStaleRewrite(ls.before, ls.after, f.content).catch(() => false);
     if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;   // typed, or another call got here first, during the await: the screen is theirs
     if (stale) {
       lastSave = null;   // asked once
@@ -6742,7 +6753,7 @@ async function openViewer(p) {
     /* Quitting: the window will not wait for the save chain, so send now, outside it. A question still open: keep the text on
        screen beside the note, the note itself untouched. */
     if (paneObj.asking) void window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
-    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true, recentOf(lastSave)).catch(() => null);   // a conflict keeps the text beside the note
+    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true, staleRecent(lastSave, Date.now())).catch(() => null);   // a conflict keeps the text beside the note
   };
 
   if (renderable && editable) {

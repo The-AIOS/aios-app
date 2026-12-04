@@ -136,8 +136,9 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
  * ordinary conflict question's, not this net's) AND the save added a line (a line inside a `before → saved` hunk) that the
  * disk holds fewer times than the saved text does. Counting occurrences, not membership, so a blank or repeated line the
  * save added is not hidden by copies the disk already has. (A plain "the merge differs from the disk" test is not used: a
- * rewrite that kept the save's line merges with that line doubled only if it also changed the line right before the save's
- * insertion; that is a different change on the same spot, not a stale copy, so it is not flagged.)
+ * rewrite that kept the save's line merges with that line doubled only if it also changed a line next to the save's
+ * insertion (the one right before or right after it); that is a different change on the same spot, not a stale copy, so it
+ * is not flagged.)
  * `before` should be the text the save merged onto. Compared in LF.
  */
 export function isStaleRewrite(before: string, saved: string, disk: string): boolean {
