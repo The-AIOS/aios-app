@@ -16,7 +16,9 @@ import { importEsm } from './helpers/esm';
 const cm = (pkg: string) => importEsm(`node_modules/@codemirror/${pkg}/dist/index.js`);
 const load = async () => ({
   st: await cm('state'),
+  view: await cm('view'),
   cmd: await cm('commands'),
+  md: await cm('lang-markdown'),
   live: await importEsm('editor/live/index.mjs'),
   hide: await importEsm('editor/live/hide.mjs'),
   ext: await importEsm('editor/live/external.mjs'),
@@ -290,4 +292,147 @@ test('wiring', () => {
   const theme = fs.readFileSync('editor/live/theme.mjs', 'utf8');
   assert.doesNotMatch(theme, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'colours come only from theme.css variables');
   assert.match(theme, /var\(--ink\)/);
+});
+
+/* Typing writes what was typed (§ 4.2). Input handlers and transaction filters run only in a view, so a state-level round trip
+   never meets them: these read the editor's state for them, and type through them the way the view does. */
+test('typing adds only what was typed: no input handler, no filter that writes', async () => {
+  const { st, view, md, live } = await load();
+  const handlersOf = (s: any) => s.facet(view.EditorView.inputHandler);
+  /** `text` typed at the end: each input handler may take it over, as in the view; if none does, it is inserted as it is. */
+  const type = (s: any, text: string) => {
+    const at = s.doc.length;
+    const plain = () => s.update({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: 'input.type' });
+    let out = s;
+    const fake = { state: s, composing: false, dispatch: (...trs: any[]) => { for (const tr of trs.flat()) out = tr.state; } };
+    for (const h of handlersOf(s)) if (h(fake, at, at, text, plain)) return out.doc.toString();
+    return plain().state.doc.toString();
+  };
+  const s = live.liveState('<div').update({ selection: { anchor: 4 } }).state;
+  assert.deepEqual(handlersOf(s), [], 'no input handler: nothing can take a keystroke over');
+  assert.equal(type(s, '>'), '<div>', 'typing > after <div adds the > and nothing else');
+  for (const [name, facet] of [['transactionFilter', st.EditorState.transactionFilter], ['changeFilter', st.EditorState.changeFilter],
+                               ['clipboardInputFilter', view.EditorView.clipboardInputFilter]] as const) {
+    assert.deepEqual(s.facet(facet), [], `no ${name}: no transaction or paste is rewritten`);
+  }
+  const stock = st.EditorState.create({ doc: '<div', selection: { anchor: 4 }, extensions: md.markdown() });
+  assert.equal(handlersOf(stock).length, 1, 'negative control: markdown()\'s default HTML support has one');
+  assert.equal(type(stock, '>'), '<div></div>', 'negative control: and it adds a closing tag nobody typed');
+});
+
+test('Enter is a plain line break and Backspace removes one character', async () => {
+  const { st, view, md, cmd, live } = await load();
+  /** The key run as the view runs it: the bindings for it in the order the editor's keymaps give them, until one handles it. */
+  const press = (s: any, key: string) => {
+    let out = s;
+    const target = { state: s, dispatch: (tr: any) => { out = tr.state; } };
+    for (const b of s.facet(view.keymap).flat()) if (b.key === key && b.run && b.run(target)) return out.doc.toString();
+    return s.doc.toString();
+  };
+  const at = (doc: string, pos = doc.length, extensions?: unknown) =>
+    (extensions ? st.EditorState.create({ doc, selection: { anchor: pos }, extensions }) : live.liveState(doc).update({ selection: { anchor: pos } }).state);
+  for (const line of ['- a', '  - b', '1. x', '- [ ] t', '> q', '    code', 'trailing  ', '\t- tab']) {
+    assert.equal(press(at(line), 'Enter'), line + '\n', `Enter after ${JSON.stringify(line)}: no list markup, no indentation, spaces kept`);
+  }
+  assert.equal(press(at('ab', 1), 'Enter'), 'a\nb', 'mid-line: the line splits, nothing else');
+  assert.equal(press(at('- a', 3, [md.markdown(), view.keymap.of(cmd.defaultKeymap)]), 'Enter'), '- a\n- ', 'negative control: markdown()\'s keymap continues the list');
+  for (const [doc, pos, want] of [['    x', 4, '   x'], ['ab', 2, 'a'], ['- [ ] ', 6, '- [ ]'], ['- ', 2, '-'], ['a\nb', 2, 'ab']] as const) {
+    assert.equal(press(at(doc, pos), 'Backspace'), want, `Backspace at ${pos} of ${JSON.stringify(doc)}: one character`);
+  }
+  assert.equal(press(at('    x', 4, view.keymap.of(cmd.defaultKeymap)), 'Backspace'), '  x', 'negative control: the default Backspace deletes an indent unit');
+});
+
+test('the editor reports the operator\'s edits only: never an outside change, never on a read-only note', async () => {
+  const { st, live, ext, tasks } = await load();
+  const s = live.liveState('- [ ] a\nb\n');
+  const typed = s.update({ changes: { from: 8, insert: 'X' }, userEvent: 'input.type' });
+  const outside = s.update(ext.outsideUpdate(s, '- [ ] a\nb\nagent\n'));
+  assert.equal(ext.operatorEdited([typed], false), true, 'typing is input');
+  assert.equal(ext.operatorEdited([s.update(tasks.toggleTask(s, 0))], false), true, 'so is ticking a box');
+  assert.equal(ext.operatorEdited([outside], false), false, 'an outside change is not');
+  assert.equal(ext.operatorEdited([outside, typed], false), true, 'one typed change among them is');
+  assert.equal(ext.operatorEdited([typed], true), false, 'a read-only note reports nothing');
+  assert.equal(ext.operatorEdited([s.update({ selection: { anchor: 2 } })], false), false, 'moving the cursor is not an edit');
+  const unmarked = s.update({ changes: outside.changes, annotations: st.Transaction.addToHistory.of(false) });
+  assert.equal(ext.operatorEdited([unmarked], false), true, 'negative control: the outside mark is what tells them apart');
+});
+
+/** A view as OutsideFeed sees it: its state, dispatch, composition and whether it is closed. Like the editor's update listener,
+    every change to the text is handed to the feed. */
+function fakeView(st: any, doc: string) {
+  const v: any = { state: st.EditorState.create({ doc }), compositionStarted: false, destroyed: false, dispatched: 0, feed: null };
+  v.dispatch = (spec: any) => { const tr = v.state.update(spec); v.state = tr.state; v.dispatched++; if (tr.docChanged) v.feed?.typed(tr.changes); };
+  return v;
+}
+
+test('a change held for a composition is saved with it, and lands when the editor closes', async () => {
+  const { st, ext } = await load();
+  const run = (dropOnClose: boolean) => {
+    const v = fakeView(st, 'a\nb\n');
+    const feed = (v.feed = new ext.OutsideFeed(v));
+    assert.equal(v.dispatched, 0, 'making the feed dispatches nothing');
+    v.compositionStarted = true;
+    assert.equal(feed.replace('a\nb\nagent\n'), true, 'a composition is open: held');
+    assert.equal(v.dispatched, 0, 'nothing is applied under it');
+    v.dispatch({ changes: { from: 1, insert: 'に' } });   // the operator composes
+    assert.equal(feed.value(), 'aに\nb\nagent\n', 'a save meanwhile has the agent\'s line and what was composed');
+    assert.equal(feed.land(), false, 'still composing: still held');
+    if (dropOnClose) feed.held = null;
+    else assert.equal(feed.land(true), true, 'closing: it lands now');
+    v.destroyed = true;
+    return { v, feed };
+  };
+  const { v, feed } = run(false);
+  assert.equal(v.state.doc.toString(), 'aに\nb\nagent\n', 'in the text itself, which the closed editor still holds');
+  assert.equal(feed.value(), 'aに\nb\nagent\n', 'so the save still to come keeps it');
+  assert.equal(feed.replace('aに\nb\nagent\nmerged\n'), false, 'a closed editor applies at once: no composition to wait for');
+  assert.equal(v.state.doc.toString(), 'aに\nb\nagent\nmerged\n');
+  assert.equal(run(true).feed.value(), 'aに\nb\n', 'negative control: dropped at close, the agent\'s line is gone from what is saved');
+
+  const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const destroy = bodyOf(index, 'destroy() {', 300);
+  const landsFirst = (x: string) => { const l = x.indexOf('feed.land(true);'), d = x.indexOf('view.destroy();'); return l >= 0 && d > l; };
+  assert.ok(landsFirst(destroy), 'the editor\'s destroy() lands a held change before it lets go of the view');
+  assert.equal(landsFirst(destroy.replace('feed.land(true);', '')), false, 'negative control');
+  const polls = (x: string) => /if \(feed\.replace\(text\) && !poll\) poll = setInterval\(/.test(x);
+  assert.ok(polls(bodyOf(index, 'replaceText(text) {', 200)), 'the composition poll starts only for a held change');
+  assert.equal(polls(bodyOf(index, 'replaceText(text) {', 200).replace('feed.replace(text) && ', '')), false, 'negative control');
+});
+
+test('creating the editor dispatches nothing, and only the operator\'s edits reach onInput', () => {
+  const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const head = index.indexOf('export function create(');
+  const create = index.slice(head, index.indexOf('  return {', head));
+  const quiet = (x: string) => !/\.dispatch\(/.test(x);
+  assert.ok(quiet(create), 'building the state and the view dispatches nothing');
+  assert.equal(quiet(create + 'view.dispatch({});'), false, 'negative control');
+  assert.match(create, /EditorState\.create\(\{ doc: opts\.text, /, 'the state holds the viewer\'s text as given');
+  const guarded = (x: string) => /if \(operatorEdited\(u\.transactions, readOnly\)\) opts\.onInput\(feed\.value\(\)\);/.test(x);
+  assert.ok(guarded(create), 'onInput is called through the guard tested above');
+  assert.equal(guarded(create.replace('if (operatorEdited(u.transactions, readOnly)) ', '')), false, 'negative control');
+});
+
+test('lines added at the top keep a caret at the start of the first line on its line', async () => {
+  const { st, ext } = await load();
+  const old = '# Title\nbody\n', neu = '---\ntags: [x]\n---\n# Title\nbody\n';
+  const s = st.EditorState.create({
+    doc: old,
+    selection: st.EditorSelection.create([st.EditorSelection.cursor(0), st.EditorSelection.cursor(old.indexOf('body') + 2)]),
+    extensions: st.EditorState.allowMultipleSelections.of(true),
+  });
+  const next = s.update(ext.outsideUpdate(s, neu)).state;
+  assert.equal(next.doc.toString(), neu);
+  const [h0, hb] = next.selection.ranges.map((r: { head: number }) => r.head);
+  assert.equal(neu.slice(h0, h0 + 7), '# Title', 'the caret at the start of line 1 stays before its own text');
+  assert.equal(neu.slice(hb - 2, hb + 2), 'body', 'a caret elsewhere maps as usual');
+  assert.equal(s.update({ changes: ext.externalChanges(old, neu) }).state.selection.main.head, 0, 'negative control: CodeMirror\'s own mapping leaves it on the new first line');
+  const v = fakeView(st, old);
+  const feed = (v.feed = new ext.OutsideFeed(v));
+  v.compositionStarted = true;
+  feed.replace(neu);
+  v.compositionStarted = false;
+  assert.equal(feed.land(), true);
+  assert.equal(neu.slice(v.state.selection.main.head, v.state.selection.main.head + 7), '# Title', 'the same when it lands after a composition');
+  const one = st.EditorState.create({ doc: '- [ ] a', selection: { anchor: 0 } });
+  assert.equal(one.update(ext.outsideUpdate(one, '- [x] a')).state.selection.main.head, 0, 'a change within the line leaves it alone');
 });

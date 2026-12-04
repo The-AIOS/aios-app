@@ -1,6 +1,6 @@
 /* Task checkboxes in Live Preview (RFC live-preview § 3.3, § 5): a click toggles `[ ]` ↔ `[x]` in the text through an ordinary
    transaction, so it is undoable and saves like typing. It changes that one character and nothing else, and it never moves
-   the cursor onto the task's line (Review Focus 3). */
+   the cursor onto the task's line (§ 3.3: clickable, toggling the text; § 4.3: no cursor jumps). */
 import { EditorView, WidgetType } from '@codemirror/view';
 
 /** The box of a task item: indentation, a bullet or number, then `[`; the same items Reading's toggle counts. */
