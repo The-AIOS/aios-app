@@ -770,3 +770,67 @@ test('0.17.1: every Settings hint starts with a capital, in every language', () 
     for (const k of keys) if (d[k]) assert.ok(!/^\p{Ll}/u.test(d[k]), `${l} ${k} starts lowercase: "${d[k].slice(0, 40)}"`);
   }
 });
+
+test('Edit: Undo and Redo ask the page first, and every other item stays the platform\'s own', () => {
+  /* The browser's Undo reaches a Live Preview editor's history only while the browser's own undo stack holds a step, and its
+     Redo never does (the smoke's live parity gate), so these two items are the App's own; the rest keep their roles. */
+  const Module = require('module') as { _load: (req: string, parent: unknown, isMain: boolean) => unknown };
+  const orig = Module._load;
+  const native: string[] = [];
+  const stock = [
+    { role: 'undo', label: 'Undo', accelerator: 'CommandOrControl+Z' },
+    { role: 'redo', label: 'Redo', accelerator: 'Shift+CommandOrControl+Z' },
+    { type: 'separator' },
+    { role: 'cut', label: 'Cut' },
+    { role: 'pasteAndMatchStyle', label: 'Paste and Match Style' },
+    { label: 'Speech', submenu: { items: [{ role: 'startSpeaking', label: 'Start Speaking' }] } },
+  ];
+  const electron = {
+    Menu: { buildFromTemplate: (tpl: unknown) => { assert.deepEqual(tpl, [{ role: 'editMenu' }]); return { items: [{ submenu: { items: stock } }] }; } },
+    webContents: { getFocusedWebContents: () => ({ undo: () => native.push('undo'), redo: () => native.push('redo') }) },
+  };
+  Module._load = (req, parent, isMain) => (req === 'electron' ? electron : orig(req, parent, isMain));
+  try {
+    delete require.cache[require.resolve('../main/menu')];
+    const { editMenu } = require('../main/menu') as typeof import('../main/menu');
+    const mainWin = { id: 1 }, other = { id: 2 };
+    const asked: string[] = [];
+    const m = editMenu(() => mainWin as never, () => asked.push('undo'), () => asked.push('redo'));
+    assert.equal(m.role, 'editMenu', 'still the platform\'s Edit menu, with its place and title');
+    const items = m.submenu as Electron.MenuItemConstructorOptions[];
+    assert.deepEqual(items.slice(2), [
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'pasteAndMatchStyle' },
+      { label: 'Speech', submenu: [{ role: 'startSpeaking' }] },
+    ], 'every other item keeps its role: Cut, Paste, Speech and the rest still go to whatever field has the focus');
+    const [undo, redo] = items;
+    assert.equal(undo.role, undefined, 'Undo is the App\'s own item');
+    assert.deepEqual([undo.id, undo.label, undo.accelerator], ['undo', 'Undo', 'CommandOrControl+Z'], 'with the role\'s label and key');
+    assert.deepEqual([redo.id, redo.label, redo.accelerator], ['redo', 'Redo', 'Shift+CommandOrControl+Z']);
+    const click = (it: Electron.MenuItemConstructorOptions, win: unknown) => (it.click as (i: unknown, w: unknown, e: unknown) => void)(undefined, win, {});
+    click(undo, mainWin); click(redo, mainWin); click(undo, undefined);
+    assert.deepEqual(asked, ['undo', 'redo', 'undo'], 'in the main window (or with none in front) they ask the page');
+    assert.deepEqual(native, [], 'and the page decides; main does nothing else');
+    click(undo, other); click(redo, other);
+    assert.deepEqual(native, ['undo', 'redo'], 'another window in front gets the browser\'s own command at once');
+    assert.deepEqual(asked, ['undo', 'redo', 'undo'], 'negative control: the main page is not asked for another window');
+  } finally {
+    Module._load = orig;
+    delete require.cache[require.resolve('../main/menu')];
+  }
+  assert.match(menu, /editMenu\(getWin, \(\) => intent\('editUndo'\), \(\) => intent\('editRedo'\)\),/, 'the menu bar uses it');
+  assert.doesNotMatch(menu.slice(menu.indexOf('export function installMenu')), /\{ role: 'editMenu' \}/, 'and not the bare role');
+
+  /* The page: a Live Preview editor with the focus answers from its history; any other field (the terminal, the chat composer,
+     a settings input) gets the browser's own command back from main, as the role gave it. */
+  const route = /case 'editUndo':\s*case 'editRedo': \{[\s\S]*?return;\s*\}/.exec(app)?.[0] ?? '';
+  assert.match(route, /const live = window\.AiosLive\?\.focused\?\.\(\);/);
+  assert.match(route, /if \(live\) live\[cmd\]\(\);\s*else window\.glassShell\.editNative\(cmd\);/);
+  const preload = fs.readFileSync('src/preload/preload.ts', 'utf8');
+  assert.match(preload, /editNative: \(cmd: 'undo' \| 'redo'\): void => ipcRenderer\.send\('edit:native', cmd\),/);
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  const handler = /ipcMain\.on\('edit:native', \(e, cmd: unknown\) => \{[\s\S]*?\n\}\);/.exec(main)?.[0] ?? '';
+  assert.match(handler, /const wc = webContents\.getFocusedWebContents\(\) \?\? e\.sender;/, 'the focused page, as the role did');
+  assert.match(handler, /if \(cmd === 'undo'\) wc\.undo\(\);\s*else if \(cmd === 'redo'\) wc\.redo\(\);/, 'and only these two commands');
+});

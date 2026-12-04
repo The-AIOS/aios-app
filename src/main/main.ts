@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen, webContents } from 'electron';
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave, isStaleRewrite } from '../core/saveMerge';
@@ -845,6 +845,130 @@ async function chatAssetsSmoke(win: BrowserWindow): Promise<SmokeAssetsVerdict> 
     if (!r.escapedText) bad.push('the hostile html did not appear as escaped text');
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'ok' };
   } catch (e) { return { ok: false, detail: String((e as Error)?.message ?? e) }; }
+}
+
+/* ── SMOKE: Live Preview's parity with Source, in the real window (RFC live-preview § 3.4) ─────────
+   Menu Undo first, because it is the one a unit test cannot see: the Edit menu's Undo and Redo are clicked from main as the
+   operator's click runs them, and the text must come back from CodeMirror's history. Two kinds of edit, because they reach
+   the browser differently: a character typed (webContents.insertText, the operator's keystroke) and an edit CodeMirror makes
+   itself (Tab's two spaces), which leaves nothing in the browser's own undo stack. Then the bundle's find, change bars and
+   ruler, and ⌘+'s editor zoom reaching the text and the bars. The editor is built on a detached node with no file behind
+   it, so nothing is opened or saved. */
+type SmokeLiveVerdict = { ok: boolean; detail: string };
+async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
+  const say = (m: string): void => console.log(`shell-smoke: live parity — ${m}`);
+  const js = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code) as Promise<T>;
+  const value = (): Promise<string | null> => js<string | null>('window.__smokeLive ? window.__smokeLive.value() : null');
+  const editItem = (role: 'undo' | 'redo'): Electron.MenuItem | undefined => {
+    const walk = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
+      for (const it of items) {
+        if (String(it.role || '').toLowerCase() === role || it.id === role) return it;
+        const inner = it.submenu ? walk(it.submenu.items) : undefined;
+        if (inner) return inner;
+      }
+      return undefined;
+    };
+    return walk(Menu.getApplicationMenu()?.items ?? []);
+  };
+  /* What a click on Edit › Undo runs. A role item is the browser's own command: macOS sends `undo:` to the key window's first
+     responder and the others call webContents.undo(), and both end in the same WebContents::Undo, so it is called here
+     directly (a hidden smoke window is nobody's first responder). An item of the App's own runs its click. */
+  const menu = async (role: 'undo' | 'redo'): Promise<void> => {
+    const it = editItem(role);
+    if (!it) throw new Error(`the Edit menu has no ${role} item`);
+    if (it.role) win.webContents[role]();
+    else it.click(undefined, win, win.webContents);
+    await sleep(250);
+  };
+  const key = async (keyCode: string): Promise<void> => {
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode });
+    await sleep(250);
+  };
+  const bad: string[] = [];
+  try {
+    await js(`(() => {
+      const host = document.createElement('div');
+      host.id = 'smokeLive';
+      host.style.cssText = 'position: fixed; left: 0; top: 0; width: 520px; height: 260px; z-index: 99999';
+      document.body.appendChild(host);
+      window.__smokeLive = window.AiosLive.create({ parent: host, text: 'alpha\\nbeta\\n', onInput() {}, onSave() {}, onBlur() {},
+        dirtyLines: async () => [[1, 1]] });
+      window.__smokeLive.focus();
+      return true;
+    })()`);
+    win.webContents.focus();
+    await sleep(250);
+    const start = await value();
+    await key('Tab');
+    const tabbed = await value();
+    await menu('undo');
+    const tabUndone = await value();
+    say(`Tab: ${JSON.stringify(start)} → ${JSON.stringify(tabbed)} → menu Undo → ${JSON.stringify(tabUndone)}`);
+    if (tabbed !== '  alpha\nbeta\n') bad.push(`Tab did not insert two spaces (${JSON.stringify(tabbed)})`);
+    else if (tabUndone !== start) bad.push('menu Undo did not take back an edit CodeMirror made itself');
+    await win.webContents.insertText('Q');
+    await sleep(250);
+    const typed = await value();
+    await menu('undo');
+    const undone = await value();
+    await menu('redo');
+    const redone = await value();
+    say(`typed: ${JSON.stringify(typed)} → menu Undo → ${JSON.stringify(undone)} → menu Redo → ${JSON.stringify(redone)}`);
+    if (typed === tabUndone) bad.push('typing did not reach the editor (the gate could not run)');
+    else if (undone !== tabUndone) bad.push('menu Undo did not take back a typed character');
+    else if (redone !== typed) bad.push('menu Redo did not put it back');
+    /* A plain field (the chat composer is one) keeps the browser's own undo: with no Live Preview editor in focus, the same
+       items hand the command back to main, and the editor's text is left alone. */
+    await js(`(() => { const f = document.createElement('textarea'); f.id = 'smokeField'; document.getElementById('smokeLive').appendChild(f); f.focus(); return true; })()`);
+    await win.webContents.insertText('xy');
+    await sleep(250);
+    const field = (): Promise<string> => js<string>(`document.getElementById('smokeField').value`);
+    const fTyped = await field();
+    await menu('undo');
+    const fUndone = await field();
+    await menu('redo');
+    const fRedone = await field();
+    const liveAfter = await value();
+    say(`a plain field: ${JSON.stringify(fTyped)} → menu Undo → ${JSON.stringify(fUndone)} → menu Redo → ${JSON.stringify(fRedone)}; the editor still holds ${JSON.stringify(liveAfter)}`);
+    if (fTyped !== 'xy' || fUndone !== '' || fRedone !== 'xy') bad.push('a plain field lost the browser\'s own undo and redo');
+    if (liveAfter !== redone) bad.push('the field\'s undo reached the Live Preview editor');
+
+    const r = await js<Record<string, unknown>>(`(async () => {
+      const o = {}, ed = window.__smokeLive, host = document.getElementById('smokeLive');
+      const frames = () => new Promise((r) => setTimeout(r, 300));
+      o.find = ed.find('BETA', 0);
+      o.findMarks = host.querySelectorAll('.cm-lp-find-cur').length;
+      ed.clearFind();
+      ed.refreshGutter();
+      await frames();
+      o.bars = host.querySelectorAll('.cm-lp-chg').length;
+      o.ruler = host.querySelectorAll('.codeoverview .ovmark').length;
+      const measure = () => {
+        const line = host.querySelector('.cm-line'), bar = host.querySelector('.cm-lp-chg');
+        return { font: parseFloat(getComputedStyle(line).fontSize), line: line.getBoundingClientRect().height, bar: bar ? bar.getBoundingClientRect().height : 0 };
+      };
+      const was = edZoom;
+      o.at1 = measure();
+      setEdZoom(1.5);
+      await frames();
+      o.at15 = measure();
+      setEdZoom(was);
+      return o;
+    })()`);
+    say(`find=${JSON.stringify(r.find)} current-match marks=${r.findMarks}; change bars=${r.bars} ruler marks=${r.ruler}; zoom 1 → 1.5: ${JSON.stringify(r.at1)} → ${JSON.stringify(r.at15)}`);
+    const f = r.find as { count?: number; index?: number } | undefined;
+    if (!f || f.count !== 1 || f.index !== 0 || r.findMarks !== 1) bad.push('find did not select and mark the match');
+    if (r.bars !== 1 || r.ruler !== 1) bad.push('the change bar or the ruler mark is missing');
+    const z1 = r.at1 as { font: number; line: number; bar: number }, z15 = r.at15 as { font: number; line: number; bar: number };
+    if (!(Math.abs(z15.font - z1.font * 1.5) < 0.5)) bad.push(`the editor zoom did not reach the text (${z1.font}px → ${z15.font}px)`);
+    if (!(Math.abs(z15.bar - z15.line) < 1.5 && z15.line > z1.line)) bad.push('the change bar did not follow the zoomed line');
+  } catch (e) {
+    bad.push(String((e as Error)?.message ?? e));
+  } finally {
+    await js(`(() => { window.__smokeLive?.destroy(); document.getElementById('smokeLive')?.remove(); delete window.__smokeLive; return true; })()`).catch(() => null);
+  }
+  return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'ok' };
 }
 
 /* ── SMOKE: the chat view over a REAL Claude Code session, end to end ───────────────────────────
@@ -1859,6 +1983,13 @@ ipcMain.handle('fs:setSort', (_e, folder: string, mode: string) => {
 ipcMain.handle('fs:setMasterSort', (_e, mode: string) => aios.setMasterSortPref(mode));
 ipcMain.handle('fs:git', () => aios.gitStatusForRoots(allowedRoots()));
 ipcMain.handle('fs:dirtyLines', (_e, abs: string) => (inAllowed(String(abs)) ? aios.gitDirtyLines(String(abs)) : []));
+/* Edit › Undo/Redo with no Live Preview editor in focus (menu.ts editMenu): the browser's own command, in the page that holds
+   the focus (a webview's, when one does), as the role ran it. */
+ipcMain.on('edit:native', (e, cmd: unknown) => {
+  const wc = webContents.getFocusedWebContents() ?? e.sender;
+  if (cmd === 'undo') wc.undo();
+  else if (cmd === 'redo') wc.redo();
+});
 // Render an HTML file to a high-res PNG (full page) via an offscreen window — the
 // "download this deck/infographic as an image" action. Captures at the display's
 // pixel ratio (2× on retina = HD). Saves <name>.png next to the source.
@@ -3556,6 +3687,12 @@ app.whenReady().then(() => {
         live = await win.webContents.executeJavaScript(`typeof window.AiosLive?.create === 'function'`).catch(() => false);
         if (live) console.log('shell-smoke: live editor bundle OK ✓ — vendor/cm-live.js loaded and window.AiosLive.create is a function');
         else console.error('shell-smoke: live editor bundle FAILED — window.AiosLive.create is missing; renderer/vendor/cm-live.js was not built or not loaded');
+      }
+      if (live) {
+        const parity = await liveParitySmoke(win);
+        if (parity.ok) console.log('shell-smoke: live parity OK ✓ — menu Undo and Redo reach the Live Preview history; Tab, find, change bars, ruler and zoom work in the bundle');
+        else console.error(`shell-smoke: live parity FAILED — ${parity.detail}`);
+        live = parity.ok;
       }
       let chat: SmokeChatVerdict = { status: 'skipped', detail: 'an earlier gate failed' };
       if (ok && assets.ok) chat = await chatViewSmoke(win).catch((e): SmokeChatVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));

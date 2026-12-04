@@ -5551,8 +5551,11 @@ window.addEventListener('keydown', (e) => {
    presentation layer the DOM never sees, which is the only safe option over live content.
    In edit mode the textarea ALSO gets a real selection, so typing continues where you searched
    and the native caret lands on the match; the overlay's scroll is already synced to it.
-   Cross-file search is deliberately NOT this: it needs a results list and its own surface. */
-const FIND = { q: '', hits: [], i: -1, host: null, ta: null };
+   Cross-file search is deliberately NOT this: it needs a results list and its own surface.
+   Live Preview is the exception: CodeMirror draws only the lines in view, so a DOM walk would miss every match off screen.
+   There the editor searches its own text (editor/live/find.mjs), marks and selects the match itself, and FIND keeps only the
+   count (`n`) and the index. */
+const FIND = { q: '', hits: [], i: -1, host: null, ta: null, cm: null, n: 0 };
 const hlAll = window.Highlight ? new Highlight() : null;
 const hlOne = window.Highlight ? new Highlight() : null;
 if (window.CSS && CSS.highlights && hlAll) { CSS.highlights.set('aios-find', hlAll); CSS.highlights.set('aios-find-cur', hlOne); }
@@ -5561,6 +5564,8 @@ if (window.CSS && CSS.highlights && hlAll) { CSS.highlights.set('aios-find', hlA
 function findHost() {
   const p = panes.get(active.main);
   if (!p || p.kind !== 'view' || !paneShown(p)) return null;
+  const cm = p.liveEditor?.();   // Live Preview: the editor's handle, which searches its whole text
+  if (cm) return { cm };
   // Order matters: edit mode wins when present, because that is what has focus.
   const ta = p.el.querySelector('.codeta');
   if (ta) return { host: p.el.querySelector('.codehl') || p.el, ta };
@@ -5580,6 +5585,13 @@ function textNodes(root) {
 
 function clearFindHighlights() {
   if (hlAll) { hlAll.clear(); hlOne.clear(); }
+  FIND.cm?.clearFind();
+}
+
+/* Live Preview's answer to a search or a step: the editor already selected and marked the match; the bar shows where it is. */
+function showCmFind(r) {
+  FIND.n = r.count; FIND.i = r.index;
+  paintFindCount();
 }
 
 function runFind(q) {
@@ -5588,7 +5600,9 @@ function runFind(q) {
   FIND.i = -1;
   clearFindHighlights();
   const h = findHost();
+  FIND.cm = h?.cm || null; FIND.n = 0;
   if (!h || !q) { paintFindCount(); return; }
+  if (h.cm) { showCmFind(h.cm.find(q, 0)); return; }
   FIND.host = h.host; FIND.ta = h.ta;
   const needle = q.toLowerCase();
   for (const node of textNodes(h.host)) {
@@ -5609,6 +5623,7 @@ function runFind(q) {
 }
 
 function stepFind(delta) {
+  if (FIND.cm) { showCmFind(FIND.cm.find(FIND.q, delta)); return; }
   if (!FIND.hits.length) return;
   FIND.i = (FIND.i + delta + FIND.hits.length) % FIND.hits.length;
   if (FIND.i < 0) FIND.i = 0;
@@ -5649,13 +5664,14 @@ function rangeOffset(root, r) {
 function paintFindCount() {
   const c = document.getElementById('findCount');
   if (!c) return;
-  c.textContent = !FIND.q ? '' : FIND.hits.length ? `${FIND.i + 1}/${FIND.hits.length}` : t('find.none');
-  c.classList.toggle('none', !!FIND.q && !FIND.hits.length);
+  const n = FIND.cm ? FIND.n : FIND.hits.length;
+  c.textContent = !FIND.q ? '' : n ? `${FIND.i + 1}/${n}` : t('find.none');
+  c.classList.toggle('none', !!FIND.q && !n);
 }
 
 function closeFind() {
   clearFindHighlights();
-  FIND.q = ''; FIND.hits = []; FIND.i = -1;
+  FIND.q = ''; FIND.hits = []; FIND.i = -1; FIND.cm = null; FIND.n = 0;
   const bar = document.getElementById('findBar');
   if (bar) bar.remove();
 }
@@ -6777,6 +6793,8 @@ async function openViewer(p) {
   paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
   /* Closing the tab: a Live Preview editor lets go of its listeners (its text stays readable for the save still to come). */
   paneObj.dispose = () => { editorRef?.destroy?.(); };
+  /* The Live Preview editor on screen, or null: find (⌘F) and Edit › Undo/Redo ask it, not the DOM. */
+  paneObj.liveEditor = () => (mode === 'live' ? editorRef : null);
   /* Closing the tab: the lease goes once the save chain (flushSave's save included) has settled, not before. */
   paneObj.dropLease = () => { void saveChain.then(() => window.glassShell.docLease?.(file.path, false)).catch(() => null); };
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
@@ -6851,6 +6869,31 @@ async function openViewer(p) {
     onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
   });
 
+  /* The change stepper in the header, for both editing modes: ‹ › and a count that only exist while the file HAS uncommitted
+     changes (a "0 changes ‹ ›" control is noise on a clean file). The buttons call `stepChange`, the same path as ⌥↑/⌥↓; the
+     returned hooks are what the editor reports through. NOTE: `el` is SHADOWED in this function (line ~2122 declares a local
+     <div> named el), so the global el() helper is unreachable here. Calling it threw "el is not a function" before the viewer
+     rendered anything — every file, every type, silently blank. Build these with document.createElement directly rather than
+     reintroducing the trap. */
+  function changeStepper(stepChange) {
+    const mkEl = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    const chg = mkEl('span', 'chgnav'); chg.hidden = true;
+    const chgN = mkEl('span', 'chgcount');
+    const mk = (label, dir) => { const b2 = mkEl('button', 'chgbtn', label); b2.addEventListener('click', () => stepChange(dir)); return b2; };
+    chg.append(chgN, mk('‹', -1), mk('›', 1));
+    chg.title = t('viewer.changesTip');
+    head.appendChild(chg);
+    return {
+      onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
+      onStep: (i, n) => { chgN.textContent = i + '/' + n; },
+    };
+  }
+
   function paint() {
     editorRef?.destroy?.(); editorRef = null;   // the editor being replaced lets go of its listeners; set again below by an editing mode
     body.replaceChildren();
@@ -6859,7 +6902,7 @@ async function openViewer(p) {
     /* Live Preview (RFC live-preview § 3): the note's text in a CodeMirror editor that hides markdown syntax off the cursor's
        lines. The same text, hooks and save() chain as Edit; a reload or a merged save updates it in place through editorRef. */
     if (mode === 'live') {
-      const after = (v) => save(v);
+      const after = (v) => save(v).then(() => { try { editorRef?.refreshGutter?.(); } catch { /* gone */ } });   // the bars re-read git after a save, as Source's do
       const host = document.createElement('div');
       host.className = 'lpedit';
       body.appendChild(host);
@@ -6868,6 +6911,9 @@ async function openViewer(p) {
         text: toEditor(file.content),
         readOnly: file.editable === false,
         ...editHooks(after),
+        /* Source's change bars, ruler and ‹ › stepper (RFC live-preview § 3.4), from the same git data. */
+        dirtyLines: () => window.glassShell.dirtyLines(file.path),
+        ...changeStepper((dir) => editorRef?.stepChange?.(dir)),
         /* A link clicked off the cursor's line (RFC live-preview § 3.3): a wikilink opens its note exactly as Reading's does,
            a web link opens in the browser, and any other address does nothing. The editor keeps its cursor and its text. */
         onOpenLink: async (target, kind) => {
@@ -6878,36 +6924,18 @@ async function openViewer(p) {
           } else if (kind === 'url' && /^https?:/i.test(target)) void window.glassShell.openExternal(target);
         },
       });
+      editorRef.refreshGutter();
       return;
     }
     if (mode === 'source') {
       // source IS the editor — now syntax-highlighted (code-editor style): autosaves
       // 700ms after you stop typing, on blur, and on ⌘S.
       const after = (v) => save(v).then(() => { try { editor.refreshGutter?.(); } catch { /* gone */ } });
-      /* The change stepper lives in the viewer header and only exists when the file HAS
-         uncommitted changes — a "0 changes ‹ ›" control is noise on a clean file. */
-      /* NOTE: `el` is SHADOWED in this function (line ~2122 declares a local <div> named el),
-         so the global el() helper is unreachable here. Calling it threw "el is not a function"
-         before the viewer rendered anything — every file, every type, silently blank. Build
-         these with document.createElement directly rather than reintroducing the trap. */
-      const mkEl = (tag, cls, text) => {
-        const n = document.createElement(tag);
-        if (cls) n.className = cls;
-        if (text) n.textContent = text;
-        return n;
-      };
-      const chg = mkEl('span', 'chgnav'); chg.hidden = true;
-      const chgN = mkEl('span', 'chgcount');
-      const mk = (label, dir) => { const b2 = mkEl('button', 'chgbtn', label); b2.addEventListener('click', () => editor.stepChange?.(dir)); return b2; };
-      chg.append(chgN, mk('‹', -1), mk('›', 1));
-      chg.title = t('viewer.changesTip');
       const editor = buildCodeEditor(toEditor(file.content), langFor(name), {
         ...editHooks(after),
-        onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
-        onStep: (i, n) => { chgN.textContent = i + '/' + n; },
+        ...changeStepper((dir) => editor.stepChange?.(dir)),
         readOnly: file.editable === false,
       }, file.path);
-      head.appendChild(chg);
       body.appendChild(editor);
       editorRef = editor;
       return;
@@ -8724,6 +8752,17 @@ window.glassShell.onIntent(async (m) => {
     case 'appScale':
       void stepAppScale(m.reset ? null : (Number(m.delta) || 0));
       return;
+    /* Edit › Undo / Redo (src/main/menu.ts editMenu). The browser's own command does not reliably reach a Live Preview
+       editor's history (its Redo never does), so the editor holding the focus answers from that history; anything else (a
+       terminal, the chat composer, a field, Source's textarea) gets the browser's own command from main, as before. */
+    case 'editUndo':
+    case 'editRedo': {
+      const cmd = m.kind === 'editUndo' ? 'undo' : 'redo';
+      const live = window.AiosLive?.focused?.();
+      if (live) live[cmd]();
+      else window.glassShell.editNative(cmd);
+      return;
+    }
     case 'recents':
       void openRecents();
       return;

@@ -129,6 +129,9 @@ body.unfocused .cs-in, body.unfocused .cs-in *, body.unfocused .tickline:not(.ou
      (editor/live/theme.mjs), the same hues as the .hljs rules below. Light values in body.light. */
   --md-pre-bg: #0d0d10;
   --code-string: #3ec77a; --code-number: #e8b75a; --code-title: #6cb0ff; --code-variable: #c792ea; --code-deletion: #ff6b5e;
+  /* Find in the open file (⌘F): every match, and the one the bar is on. One pair for every surface: ::highlight() over Reading
+     and Source, CodeMirror's marks in Live Preview (editor/live/theme.mjs). */
+  --find-hit: rgba(255, 214, 0, .30); --find-cur: rgba(255, 93, 77, .55); --find-cur-ink: #fff;
 }
 
 /* status helpers — set the local --sc (directly or via a .st-* modifier) and the class
@@ -1779,8 +1782,8 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .findbtn:hover { background: var(--surface-2); color: var(--ink); }
 /* The highlights themselves. `::highlight()` paints without touching the DOM, which is what makes
    this safe over rendered markdown and over the editor's glyph-aligned overlay. */
-::highlight(aios-find) { background: rgba(255, 214, 0, .30); }
-::highlight(aios-find-cur) { background: rgba(255, 93, 77, .55); color: #fff; }
+::highlight(aios-find) { background: var(--find-hit); }
+::highlight(aios-find-cur) { background: var(--find-cur); color: var(--find-cur-ink); }
 
 /* An ACTION row inside a checklist — no tick-box, and visibly a verb rather than an option. */
 .prow.act { color: var(--accent-ink); font-weight: 600; }

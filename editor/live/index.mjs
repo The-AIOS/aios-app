@@ -3,7 +3,7 @@
    what is saved is the text, exactly as typed, through the viewer's own save chain (§ 4.1). */
 import { EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, drawSelection, keymap } from '@codemirror/view';
-import { deleteCharBackwardStrict, history, historyKeymap, insertNewline, standardKeymap } from '@codemirror/commands';
+import { deleteCharBackwardStrict, history, historyKeymap, insertNewline, redo, standardKeymap, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
@@ -16,6 +16,8 @@ import { codeLanguage, liveBlocks } from './blocks.mjs';
 import { codeColours } from './code.mjs';
 import { linkClicks, linkSpans } from './links.mjs';
 import { liveTheme } from './theme.mjs';
+import { changeMarks, changeNav } from './gutter.mjs';
+import { clearFind as clearFindSpec, findMarks, findStep } from './find.mjs';
 
 export const version = '0';
 
@@ -54,11 +56,23 @@ const livePreview = ViewPlugin.fromClass(class {
   }
 }, { decorations: (p) => p.decorations });
 
+/* Tab writes two spaces where the cursor is, over a selection, as Source's Tab does (Shift-Tab too: Source checks only the key).
+   A read-only note leaves Tab to the browser, so the focus moves on, as Source's locked editor does. */
+const insertTwoSpaces = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  dispatch(state.update(state.replaceSelection('  '), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+};
+
 /* Keys write what they say, as Source's textarea does: Enter is a line break and Backspace one character. CodeMirror's own
    Enter adds indentation and drops a blank line's spaces, its Backspace deletes a whole indent unit, and the markdown keymap
-   continues list markup: all text the operator did not type (§ 4.2). ⌥↑/⌥↓ stay free; in Source they step through changes. */
-const keys = (save) => keymap.of([
+   continues list markup: all text the operator did not type (§ 4.2). ⌥↓/⌥↑ step through the uncommitted changes, as in
+   Source, read-only or not: they write nothing. */
+const keys = (save, step) => keymap.of([
   { key: 'Mod-s', run: () => { save(); return true; }, preventDefault: true },
+  { key: 'Tab', run: insertTwoSpaces, shift: insertTwoSpaces },
+  { key: 'Alt-ArrowDown', run: () => { step(1); return true; }, preventDefault: true },
+  { key: 'Alt-ArrowUp', run: () => { step(-1); return true; }, preventDefault: true },
   { key: 'Enter', run: insertNewline, shift: insertNewline },
   { key: 'Backspace', run: deleteCharBackwardStrict, shift: deleteCharBackwardStrict, preventDefault: true },
   { mac: 'Ctrl-h', run: deleteCharBackwardStrict },
@@ -82,8 +96,8 @@ const noteMarkdown = frontmatterAware(markdown({
   pasteURLAsLink: false,
 }));
 
-/** Everything the editor's state is built with, minus the viewer's hooks. */
-function liveExtensions({ readOnly = false, save = () => {} } = {}) {
+/** Everything the editor's state is built with, minus the viewer's hooks. `step(dir)` is ⌥↓/⌥↑'s. */
+function liveExtensions({ readOnly = false, save = () => {}, step = () => {} } = {}) {
   return [
     noteMarkdown,
     history(),
@@ -91,13 +105,25 @@ function liveExtensions({ readOnly = false, save = () => {} } = {}) {
     EditorView.lineWrapping,
     EditorState.readOnly.of(readOnly),
     EditorView.editable.of(!readOnly),
-    keys(save),
+    keys(save, step),
     livePreview,
     liveBlocks,
     codeColours,
     taskClicks,
+    changeMarks,
+    findMarks,
     liveTheme,
   ];
+}
+
+/* The editors open now, each with its view, so Edit › Undo/Redo can ask the one holding the focus (`focused()`). */
+const open = new Map();
+
+/** The Live Preview editor holding the page's keyboard focus, or null. By the page's own focus, not the window's: a click on
+    the menu bar may take the window's focus away while the menu runs, and the editor is still the one the operator was in. */
+export function focused() {
+  for (const [ed, view] of open) if (view.root.activeElement === view.contentDOM) return ed;
+  return null;
 }
 
 /** The editor's state for `text`, as `create` builds it (tests drive it without a DOM). */
@@ -113,6 +139,11 @@ export function liveState(text, opts) {
  * nor changes the text.
  * The handle gives the viewer what Source's editor does: `value()`, `replaceText(text)`, plus `focus()`, `hasFocus()` and
  * `destroy()`. Creating it dispatches nothing.
+ * Parity with Source (§ 3.4): `refreshGutter()` reads `opts.dirtyLines()` (git's hunks, as Source's gutter reads them) into the
+ * change bars and the ruler and reports `opts.onChanges(n)`; `stepChange(dir)` (also ⌥↓/⌥↑) scrolls to the next or previous
+ * hunk and reports `opts.onStep(i, n)`; `find(q, dir)` returns `{ count, index }` (find.mjs) and `clearFind()` drops its
+ * highlights; `undo()` and `redo()` are CodeMirror's history, which holds the operator's edits only. Until `destroy()`, the
+ * editor is one `focused()` can answer.
  */
 export function create(opts) {
   const readOnly = opts.readOnly === true;
@@ -128,22 +159,41 @@ export function create(opts) {
     linkClicks((target, kind) => opts.onOpenLink?.(target, kind)),
   ];
   const save = () => { if (!readOnly) opts.onSave(feed.value()); };
-  const view = new EditorView({ parent: opts.parent, state: EditorState.create({ doc: opts.text, extensions: [liveExtensions({ readOnly, save }), hooks] }) });
+  const step = (dir) => nav.step(dir);
+  const view = new EditorView({ parent: opts.parent, state: EditorState.create({ doc: opts.text, extensions: [liveExtensions({ readOnly, save, step }), hooks] }) });
   const feed = new OutsideFeed(view);   // outside changes: at once, or after an open composition (§ 4.1); value() includes a held one
-  return {
+  const nav = changeNav(view, opts);   // the change bars' git data and the stepper (gutter.mjs)
+  const handle = {
     value: () => feed.value(),
     /** The text from disk now: applied as the smallest change, out of the undo history, after any open composition. */
     replaceText(text) {
       if (feed.replace(text) && !poll) poll = setInterval(() => { if (feed.land()) stop(); }, 100);
+      void nav.refresh();   // the text moved under the bars: git again, as Source's replaceText does
     },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
+    refreshGutter() { void nav.refresh(); },
+    stepChange: (dir) => nav.step(dir),
+    find(q, dir) {
+      const r = findStep(view.state, q, dir);
+      view.dispatch(r.spec);
+      return { count: r.count, index: r.index };
+    },
+    clearFind() {
+      const spec = clearFindSpec(view.state);
+      if (spec) view.dispatch(spec);
+    },
+    undo: () => undo(view),
+    redo: () => redo(view),
     /* Closing the tab: a change still held for a composition lands first, so the save still to come (it reads value()) keeps it. */
     destroy() {
       if (view.destroyed) return;
       stop();
       feed.land(true);
       view.destroy();
+      open.delete(handle);
     },
   };
+  open.set(handle, view);
+  return handle;
 }

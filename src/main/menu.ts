@@ -1,4 +1,4 @@
-import { app, Menu, BrowserWindow, shell } from 'electron';
+import { app, Menu, BrowserWindow, shell, webContents } from 'electron';
 import { t } from '../i18n';
 
 /** ⇧⌘A — *Launch agent*, the in-app agent picker, as before the quick bar. */
@@ -11,6 +11,38 @@ export const LAUNCH_AGENT_ACCEL = 'CmdOrCtrl+Shift+A';
  */
 export function launchAgentItem(label: string, legacy: () => void): Electron.MenuItemConstructorOptions {
   return { label, accelerator: LAUNCH_AGENT_ACCEL, click: legacy };
+}
+
+/**
+ * Edit: the platform's own menu (Electron's `editMenu` role: Cut, Copy, Paste, Substitutions, Speech and the rest, with the
+ * role's labels and keys) except Undo and Redo. The browser's Undo reaches a Live Preview editor's history only while the
+ * browser's own undo stack holds a step, and its Redo never does (the smoke's live parity gate measured both: RFC
+ * live-preview § 3.4), so these two run `undo`/`redo`, which ask the App's page first (renderer/app.js `editUndo`): a Live
+ * Preview editor with the focus answers from its history, and anything else gets the browser's own command back from main
+ * (`edit:native`), exactly as the role gave it. With another of the App's windows in front, its page gets the browser's
+ * command at once.
+ */
+export function editMenu(getWin: () => BrowserWindow | undefined, undo: () => void, redo: () => void): Electron.MenuItemConstructorOptions {
+  const own = (it: Electron.MenuItem, ask: () => void, cmd: 'undo' | 'redo'): Electron.MenuItemConstructorOptions => ({
+    id: cmd,
+    label: it.label,
+    accelerator: it.accelerator ?? undefined,
+    click: (_item, focused) => {
+      const w = getWin();
+      if (focused && w && focused.id !== w.id) webContents.getFocusedWebContents()?.[cmd]();
+      else ask();
+    },
+  });
+  const copy = (it: Electron.MenuItem): Electron.MenuItemConstructorOptions => {
+    const role = String(it.role || '').toLowerCase();
+    if (role === 'undo') return own(it, undo, 'undo');
+    if (role === 'redo') return own(it, redo, 'redo');
+    if (it.type === 'separator') return { type: 'separator' };
+    if (it.submenu) return { label: it.label, submenu: it.submenu.items.map(copy) };
+    return { role: it.role };
+  };
+  const stock = Menu.buildFromTemplate([{ role: 'editMenu' }]).items[0]?.submenu?.items ?? [];
+  return { role: 'editMenu', submenu: stock.map(copy) };
 }
 
 /**
@@ -113,7 +145,7 @@ export function installMenu(getWin: () => BrowserWindow | undefined): void {
         { label: t('menu.closeTab'), accelerator: 'CmdOrCtrl+W', click: () => intent('closeActive') },
       ],
     },
-    { role: 'editMenu' },
+    editMenu(getWin, () => intent('editUndo'), () => intent('editRedo')),
     /* ── Go: everything here answers "take me to…" ── */
     {
       label: t('menu.go'),

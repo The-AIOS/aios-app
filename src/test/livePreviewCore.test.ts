@@ -317,7 +317,7 @@ test('wiring', () => {
   assert.match(hooks, /saveTimer = setTimeout\(\(\) => \{ saveTimer = null; void after\(v\); \}, 700\)/, 'autosave 700 ms after typing stops');
   assert.match(hooks, /onSave: \(v\) => \{ if \(saveTimer\) clearTimeout\(saveTimer\); void after\(v\); \}/);
   assert.match(hooks, /onBlur: \(v\) => \{ if \(paneObj\.dirty\)/);
-  assert.match(bodyOf(v, "if (mode === 'live') {", 300), /const after = \(v\) => save\(v\);/, 'saved through the one save() chain');
+  assert.match(bodyOf(v, "if (mode === 'live') {", 300), /const after = \(v\) => save\(v\)\.then\(/, 'saved through the one save() chain');
 
   const paint = bodyOf(v, 'function paint() {', 300);
   assert.match(paint, /editorRef\?\.destroy\?\.\(\);\s*editorRef = null;/, 'a repaint destroys the editor it replaces');
@@ -458,7 +458,7 @@ test('a change held for a composition is saved with it, and lands when the edito
 test('creating the editor dispatches nothing, and only the operator\'s edits reach onInput', () => {
   const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
   const head = index.indexOf('export function create(');
-  const create = index.slice(head, index.indexOf('  return {', head));
+  const create = index.slice(head, index.indexOf('  const handle = {', head));
   const quiet = (x: string) => !/\.dispatch\(/.test(x);
   assert.ok(quiet(create), 'building the state and the view dispatches nothing');
   assert.equal(quiet(create + 'view.dispatch({});'), false, 'negative control');
@@ -908,8 +908,256 @@ test('a link click in Live Preview opens the note or the page as Reading does', 
 
   const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
   const head = index.indexOf('export function create(');
-  const create = index.slice(head, index.indexOf('  return {', head));
+  const create = index.slice(head, index.indexOf('  const handle = {', head));
   const wired = (x: string) => /linkClicks\(\(target, kind\) => opts\.onOpenLink\?\.\(target, kind\)\)/.test(x);
   assert.ok(wired(create), 'the editor hands link clicks to onOpenLink');
   assert.equal(wired(create.replace('opts.onOpenLink?.(target, kind)', 'void 0')), false, 'negative control');
+});
+
+/* Parity with Source (§ 3.4): the change bars, the overview ruler and the ‹ › stepper (gutter.mjs), find (find.mjs), Tab,
+   ⌥↑/⌥↓ and undo. Like the tests above, these drive the editor's state; the viewer's wiring is read from its source. */
+const loadParity = async () => ({
+  ...(await load()),
+  gutter: await importEsm('editor/live/gutter.mjs'),
+  find: await importEsm('editor/live/find.mjs'),
+});
+/** `key` run as the view runs it: the bindings for it, in the order the editor's keymaps give them, until one handles it.
+    `Shift-<key>` runs a binding's `shift` command. Returns whether one handled it, the state after, and what it dispatched. */
+const runKey = (viewMod: any, s: any, key: string) => {
+  const shift = key.startsWith('Shift-'), name = shift ? key.slice(6) : key;
+  const trs: any[] = [];
+  let out = s;
+  const target = { state: s, dispatch: (tr: any) => { trs.push(tr); out = tr.state; } };
+  for (const b of s.facet(viewMod.keymap).flat()) {
+    const run = shift ? b.shift : b.run;
+    if (b.key === name && run && run(target)) return { handled: true, state: out, trs };
+  }
+  return { handled: false, state: s, trs };
+};
+/** The find highlights in `s`: each marked text with its class, in document order. */
+const findMarks = (viewMod: any, s: any) => {
+  const out: string[][] = [];
+  for (const set of s.facet(viewMod.EditorView.decorations)) {
+    if (typeof set === 'function') continue;
+    set.between(0, s.doc.length, (from: number, to: number, d: any) => {
+      if (/cm-lp-find/.test(d.spec.class || '')) out.push([s.doc.sliceString(from, to), d.spec.class]);
+    });
+  }
+  return out;
+};
+
+test('find counts matches outside the viewport', async () => {
+  const { st, live, find } = await loadParity();
+  const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1} of a long note`);
+  lines[4899] = 'line 4900 holds the Needle';
+  const s = live.liveState(lines.join('\n'));
+  const r = find.findStep(s, 'needle', 0);
+  assert.deepEqual({ count: r.count, index: r.index }, { count: 1, index: 0 }, 'the one match, 4,900 lines below where the note opens');
+  const after = s.update(r.spec).state;
+  const sel = after.selection.main;
+  assert.equal(after.doc.lineAt(sel.from).number, 4900);
+  assert.equal(after.sliceDoc(sel.from, sel.to), 'Needle', 'a real selection on the match, as Source puts in its textarea; case ignored, as the find bar does');
+  assert.equal(after.doc.toString(), s.doc.toString(), 'finding changes no text');
+  /* CodeMirror draws only the lines in view, so the DOM walk Reading and Source use would never reach line 4,900 (§ 3.4):
+     find.mjs runs @codemirror/search's SearchCursor over the whole text instead. */
+  const src = fs.readFileSync('editor/live/find.mjs', 'utf8');
+  const wholeText = (x: string) => /new SearchCursor\(doc, q, 0, doc\.length,/.test(x) && !/visibleRanges|viewport|querySelector|textContent|createTreeWalker/.test(x);
+  assert.ok(wholeText(src), 'find.mjs searches the whole text with SearchCursor, never the DOM or the viewport');
+  assert.equal(wholeText(src + '\nview.visibleRanges'), false, 'negative control');
+  const inView = st.Text.of(lines.slice(0, 80));   // more than a pane shows when the note opens
+  assert.equal(find.matchesOf(inView, 'needle').length, 0, 'negative control: no match among the lines on screen');
+});
+
+test('find lands from the cursor, steps and wraps, and highlights every match', async () => {
+  const { view, live, find } = await loadParity();
+  const s0 = live.liveState('one cat\ntwo CAT\nthree cat\n').update({ selection: { anchor: 9 } }).state;   // the cursor on line 2
+  const go = (s: any, q: string, dir: number) => { const r = find.findStep(s, q, dir); return { s: s.update(r.spec).state, count: r.count, index: r.index }; };
+  let r = go(s0, 'cat', 0);
+  assert.deepEqual([r.count, r.index], [3, 1], 'a new search lands on the first match at or after the cursor');
+  assert.deepEqual(findMarks(view, r.s), [['cat', 'cm-lp-find'], ['CAT', 'cm-lp-find-cur'], ['cat', 'cm-lp-find']], 'every match marked, the current one apart');
+  r = go(r.s, 'cat', 1); assert.equal(r.index, 2);
+  r = go(r.s, 'cat', 1); assert.equal(r.index, 0, 'past the last: the first');
+  r = go(r.s, 'cat', -1); assert.equal(r.index, 2, 'before the first: the last');
+  assert.equal(go(r.s, 'cat', 0).index, 2, 'the same search again stays on its match');
+  const typed = r.s.update({ changes: { from: 0, insert: 'cat ' }, userEvent: 'input.type' }).state;
+  assert.equal(findMarks(view, typed).length, 4, 'typing while the bar is open: the highlights follow the text');
+  const clear = find.clearFind(typed);
+  assert.ok(clear, 'closing the bar clears them');
+  assert.deepEqual(findMarks(view, typed.update(clear).state), []);
+  assert.equal(find.clearFind(s0), null, 'nothing to clear: nothing to dispatch');
+  const none = find.findStep(s0, 'dog', 0);
+  assert.deepEqual([none.count, none.index], [0, -1]);
+  assert.equal(s0.update(none.spec).state.selection.main.head, 9, 'no match: the cursor stays');
+  const empty = find.findStep(r.s, '', 0);
+  assert.deepEqual([empty.count, empty.index], [0, -1]);
+  assert.deepEqual(findMarks(view, r.s.update(empty.spec).state), [], 'an empty query clears the highlights');
+});
+
+test('Tab inserts two spaces', async () => {
+  const { st, view, cmd, live, ext } = await loadParity();
+  const at = (doc: string, anchor: number, head = anchor, opts?: unknown) => live.liveState(doc, opts).update({ selection: { anchor, head } }).state;
+  const tab = runKey(view, at('ab', 1), 'Tab');
+  assert.ok(tab.handled);
+  assert.equal(tab.state.doc.toString(), 'a  b', 'two spaces at the cursor, as Source\'s Tab writes');
+  assert.equal(tab.state.selection.main.head, 3, 'and the cursor after them');
+  assert.equal(ext.operatorEdited(tab.trs, false), true, 'an edit like any keystroke: it autosaves');
+  assert.equal(runKey(view, at('a-b-c', 1, 4), 'Tab').state.doc.toString(), 'a  c', 'a selection is replaced, as in Source');
+  assert.equal(runKey(view, at('ab', 1), 'Shift-Tab').state.doc.toString(), 'a  b', 'Shift-Tab too: Source\'s keydown checks only the key');
+  const locked = runKey(view, at('ab', 1, 1, { readOnly: true }), 'Tab');
+  assert.equal(locked.handled, false, 'a read-only note leaves Tab to the browser (the focus moves on), as Source does');
+  assert.equal(locked.state.doc.toString(), 'ab');
+  const stock = st.EditorState.create({ doc: 'ab', selection: { anchor: 1 }, extensions: view.keymap.of([{ key: 'Tab', run: cmd.insertTab }]) });
+  assert.equal(runKey(view, stock, 'Tab').state.doc.toString(), 'a\tb', 'negative control: CodeMirror\'s own Tab writes a tab character');
+});
+
+test('stepChange wraps', async () => {
+  const { live, gutter } = await loadParity();
+  const doc = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n');
+  /** The stepper over a view as it sees one; `pairs` is what git reports. Returns what the hooks heard and each step's line. */
+  const run = async (pairs: number[][], steps: number[]) => {
+    const v: any = { state: live.liveState(doc), destroyed: false, specs: [] as any[] };
+    v.dispatch = (spec: any) => { v.specs.push(spec); v.state = v.state.update(spec).state; };
+    const heard: string[] = [];
+    const nav = gutter.changeNav(v, { dirtyLines: async () => pairs, onChanges: (n: number) => heard.push(`changes ${n}`), onStep: (i: number, n: number) => heard.push(`${i}/${n}`) });
+    await nav.refresh();
+    const lines: number[] = [];
+    for (const dir of steps) {
+      const before = v.specs.length;
+      nav.step(dir);
+      if (v.specs.length > before) lines.push(v.state.doc.lineAt(v.specs[v.specs.length - 1].effects.value.range.head).number);
+    }
+    return { heard, lines, v };
+  };
+  /* git reports the unstaged hunks and then the staged ones, so they arrive out of order: the stepper goes in file order. */
+  const r = await run([[7, 8], [2, 2], [5, 5]], [1, 1, 1, 1, -1, -1]);
+  assert.deepEqual(r.heard, ['changes 3', '1/3', '2/3', '3/3', '1/3', '3/3', '2/3'], 'past the last: the first; before the first: the last');
+  assert.deepEqual(r.lines, [2, 5, 7, 2, 7, 5], 'each step scrolls to its hunk\'s first line');
+  assert.equal(r.v.state.selection.main.head, 0, 'and leaves the cursor where it was, as Source does');
+  assert.equal(r.v.state.doc.toString(), doc, 'stepping writes nothing');
+  assert.deepEqual((await run([[7, 8], [2, 2], [5, 5]], [-1])).heard, ['changes 3', '3/3'], 'from no hunk, ⌥↑ lands on the last');
+  assert.deepEqual((await run([], [1, -1])).heard, ['changes 0'], 'no changes: nothing to step to, nothing reported');
+  for (const [cur, dir, n, want] of [[-1, 1, 3, 0], [-1, -1, 3, 2], [0, -1, 3, 2], [2, 1, 3, 0], [1, 1, 3, 2], [0, 1, 1, 0], [-1, 1, 0, -1]]) {
+    assert.equal(gutter.nextChange(cur, dir, n), want, `nextChange(${cur}, ${dir}, ${n})`);
+  }
+});
+
+test('⌥↓ and ⌥↑ step through changes', async () => {
+  const { view, live } = await loadParity();
+  for (const readOnly of [false, true]) {
+    const calls: number[] = [];
+    const s = live.liveState('a\nb\n', { readOnly, step: (dir: number) => calls.push(dir) });
+    const down = runKey(view, s, 'Alt-ArrowDown'), up = runKey(view, s, 'Alt-ArrowUp');
+    assert.ok(down.handled && up.handled, readOnly ? 'on a read-only note too' : 'the keymap takes them');
+    assert.deepEqual(calls, [1, -1], 'stepChange(1) and stepChange(-1), as Source\'s keydown calls step(±1)');
+    assert.deepEqual([...down.trs, ...up.trs], [], 'they write nothing');
+  }
+  /* The keys and the header's ‹ › are one path: the step the keymap is given is the handle's stepChange. */
+  const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const create = index.slice(index.indexOf('export function create('));
+  const onePath = (x: string) => /const step = \(dir\) => nav\.step\(dir\);/.test(x) && /liveExtensions\(\{ readOnly, save, step \}\)/.test(x)
+    && /stepChange: \(dir\) => nav\.step\(dir\),/.test(x);
+  assert.ok(onePath(create));
+  assert.equal(onePath(create.replace('stepChange: (dir) => nav.step(dir)', 'stepChange: () => {}')), false, 'negative control');
+  assert.equal(onePath(create.replace('liveExtensions({ readOnly, save, step })', 'liveExtensions({ readOnly, save })')), false, 'negative control');
+});
+
+test('change bars mark the lines git reports, follow typing until the next read, and reach a widget', async () => {
+  const { live, gutter } = await loadParity();
+  let s = live.liveState(['# Title', 'a', 'b', 'c', 'd', 'e'].join('\n')).update({ effects: gutter.setChanges.of([[3, 4], [9, 12]]) }).state;
+  const marked = (x: any) => Array.from({ length: x.doc.lines }, (_, i) => gutter.changedBetween(x, x.doc.line(i + 1).from, x.doc.line(i + 1).to));
+  assert.deepEqual(marked(s), [false, false, true, true, false, true], 'lines 3 and 4; a hunk past the end marks the last line');
+  assert.equal(gutter.changeCount(s), 2, 'the count Source shows: one per hunk git reports');
+  s = s.update({ changes: { from: 0, insert: 'new\n' }, userEvent: 'input.type' }).state;
+  assert.deepEqual(marked(s), [false, false, false, true, true, false, true], 'a line typed above a change: its bar moves with it until git is read again');
+  /* A table, the frontmatter or a hidden fence is one block in the gutter: it carries a bar when any line under it changed. */
+  assert.equal(gutter.changedBetween(s, s.doc.line(1).from, s.doc.line(4).to), true);
+  assert.equal(gutter.changedBetween(s, s.doc.line(1).from, s.doc.line(3).to), false);
+  const src = fs.readFileSync('editor/live/gutter.mjs', 'utf8');
+  assert.match(src, /lineMarker: \(view, line\) => \(changedBetween\(view\.state, line\.from, line\.to\) \? bar : null\)/);
+  assert.match(src, /widgetMarker: \(view, widget, block\) => \(changedBetween\(view\.state, block\.from, block\.to\) \? bar : null\)/);
+  /* The ruler is Source's: each hunk at its proportional place in the whole file, and a click lands on the line there. */
+  const n = s.doc.lines;
+  assert.deepEqual(gutter.overviewMarks(s), [{ top: (4 - 1) / n * 100, height: Math.max(0.6, 2 / n * 100) }, { top: (7 - 1) / n * 100, height: Math.max(0.6, 1 / n * 100) }]);
+  assert.deepEqual([0, 0.5, 1, 1.4, -0.2].map((f) => gutter.lineAtFraction(s.doc, f)), [1, 4, 7, 7, 1]);
+  /* git read again: the new hunks replace the old. */
+  assert.deepEqual(marked(s.update({ effects: gutter.setChanges.of([]) }).state), Array(7).fill(false));
+});
+
+test('undo and redo are the editor\'s history: the operator\'s edits, never an outside change', async () => {
+  const { view, cmd, live, ext } = await loadParity();
+  const step = (s: any, command: any) => { let out = s; command({ state: s, dispatch: (tr: any) => { out = tr.state; } }); return out; };
+  let s = live.liveState('a\nb\n').update({ selection: { anchor: 1 } }).state;
+  s = s.update({ changes: { from: 1, insert: 'Q' }, selection: { anchor: 2 }, userEvent: 'input.type' }).state;
+  s = runKey(view, s, 'Tab').state;
+  s = s.update(ext.outsideUpdate(s, s.doc.toString() + 'agent\n')).state;
+  assert.equal(s.doc.toString(), 'aQ  \nb\nagent\n');
+  s = step(s, cmd.undo);
+  assert.equal(s.doc.toString(), 'aQ\nb\nagent\n', 'undo takes back the Tab and keeps the agent\'s line');
+  s = step(s, cmd.undo);
+  assert.equal(s.doc.toString(), 'a\nb\nagent\n', 'then the typing');
+  assert.equal(step(s, cmd.redo).doc.toString(), 'aQ\nb\nagent\n', 'redo puts it back');
+  const index = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const create = index.slice(index.indexOf('export function create('));
+  assert.match(create, /undo: \(\) => undo\(view\),/, 'the handle\'s undo is CodeMirror\'s, on this editor');
+  assert.match(create, /redo: \(\) => redo\(view\),/);
+  /* Edit › Undo asks the editor holding the page's focus (renderer/app.js `editUndo`): by the page's active element, which a
+     click on the menu bar leaves in place, not the window's focus, which it may take away while the menu runs. */
+  const focusedFn = bodyOf(index, 'export function focused() {', 200);
+  const byPage = (x: string) => /view\.root\.activeElement === view\.contentDOM\) return ed;/.test(x);
+  assert.ok(byPage(focusedFn), 'the editor whose text has the page\'s focus');
+  assert.equal(byPage(focusedFn.replace('view.root.activeElement === view.contentDOM', 'view.hasFocus')), false, 'negative control');
+  assert.doesNotMatch(focusedFn, /hasFocus/, 'not the window\'s focus');
+  assert.match(create, /open\.set\(handle, view\);\s*return handle;/, 'every editor opened is one it can answer');
+  assert.match(bodyOf(create, 'destroy() {', 200), /view\.destroy\(\);\s*open\.delete\(handle\);/, 'and a closed one never is');
+});
+
+test('a zoom change measures Live Preview\'s lines again, so the text and the change bars follow it', () => {
+  /* --edzoom restyles the text without CodeMirror hearing of it; on a note shorter than the pane nothing else makes it measure
+     its lines again (the smoke's live parity gate measured the bars staying at the old height). */
+  const theme = fs.readFileSync('editor/live/theme.mjs', 'utf8');
+  assert.match(theme, /export const liveTheme = \[look, syntaxHighlighting\(marks\), measures\.of\(swaps\[0\]\), followZoom\];/);
+  const plugin = bodyOf(theme, 'const followZoom = ViewPlugin.fromClass(class {', 1200);
+  assert.match(plugin, /this\.em\.style\.cssText = '[^']*width: 1em;[^']*'/, 'a box one em wide, which a zoom resizes');
+  assert.match(plugin, /new ResizeObserver\(/);
+  const remeasure = (x: string) => /if \(this\.width && w && w !== this\.width && !view\.destroyed\) view\.dispatch\(\{ effects: measures\.reconfigure\(swaps\[this\.swap \^= 1\]\) \}\);/.test(x);
+  assert.ok(remeasure(plugin), 'a new width swaps the compartment: CodeMirror measures every line again');
+  assert.equal(remeasure(plugin.replace('w !== this.width && ', '')), false, 'negative control: only when the width actually changed');
+  assert.match(plugin, /destroy\(\) \{ this\.watch\?\.disconnect\(\); this\.em\.remove\(\); \}/, 'and closing the tab leaves nothing watching');
+});
+
+test('find, the change stepper and the change bars reach Live Preview in the viewer', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const fn = (head: string) => { const m = new RegExp(`function ${head} \\{[\\s\\S]*?\\n\\}`).exec(app); assert.ok(m, `${head} exists`); return m![0]; };
+  const host = fn('findHost\\(\\)');
+  const cmFirst = (x: string) => { const c = x.indexOf('if (cm) return { cm };'), ta = x.indexOf("querySelector('.codeta')"); return c >= 0 && ta > c; };
+  assert.ok(cmFirst(host), 'findHost answers { cm } for a Live Preview pane, ahead of the .codeta check');
+  assert.equal(cmFirst(host.replace('if (cm) return { cm };', '')), false, 'negative control');
+  assert.match(host, /const cm = p\.liveEditor\?\.\(\);/);
+  assert.match(fn('runFind\\(q\\)'), /if \(h\.cm\) \{ showCmFind\(h\.cm\.find\(q, 0\)\); return; \}/, 'runFind asks CodeMirror, not the DOM');
+  assert.match(fn('stepFind\\(delta\\)'), /if \(FIND\.cm\) \{ showCmFind\(FIND\.cm\.find\(FIND\.q, delta\)\); return; \}/);
+  assert.match(fn('clearFindHighlights\\(\\)'), /FIND\.cm\?\.clearFind\(\);/, 'closing the bar or a new search clears its highlights');
+  assert.match(fn('paintFindCount\\(\\)'), /const n = FIND\.cm \? FIND\.n : FIND\.hits\.length;/);
+
+  const v = viewerSource(app);
+  assert.match(v, /paneObj\.liveEditor = \(\) => \(mode === 'live' \? editorRef : null\);/, 'the pane tells find which editor is on screen');
+  const live = bodyOf(v, "if (mode === 'live') {", 2400);
+  assert.match(live, /const after = \(v\) => save\(v\)\.then\(\(\) => \{ try \{ editorRef\?\.refreshGutter\?\.\(\); \} catch \{ \/\* gone \*\/ \} \}\);/, 'after a save the bars re-read git, as Source\'s do');
+  assert.match(live, /dirtyLines: \(\) => window\.glassShell\.dirtyLines\(file\.path\),/, 'from the git data Source reads, through the same call');
+  const stepper = (x: string) => /\.\.\.changeStepper\(\(dir\) => editorRef\?\.stepChange\?\.\(dir\)\),/.test(x);
+  assert.ok(stepper(live), 'the header\'s ‹ › drive the live handle');
+  assert.equal(stepper(live.replace('editorRef?.stepChange?.(dir)', 'void dir')), false, 'negative control');
+  assert.match(live, /editorRef\.refreshGutter\(\);/, 'and the bars are read when it opens, as buildCodeEditor does');
+  assert.match(bodyOf(v, "if (mode === 'source') {", 1200), /\.\.\.changeStepper\(\(dir\) => editor\.stepChange\?\.\(dir\)\),/, 'Source\'s stepper is the same one');
+  const stepperFn = bodyOf(v, 'function changeStepper(stepChange) {', 1400);
+  assert.match(stepperFn, /onChanges: \(n\) => \{ chg\.hidden = n === 0; chgN\.textContent = t\(n === 1 \? 'viewer\.changes1' : 'viewer\.changes', \{ n \}\); \},/);
+  assert.match(stepperFn, /onStep: \(i, n\) => \{ chgN\.textContent = i \+ '\/' \+ n; \},/);
+
+  /* ⌘+ / ⌘− / ⌘⇧0 change --edzoom, and Live Preview's text and column follow it, as Reading's and Source's do. */
+  const theme = fs.readFileSync('editor/live/theme.mjs', 'utf8');
+  assert.match(theme, /'&': \{[^}]*fontSize: 'calc\(14\.5px \* var\(--edzoom\)\)'/);
+  assert.match(theme, /'\.cm-content': \{ maxWidth: 'calc\(740px \* var\(--edzoom\) \+ 64px\)'/);
+  assert.doesNotMatch(theme, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'the bars and the find marks take theme.css\'s colours too');
+  assert.match(theme, /'\.cm-lp-find': \{ backgroundColor: 'var\(--find-hit\)' \}/);
+  const css = fs.readFileSync('renderer/theme.css', 'utf8');
+  assert.match(css, /::highlight\(aios-find\) \{ background: var\(--find-hit\); \}/, 'one colour for a match, over every surface');
 });

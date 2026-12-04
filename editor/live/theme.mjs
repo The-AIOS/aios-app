@@ -1,7 +1,8 @@
 /* How Live Preview looks: the Reading view's measures (`.mdview` in renderer/theme.css) inside the editor, so switching modes
    does not feel like another app (RFC live-preview § 5). Colours come only from theme.css's variables, so the dark and the
    light theme both follow. */
-import { EditorView } from '@codemirror/view';
+import { Compartment } from '@codemirror/state';
+import { EditorView, ViewPlugin } from '@codemirror/view';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
@@ -40,6 +41,14 @@ const look = EditorView.theme({
   '.cm-lp-props': { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: '6px', padding: '0 0 14px', cursor: 'text' },
   '.cm-lp-prop': { backgroundColor: 'var(--surface-2)', border: '1px solid var(--line)', color: 'var(--subtle)', borderRadius: '6px',
                    padding: '2px 9px', fontSize: '11px', fontFamily: 'var(--mono)', lineHeight: '1.5', whiteSpace: 'pre-wrap' },
+  /* The uncommitted-change bars (gutter.mjs): Source's 3px column at the left edge (.dirtymark), and no other gutter chrome.
+     The ruler at the right is Source's own .codeoverview. */
+  '.cm-gutters': { backgroundColor: 'transparent', border: 'none' },
+  '.cm-lp-changes': { width: '3px' },
+  '.cm-lp-chg': { width: '3px', height: '100%', borderRadius: '2px', backgroundColor: 'var(--accent)', opacity: '.85' },
+  /* Find (find.mjs): the find bar's colours over Reading and Source (::highlight(aios-find) in theme.css). */
+  '.cm-lp-find': { backgroundColor: 'var(--find-hit)' },
+  '.cm-lp-find-cur': { backgroundColor: 'var(--find-cur)', color: 'var(--find-cur-ink)' },
 });
 
 /* Headings at Reading's sizes; the markup shown on the cursor's line is quiet. No code colours here: a global style would
@@ -61,4 +70,29 @@ const marks = HighlightStyle.define([
   { tag: t.quote, color: 'var(--subtle)' },
 ]);
 
-export const liveTheme = [look, syntaxHighlighting(marks)];
+/* The editor zoom (⌘+ / ⌘− / ⌘⇧0 set --edzoom on the page) restyles the text without telling CodeMirror, which measures its
+   lines again only when it is reconfigured or its own box changes size; on a note shorter than the pane neither happens, so
+   its line heights, and the change bars drawn from them, kept the old size. A box one em wide beside the text resizes with
+   it, and when it does, an empty theme swapped into a compartment is CodeMirror's public way to have the lines measured
+   again. Nothing is dispatched until the size actually changes. */
+const measures = new Compartment();
+const swaps = [EditorView.theme({}), EditorView.theme({})];
+const followZoom = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.em = document.createElement('div');
+    this.em.setAttribute('aria-hidden', 'true');
+    this.em.style.cssText = 'position: absolute; top: 0; left: 0; width: 1em; height: 0; visibility: hidden; pointer-events: none';
+    view.dom.appendChild(this.em);
+    this.width = 0;
+    this.swap = 0;
+    this.watch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      const w = this.em.getBoundingClientRect().width;
+      if (this.width && w && w !== this.width && !view.destroyed) view.dispatch({ effects: measures.reconfigure(swaps[this.swap ^= 1]) });
+      if (w) this.width = w;
+    }) : null;
+    this.watch?.observe(this.em);
+  }
+  destroy() { this.watch?.disconnect(); this.em.remove(); }
+});
+
+export const liveTheme = [look, syntaxHighlighting(marks), measures.of(swaps[0]), followZoom];

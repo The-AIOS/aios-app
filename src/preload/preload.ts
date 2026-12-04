@@ -125,6 +125,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   resolveNote: (name: string): Promise<string | null> => ipcRenderer.invoke('fs:resolveNote', name),
   resolveFile: (cand: string, base?: string): Promise<string | null> => ipcRenderer.invoke('fs:resolveFile', cand, base),
   dirtyLines: (abs: string): Promise<Array<[number, number]>> => ipcRenderer.invoke('fs:dirtyLines', abs),
+  /* Edit › Undo/Redo when no Live Preview editor has the focus: the browser's own command, from main (menu.ts editMenu). */
+  editNative: (cmd: 'undo' | 'redo'): void => ipcRenderer.send('edit:native', cmd),
   resolveFiles: (cands: string[], base?: string): Promise<{ open: Record<string, string>; reveal: Record<string, string> }> => ipcRenderer.invoke('fs:resolveFiles', cands, base),
   /* The chat's resolver: like resolveFiles (same cleaning, one batch) but inside the allowed roots only, folders count,
      and each hit says which it is. Kept apart so the terminal's {open, reveal} reply never changes shape. */
