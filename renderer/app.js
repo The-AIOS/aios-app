@@ -6007,7 +6007,8 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   }, 250);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', (e) => {
-    if (hooks.readOnly) return;   // no Tab insert, no ⌘S
+    if (e.key === 'Tab' && hooks.readOnly) return;   // a locked editor takes no Tab insert and no ⌘S; ⌥↓/⌥↑ write nothing and stay
+    if ((e.metaKey || e.ctrlKey) && e.key === 's' && hooks.readOnly) { e.preventDefault(); return; }
     if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart, en = ta.selectionEnd; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 2; hl(); hooks.onInput(ta.value); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); hooks.onSave(ta.value); }
     // ⌥↓ / ⌥↑ — next / previous uncommitted change
@@ -6705,8 +6706,8 @@ async function openViewer(p) {
       const copy = disk === null ? null : await window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
       paneObj.asking = false;
       if (!copy) { toast(t('viewer.saveFailed', { name })); return; }   // nothing decided; the tab stays unsaved and is saved on close
-      base = file.content = disk; lastSave = null; setDirty(false);
-      if (editorRef) editorRef.replaceText(toEditor(disk)); else paint();
+      lastSave = null; setDirty(false);
+      showDiskRead(f);   // the disk may not be holdable: the fresh read's flag applies
       toast(t('viewer.conflict.keptMineCopy', { copy: xBase(copy) }));
       return;
     }
@@ -6714,8 +6715,6 @@ async function openViewer(p) {
     const r = await save(null, 'mine');
     if (r && r.ok && r.copy) toast(t('viewer.conflict.keptTheirsCopy', { copy: xBase(r.copy) }));
   }
-  /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
-     leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   /* A note the editor cannot hold byte for byte is read-only (RFC live-preview § 4.2): Reading, the other mode buttons off with the
      reason as their tooltip, and a notice under the header. The first paint and a clean reload both come through here, with
      the read that says whether the note is editable. */
@@ -6733,6 +6732,21 @@ async function openViewer(p) {
     if (ro && renderable) mode = 'rendered';
     syncSwitch();
   }
+  /* The disk's text is now what is on screen (a clean reload, or "use the version on disk"): apply the fresh read's editable flag,
+     then show the text. Unchanged editability replaces the editor's text in place; a change repaints, because the editor's lock
+     is built with it. #177: a reading view keeps its place (a rendered HTML page is a sandboxed frame the window cannot scroll,
+     so it reloads from its top). */
+  function showDiskRead(f) {
+    base = file.content = f.content;
+    const wasEditable = file.editable !== false;
+    applyReadOnly(f);   // an agent may have made the note holdable or not
+    if (editorRef && (f.editable !== false) === wasEditable) { editorRef.replaceText(toEditor(f.content)); return; }
+    const top = body.scrollTop;
+    paint();
+    body.scrollTop = top;
+  }
+  /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
+     leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   paneObj.onDiskMaybeChanged = async () => {
     if (paneObj.dirty || paneObj.asking || !editable) {
       /* Unsaved edits: the next save merges this change. Remember that it landed inside the window, so that save still carries the net. */
@@ -6753,15 +6767,7 @@ async function openViewer(p) {
       void askConflict('viewer.conflict.staleBody');
       return;
     }
-    base = file.content = f.content;
-    const wasEditable = file.editable !== false;
-    applyReadOnly(f);   // an agent may have made the note holdable or not
-    if (editorRef && (f.editable !== false) === wasEditable) { editorRef.replaceText(toEditor(f.content)); return; }   // a changed editability repaints: the editor's lock is built with it
-    /* #177: a reading view keeps its place. (A rendered HTML page is a sandboxed frame the window
-       cannot scroll, so it reloads from its top.) */
-    const top = body.scrollTop;
-    paint();
-    body.scrollTop = top;
+    showDiskRead(f);
   };
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
   void window.glassShell.fsWatchFile?.(file.path).catch(() => false);

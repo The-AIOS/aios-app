@@ -1623,7 +1623,7 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .vview { margin-left: 0; margin-right: 0; }   /* in a viewer's header: placed by the header's own flow */
 .zv-b { position: relative; z-index: 1; width: 28px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
         border: 0; border-radius: 7px; background: transparent; color: var(--subtle); cursor: pointer; transition: color .18s ease; }
-.zv-b:hover:not(.on) { color: var(--ink); }
+.zv-b:hover:not(.on):not(:disabled) { color: var(--ink); }
 .zv-b.on { color: var(--chat-on-accent); cursor: default; }
 .zv-b:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .zview::before { transition: none; } }

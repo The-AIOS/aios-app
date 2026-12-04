@@ -10,9 +10,15 @@ export function holdable(bytes: Uint8Array): Holdable {
   // Buffer keeps a leading BOM as U+FEFF (a default TextDecoder would strip it), so a BOM survives the round trip.
   const text = buf.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(buf)) return { ok: false, reason: 'encoding' };
-  const crlf = (text.match(/\r\n/g) || []).length;
-  const bareLf = (text.match(/\n/g) || []).length - crlf;
-  const loneCr = (text.match(/\r(?!\n)/g) || []).length;
-  if (loneCr > 0 || (crlf > 0 && bareLf > 0)) return { ok: false, reason: 'lineEndings' };
+  // One scan: notes run to megabytes, so no regex pass over the whole text.
+  let crlf = 0, bareLf = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 13) {
+      if (text.charCodeAt(i + 1) !== 10) return { ok: false, reason: 'lineEndings' };   // a lone CR
+      crlf++; i++;
+    } else if (c === 10) bareLf++;
+    if (crlf > 0 && bareLf > 0) return { ok: false, reason: 'lineEndings' };
+  }
   return { ok: true };
 }

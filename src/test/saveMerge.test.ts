@@ -108,7 +108,7 @@ guarded('"keep mine": main copies the disk\'s version beside the note in the sam
   (s) => s.replace("    if (!copy) return { ok: false };   // no copy, no decision: nothing is overwritten\n", ''));
 
 guarded('"use the disk": the operator\'s text is copied beside the note before the screen takes the disk\'s version', app,
-  (s) => { const a = ask(s); const cp = a.indexOf('fsWriteConflictCopy(file.path, shownNow())'), gate = a.indexOf('if (!copy) {'), take = a.indexOf('base = file.content = disk'); return cp > 0 && cp < gate && gate < take; },
+  (s) => { const a = ask(s); const cp = a.indexOf('fsWriteConflictCopy(file.path, shownNow())'), gate = a.indexOf('if (!copy) {'), take = a.indexOf('showDiskRead(f)'); return cp > 0 && cp < gate && gate < take; },
   (s) => s.replace("      if (!copy) { toast(t('viewer.saveFailed', { name })); return; }   // nothing decided; the tab stays unsaved and is saved on close\n", ''));
 
 guarded('the conflict question never answers itself: another dialog taking over means "ask again later", and it waits for open dialogs (third pass #3)', app,
@@ -218,7 +218,7 @@ const diskBody = (s: string): string => { const i = s.indexOf('paneObj.onDiskMay
 guarded('stale-rewrite wiring: the window is checked before the IPC, then dirty/asking are re-checked after the await, then staleBody is asked', app,
   (s) => {
     const b = diskBody(s);
-    const win = b.indexOf('Date.now() - ls.at <= STALE_WINDOW_MS'), ipc = b.indexOf('fsIsStaleRewrite('), re = b.indexOf('if (paneObj.dirty || paneObj.asking || lastSave !== ls)'), ask = b.indexOf("askConflict('viewer.conflict.staleBody')"), reload = b.indexOf('base = file.content = f.content');
+    const win = b.indexOf('Date.now() - ls.at <= STALE_WINDOW_MS'), ipc = b.indexOf('fsIsStaleRewrite('), re = b.indexOf('if (paneObj.dirty || paneObj.asking || lastSave !== ls)'), ask = b.indexOf("askConflict('viewer.conflict.staleBody')"), reload = b.indexOf('showDiskRead(f)');
     return win > 0 && win < ipc && ipc < re && re < ask && ask < reload && /lastSave = null;/.test(b);
   },
   (s) => s.replace('if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;', ''));
@@ -228,7 +228,7 @@ guarded('stale-rewrite wiring: lastSave records the disk the save merged onto, c
 guarded('fs:saveMerged returns the disk it merged onto', main, (s) => /return \{ ok: true, content: d\.write, merged: d\.write !== mine, copy, disk \}/.test(s),
   (s) => s.replace('copy, disk };', 'copy };'));
 guarded('"Use the version on disk" clears lastSave; askConflict takes the body key', app,
-  (s) => /base = file\.content = disk; lastSave = null;/.test(s) && /async function askConflict\(bodyKey = 'viewer\.conflict\.body'\)/.test(s) && s.includes('t(bodyKey)'),
+  (s) => /lastSave = null; setDirty\(false\);\n\s+showDiskRead\(f\);/.test(s) && /async function askConflict\(bodyKey = 'viewer\.conflict\.body'\)/.test(s) && s.includes('t(bodyKey)'),
   (s) => s.replace('lastSave = null; setDirty(false);', 'setDirty(false);'));
 test('every locale has viewer.conflict.staleBody', () => {
   for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {

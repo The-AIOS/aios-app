@@ -11,7 +11,7 @@ import { holdable } from '../core/holdable';
 const bytes = (s: string) => Buffer.from(s, 'utf8');
 
 test('CRLF throughout, LF throughout, no line break, a BOM: holdable', () => {
-  for (const s of ['a\r\nb\r\n', 'a\nb\n', 'no line break', '﻿a\nb\n', '']) {
+  for (const s of ['a\r\nb\r\n', 'a\nb\n', 'no line break', '\uFEFFa\nb\n', '']) {
     assert.deepEqual(holdable(bytes(s)), { ok: true }, JSON.stringify(s));
   }
 });
@@ -81,11 +81,31 @@ test('wiring: a clean reload applies the fresh read\'s editable flag through the
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   const v = viewerSource(app);
   const reload = bodyOf(v, 'paneObj.onDiskMaybeChanged =', 2600);
-  const calls = (s: string) => /applyReadOnly\(f\)/.test(s);
-  assert.ok(calls(reload), 'the reload calls applyReadOnly with the fresh read');
-  assert.ok(/applyReadOnly\(file\)/.test(v), 'so does the first paint');
+  const calls = (s: string) => /showDiskRead\(f\)/.test(s);
+  assert.ok(calls(reload), 'the reload shows the fresh read through showDiskRead');
+  assert.ok(/applyReadOnly\(f\);/.test(bodyOf(v, 'function showDiskRead(', 400)), 'which applies the fresh read\'s flag');
+  assert.ok(/applyReadOnly\(file\)/.test(v), 'the first paint applies it too');
   assert.equal((v.match(/function applyReadOnly\(/g) || []).length, 1, 'one function holds the presentation');
-  assert.equal(calls(reload.replace(/applyReadOnly\(f\)/g, 'noop(f)')), false, 'negative control');
+  assert.equal(calls(reload.replace(/showDiskRead\(f\)/g, 'noop(f)')), false, 'negative control');
+  const early = (x: string) => /f\.content === base && \(f\.editable === false\) === \(file\.editable === false\)\) return/.test(x);
+  assert.ok(early(reload), 'the reload\'s early return also compares editability');
+  assert.equal(early(reload.replace('(f.editable === false) === (file.editable === false)', 'true')), false, 'negative control');
+});
+
+test('wiring: "use the version on disk" applies the fresh read\'s flag, and the locked set and notice follow the note', () => {
+  const v = viewerSource(fs.readFileSync('renderer/app.js', 'utf8'));
+  const theirs = bodyOf(v, "if (pick === 'theirs') {", 1100);
+  const applies = (x: string) => /showDiskRead\(f\)/.test(x);
+  assert.ok(applies(theirs), 'the theirs branch shows the disk through showDiskRead(f)');
+  assert.equal(applies(theirs.replace('showDiskRead(f)', 'paint()')), false, 'negative control');
+  assert.equal(/base = file\.content = disk/.test(theirs), false, 'it no longer keeps the text and drops the flag');
+  const locked = (x: string) => /lockedBtns\.push\(bS\)/.test(x);
+  assert.ok(locked(v), 'the Edit button joins the locked set');
+  assert.equal(locked(v.replace('lockedBtns.push(bS)', '')), false, 'negative control');
+  const ap = bodyOf(v, 'function applyReadOnly(', 700);
+  const follows = (x: string) => /notice\.hidden = !ro; notice\.textContent = why;/.test(x) && /file\.reason === 'encoding'/.test(x) && /b\.disabled = ro; b\.title = ro \? why/.test(x);
+  assert.ok(follows(ap), 'notice text and visibility, and the buttons\' disabled state and tooltip, follow file.reason / file.editable');
+  assert.equal(follows(ap.replace('b.disabled = ro;', '')), false, 'negative control');
 });
 
 test('wiring: a read-only file with no Reading view stays in a locked editor, and a change of editability repaints', () => {
@@ -98,10 +118,10 @@ test('wiring: a read-only file with no Reading view stays in a locked editor, an
   const locks = (x: string) => /if \(hooks\.readOnly\) ta\.readOnly = true/.test(x);
   assert.ok(locks(ed), 'buildCodeEditor sets readOnly on the textarea');
   assert.equal(locks(ed.replace('hooks.readOnly', 'hooks.nope')), false, 'negative control');
-  for (const path of ['const onEdited = () => { if (hooks.readOnly) return;', 'if (hooks.readOnly) return;   // no Tab insert, no', 'if (!hooks.readOnly) hooks.onBlur']) {
+  for (const path of ['const onEdited = () => { if (hooks.readOnly) return;', "if (e.key === 'Tab' && hooks.readOnly) return;", "e.key === 's' && hooks.readOnly) { e.preventDefault(); return; }", 'if (!hooks.readOnly) hooks.onBlur']) {
     assert.ok(ed.includes(path), `no input, key or blur path reaches save: ${path}`);
   }
-  const reload = bodyOf(v, 'paneObj.onDiskMaybeChanged =', 2800);
+  const reload = bodyOf(v, 'function showDiskRead(', 700);
   const repaints = (x: string) => /editorRef && \(f\.editable !== false\) === wasEditable\) \{ editorRef\.replaceText/.test(x);
   assert.ok(repaints(reload), 'replaceText only when editability is unchanged; otherwise paint()');
   assert.equal(repaints(reload.replace('=== wasEditable', '|| true')), false, 'negative control');
