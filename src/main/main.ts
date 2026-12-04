@@ -870,14 +870,21 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     };
     return walk(Menu.getApplicationMenu()?.items ?? []);
   };
-  /* What a click on Edit › Undo runs. A role item is the browser's own command: macOS sends `undo:` to the key window's first
-     responder and the others call webContents.undo(), and both end in the same WebContents::Undo, so it is called here
-     directly (a hidden smoke window is nobody's first responder). An item of the App's own runs its click. */
-  const menu = async (role: 'undo' | 'redo'): Promise<void> => {
+  /* What a click on Edit › Undo runs, with `front` the window in front. A role item is the browser's own command: macOS sends
+     `undo:` to the key window's first responder and the others call webContents.undo(), and both end in the same
+     WebContents::Undo, so it is called here directly (a hidden smoke window is nobody's first responder). An item of the
+     App's own runs its click; `front` null is no window in front. A hidden window's page is not one main sees as focused
+     (getFocusedWebContents() is null), so while the click runs, `pageFocused` has it report what a window in front reports:
+     its page holds the focus. */
+  const menu = async (role: 'undo' | 'redo', front: BrowserWindow | null = win, pageFocused = front === win): Promise<void> => {
     const it = editItem(role);
     if (!it) throw new Error(`the Edit menu has no ${role} item`);
-    if (it.role) win.webContents[role]();
-    else it.click(undefined, win, win.webContents);
+    const realFocused = webContents.getFocusedWebContents;
+    if (pageFocused) webContents.getFocusedWebContents = () => win.webContents;
+    try {
+      if (it.role) win.webContents[role]();
+      else it.click(undefined, front ?? undefined, win.webContents);
+    } finally { webContents.getFocusedWebContents = realFocused; }
     await sleep(250);
   };
   const key = async (keyCode: string): Promise<void> => {
@@ -918,6 +925,14 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     if (typed === tabUndone) bad.push('typing did not reach the editor (the gate could not run)');
     else if (undone !== tabUndone) bad.push('menu Undo did not take back a typed character');
     else if (redone !== typed) bad.push('menu Redo did not put it back');
+    /* No window in front (on macOS, closing the main window only hides it, and its editor keeps the page focus): Undo must
+       not reach a note nobody can see, whether or not main still sees the hidden page as focused. */
+    await menu('undo', null, true);
+    const unseen = await value();
+    await menu('undo', null, false);
+    const unseen2 = await value();
+    say(`no window in front: menu Undo → ${JSON.stringify(unseen)}, and with no page focused → ${JSON.stringify(unseen2)}`);
+    if (unseen !== redone || unseen2 !== redone) bad.push('menu Undo with no window in front changed the Live Preview note');
     /* A plain field (the chat composer is one) keeps the browser's own undo: with no Live Preview editor in focus, the same
        items hand the command back to main, and the editor's text is left alone. */
     await js(`(() => { const f = document.createElement('textarea'); f.id = 'smokeField'; document.getElementById('smokeLive').appendChild(f); f.focus(); return true; })()`);
@@ -949,20 +964,25 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
         return { font: parseFloat(getComputedStyle(line).fontSize), line: line.getBoundingClientRect().height, bar: bar ? bar.getBoundingClientRect().height : 0 };
       };
       const was = edZoom;
-      o.at1 = measure();
-      setEdZoom(1.5);
+      o.z0 = edZoom;
+      o.at0 = measure();
+      setEdZoom(was >= 1.4 ? was / 1.5 : was * 1.5);
+      o.z1 = edZoom;
       await frames();
-      o.at15 = measure();
+      o.at1 = measure();
       setEdZoom(was);
       return o;
     })()`);
-    say(`find=${JSON.stringify(r.find)} current-match marks=${r.findMarks}; change bars=${r.bars} ruler marks=${r.ruler}; zoom 1 → 1.5: ${JSON.stringify(r.at1)} → ${JSON.stringify(r.at15)}`);
+    say(`find=${JSON.stringify(r.find)} current-match marks=${r.findMarks}; change bars=${r.bars} ruler marks=${r.ruler}; zoom ${r.z0} → ${r.z1}: ${JSON.stringify(r.at0)} → ${JSON.stringify(r.at1)}`);
     const f = r.find as { count?: number; index?: number } | undefined;
     if (!f || f.count !== 1 || f.index !== 0 || r.findMarks !== 1) bad.push('find did not select and mark the match');
     if (r.bars !== 1 || r.ruler !== 1) bad.push('the change bar or the ruler mark is missing');
-    const z1 = r.at1 as { font: number; line: number; bar: number }, z15 = r.at15 as { font: number; line: number; bar: number };
-    if (!(Math.abs(z15.font - z1.font * 1.5) < 0.5)) bad.push(`the editor zoom did not reach the text (${z1.font}px → ${z15.font}px)`);
-    if (!(Math.abs(z15.bar - z15.line) < 1.5 && z15.line > z1.line)) bad.push('the change bar did not follow the zoomed line');
+    /* Against the zoom the window started at, whatever the operator's layout left it on. */
+    type Measure = { font: number; line: number; bar: number };
+    const at0 = r.at0 as Measure, at1 = r.at1 as Measure, ratio = Number(r.z1) / Number(r.z0);
+    if (!(Number.isFinite(ratio) && ratio !== 1)) bad.push(`the editor zoom did not change (${r.z0} → ${r.z1})`);
+    else if (!(Math.abs(at1.font - at0.font * ratio) < 0.5)) bad.push(`the editor zoom did not reach the text (${at0.font}px → ${at1.font}px at ×${ratio})`);
+    if (!(Math.abs(at1.bar - at1.line) < 1.5 && (at1.line > at0.line) === (ratio > 1))) bad.push('the change bar did not follow the zoomed line');
   } catch (e) {
     bad.push(String((e as Error)?.message ?? e));
   } finally {
@@ -1983,12 +2003,12 @@ ipcMain.handle('fs:setSort', (_e, folder: string, mode: string) => {
 ipcMain.handle('fs:setMasterSort', (_e, mode: string) => aios.setMasterSortPref(mode));
 ipcMain.handle('fs:git', () => aios.gitStatusForRoots(allowedRoots()));
 ipcMain.handle('fs:dirtyLines', (_e, abs: string) => (inAllowed(String(abs)) ? aios.gitDirtyLines(String(abs)) : []));
-/* Edit › Undo/Redo with no Live Preview editor in focus (menu.ts editMenu): the browser's own command, in the page that holds
-   the focus (a webview's, when one does), as the role ran it. */
+/* Edit › Undo/Redo when the App's page held the focus but no Live Preview editor did (menu.ts editMenu): the browser's own
+   command, in the page that asked. Main asks only when that page holds the focus, so this is the page the role would have
+   reached. */
 ipcMain.on('edit:native', (e, cmd: unknown) => {
-  const wc = webContents.getFocusedWebContents() ?? e.sender;
-  if (cmd === 'undo') wc.undo();
-  else if (cmd === 'redo') wc.redo();
+  if (cmd === 'undo') e.sender.undo();
+  else if (cmd === 'redo') e.sender.redo();
 });
 // Render an HTML file to a high-res PNG (full page) via an offscreen window — the
 // "download this deck/infographic as an image" action. Captures at the display's

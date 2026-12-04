@@ -776,7 +776,6 @@ test('Edit: Undo and Redo ask the page first, and every other item stays the pla
      Redo never does (the smoke's live parity gate), so these two items are the App's own; the rest keep their roles. */
   const Module = require('module') as { _load: (req: string, parent: unknown, isMain: boolean) => unknown };
   const orig = Module._load;
-  const native: string[] = [];
   const stock = [
     { role: 'undo', label: 'Undo', accelerator: 'CommandOrControl+Z' },
     { role: 'redo', label: 'Redo', accelerator: 'Shift+CommandOrControl+Z' },
@@ -785,17 +784,30 @@ test('Edit: Undo and Redo ask the page first, and every other item stays the pla
     { role: 'pasteAndMatchStyle', label: 'Paste and Match Style' },
     { label: 'Speech', submenu: { items: [{ role: 'startSpeaking', label: 'Start Speaking' }] } },
   ];
+  /* What main can see when the item is clicked: the window in front, the page holding the focus, and which window owns a page. */
+  const ran: string[] = [];
+  type Page = { id: number; name: string; hostWebContents?: Page; undo: () => void; redo: () => void };
+  const page = (id: number, name: string, host?: Page): Page =>
+    ({ id, name, hostWebContents: host, undo: () => ran.push(`${name}.undo`), redo: () => ran.push(`${name}.redo`) });
+  const mainPage = page(10, 'main'), guest = page(11, 'webview', mainPage), devtools = page(12, 'devtools'), otherPage = page(13, 'other');
+  const mainWin = { id: 1, webContents: mainPage }, other = { id: 2, webContents: otherPage };
+  const owners = new Map<Page, unknown>([[mainPage, mainWin], [otherPage, other]]);
+  let focusedPage: Page | null = null;
   const electron = {
-    Menu: { buildFromTemplate: (tpl: unknown) => { assert.deepEqual(tpl, [{ role: 'editMenu' }]); return { items: [{ submenu: { items: stock } }] }; } },
-    webContents: { getFocusedWebContents: () => ({ undo: () => native.push('undo'), redo: () => native.push('redo') }) },
+    Menu: {
+      buildFromTemplate: (tpl: unknown) => { assert.deepEqual(tpl, [{ role: 'editMenu' }]); return { items: [{ submenu: { items: stock } }] }; },
+      sendActionToFirstResponder: (sel: string) => ran.push(`firstResponder ${sel}`),
+    },
+    webContents: { getFocusedWebContents: () => focusedPage },
+    BrowserWindow: { fromWebContents: (c: Page) => owners.get(c) ?? null },
   };
   Module._load = (req, parent, isMain) => (req === 'electron' ? electron : orig(req, parent, isMain));
   try {
     delete require.cache[require.resolve('../main/menu')];
     const { editMenu } = require('../main/menu') as typeof import('../main/menu');
-    const mainWin = { id: 1 }, other = { id: 2 };
     const asked: string[] = [];
-    const m = editMenu(() => mainWin as never, () => asked.push('undo'), () => asked.push('redo'));
+    const build = (platform: NodeJS.Platform) => editMenu(() => mainWin as never, () => asked.push('undo'), () => asked.push('redo'), platform);
+    const m = build('darwin');
     assert.equal(m.role, 'editMenu', 'still the platform\'s Edit menu, with its place and title');
     const items = m.submenu as Electron.MenuItemConstructorOptions[];
     assert.deepEqual(items.slice(2), [
@@ -808,13 +820,30 @@ test('Edit: Undo and Redo ask the page first, and every other item stays the pla
     assert.equal(undo.role, undefined, 'Undo is the App\'s own item');
     assert.deepEqual([undo.id, undo.label, undo.accelerator], ['undo', 'Undo', 'CommandOrControl+Z'], 'with the role\'s label and key');
     assert.deepEqual([redo.id, redo.label, redo.accelerator], ['redo', 'Redo', 'Shift+CommandOrControl+Z']);
-    const click = (it: Electron.MenuItemConstructorOptions, win: unknown) => (it.click as (i: unknown, w: unknown, e: unknown) => void)(undefined, win, {});
-    click(undo, mainWin); click(redo, mainWin); click(undo, undefined);
-    assert.deepEqual(asked, ['undo', 'redo', 'undo'], 'in the main window (or with none in front) they ask the page');
-    assert.deepEqual(native, [], 'and the page decides; main does nothing else');
-    click(undo, other); click(redo, other);
-    assert.deepEqual(native, ['undo', 'redo'], 'another window in front gets the browser\'s own command at once');
-    assert.deepEqual(asked, ['undo', 'redo', 'undo'], 'negative control: the main page is not asked for another window');
+    /* One click with `win` in front and `focus` holding the page focus: what was asked of the App's page, and what ran. */
+    const click = (it: Electron.MenuItemConstructorOptions, win: unknown, focus: Page | null) => {
+      asked.length = 0; ran.length = 0; focusedPage = focus;
+      (it.click as (i: unknown, w: unknown, e: unknown) => void)(undefined, win, {});
+      return [...asked, ...ran];
+    };
+    assert.deepEqual(click(undo, mainWin, mainPage), ['undo'], 'the App\'s page in front, holding the focus: it is asked (a focused Live Preview editor answers)');
+    assert.deepEqual(click(redo, mainWin, mainPage), ['redo']);
+    assert.deepEqual(click(undo, mainWin, guest), ['webview.undo'], 'a webview in the App\'s page: its own undo');
+    assert.deepEqual(click(undo, mainWin, devtools), ['devtools.undo'], 'docked DevTools: the main window is in front, but the page is not the App\'s');
+    owners.set(devtools, mainWin);
+    assert.deepEqual(click(undo, mainWin, devtools), ['devtools.undo'], 'even if DevTools counts as the main window\'s page');
+    owners.delete(devtools);
+    assert.deepEqual(click(undo, undefined, devtools), ['devtools.undo'], 'undocked DevTools: its own undo, never the note\'s');
+    assert.deepEqual(click(redo, other, otherPage), ['other.redo'], 'another of the App\'s windows: its page');
+    assert.deepEqual(click(undo, undefined, mainPage), ['firstResponder undo:'],
+      'no window in front (the main window closed to the Dock is only hidden, and its editor keeps the page focus): not the page, and not its browser undo; Cocoa\'s first responder, which is nobody');
+    assert.deepEqual(click(undo, undefined, guest), ['firstResponder undo:'], 'nor a webview in that hidden page');
+    assert.deepEqual(click(undo, undefined, null), ['firstResponder undo:'], 'a native field (a dialog\'s search box): Cocoa\'s first responder, as the role sent it');
+    assert.deepEqual(click(redo, mainWin, null), ['firstResponder redo:'], 'a sheet over the main window: the same');
+    const linux = build('linux').submenu as Electron.MenuItemConstructorOptions[];
+    assert.deepEqual(click(linux[0], undefined, mainPage), [], 'elsewhere, with no window in front: nothing, as the role did');
+    assert.deepEqual(click(linux[0], undefined, null), []);
+    assert.deepEqual(click(linux[0], mainWin, mainPage), ['undo'], 'negative control: the same click with the main window in front asks the page');
   } finally {
     Module._load = orig;
     delete require.cache[require.resolve('../main/menu')];
@@ -831,6 +860,7 @@ test('Edit: Undo and Redo ask the page first, and every other item stays the pla
   assert.match(preload, /editNative: \(cmd: 'undo' \| 'redo'\): void => ipcRenderer\.send\('edit:native', cmd\),/);
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
   const handler = /ipcMain\.on\('edit:native', \(e, cmd: unknown\) => \{[\s\S]*?\n\}\);/.exec(main)?.[0] ?? '';
-  assert.match(handler, /const wc = webContents\.getFocusedWebContents\(\) \?\? e\.sender;/, 'the focused page, as the role did');
-  assert.match(handler, /if \(cmd === 'undo'\) wc\.undo\(\);\s*else if \(cmd === 'redo'\) wc\.redo\(\);/, 'and only these two commands');
+  /* Main asks the page only when the page itself holds the focus, so the answer runs in the page that asked, and nowhere else. */
+  assert.match(handler, /if \(cmd === 'undo'\) e\.sender\.undo\(\);\s*else if \(cmd === 'redo'\) e\.sender\.redo\(\);/, 'the page that asked, and only these two commands');
+  assert.doesNotMatch(handler, /getFocusedWebContents/, 'not whatever holds the focus by the time the answer arrives');
 });

@@ -6895,6 +6895,12 @@ async function openViewer(p) {
   }
 
   function paint() {
+    /* ⌘F open on the Live Preview editor being replaced (a mode switch, or a repaint): the bar lets go of it rather than step
+       a destroyed editor, and once this pane is painted it searches again in what the pane shows now. */
+    if (FIND.cm && FIND.cm === editorRef) {
+      FIND.cm = null; FIND.n = 0; FIND.i = -1;
+      queueMicrotask(() => { if (FIND.q && document.getElementById('findBar')) runFind(FIND.q); });
+    }
     editorRef?.destroy?.(); editorRef = null;   // the editor being replaced lets go of its listeners; set again below by an editing mode
     body.replaceChildren();
     body.classList.toggle('fill', mode === 'rendered' && (HTML_EXT.test(name) || PDF_EXT.test(name)));

@@ -17,20 +17,30 @@ export function launchAgentItem(label: string, legacy: () => void): Electron.Men
  * Edit: the platform's own menu (Electron's `editMenu` role: Cut, Copy, Paste, Substitutions, Speech and the rest, with the
  * role's labels and keys) except Undo and Redo. The browser's Undo reaches a Live Preview editor's history only while the
  * browser's own undo stack holds a step, and its Redo never does (the smoke's live parity gate measured both: RFC
- * live-preview § 3.4), so these two run `undo`/`redo`, which ask the App's page first (renderer/app.js `editUndo`): a Live
- * Preview editor with the focus answers from its history, and anything else gets the browser's own command back from main
- * (`edit:native`), exactly as the role gave it. With another of the App's windows in front, its page gets the browser's
- * command at once.
+ * live-preview § 3.4), so these two are the App's own items. A click goes, in order:
+ * 1. to the App's page, when its window is in front and the page itself holds the focus: `undo`/`redo` ask it
+ *    (renderer/app.js `editUndo`), a Live Preview editor with the focus answers from its history, and anything else on the
+ *    page gets the browser's own command back from main (`edit:native`);
+ * 2. to any other page holding the focus in the window in front (a webview in the App's page, docked DevTools, another of
+ *    the App's windows) or in no window at all (undocked DevTools): the browser's own command, as the role ran it;
+ * 3. on macOS, to Cocoa's first responder, as the role's `undo:` and `redo:` went: a native field (a dialog's search box)
+ *    keeps its undo, and with no window in front nothing happens.
+ * A page in a window that is not in front never gets it: closing the main window on macOS only hides it, and its editor
+ * keeps the page focus, so an undo there would change a note nobody can see, and the autosave would write it.
  */
-export function editMenu(getWin: () => BrowserWindow | undefined, undo: () => void, redo: () => void): Electron.MenuItemConstructorOptions {
+export function editMenu(getWin: () => BrowserWindow | undefined, undo: () => void, redo: () => void,
+  platform: NodeJS.Platform = process.platform): Electron.MenuItemConstructorOptions {
   const own = (it: Electron.MenuItem, ask: () => void, cmd: 'undo' | 'redo'): Electron.MenuItemConstructorOptions => ({
     id: cmd,
     label: it.label,
     accelerator: it.accelerator ?? undefined,
     click: (_item, focused) => {
       const w = getWin();
-      if (focused && w && focused.id !== w.id) webContents.getFocusedWebContents()?.[cmd]();
-      else ask();
+      const page = webContents.getFocusedWebContents();
+      if (page && w && focused?.id === w.id && page.id === w.webContents.id) { ask(); return; }
+      const owner = page ? BrowserWindow.fromWebContents(page.hostWebContents ?? page) : null;
+      if (page && (!owner || owner.id === focused?.id)) { page[cmd](); return; }
+      if (platform === 'darwin') Menu.sendActionToFirstResponder(`${cmd}:`);
     },
   });
   const copy = (it: Electron.MenuItem): Electron.MenuItemConstructorOptions => {

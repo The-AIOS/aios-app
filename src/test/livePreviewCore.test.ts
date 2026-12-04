@@ -319,7 +319,7 @@ test('wiring', () => {
   assert.match(hooks, /onBlur: \(v\) => \{ if \(paneObj\.dirty\)/);
   assert.match(bodyOf(v, "if (mode === 'live') {", 300), /const after = \(v\) => save\(v\)\.then\(/, 'saved through the one save() chain');
 
-  const paint = bodyOf(v, 'function paint() {', 300);
+  const paint = bodyOf(v, 'function paint() {', 900);
   assert.match(paint, /editorRef\?\.destroy\?\.\(\);\s*editorRef = null;/, 'a repaint destroys the editor it replaces');
   assert.match(v, /paneObj\.dispose = \(\) => \{ editorRef\?\.destroy\?\.\(\); \};/);
   assert.match(app.slice(app.indexOf('function closePane('), app.indexOf('function closePane(') + 500), /if \(p\.dispose\) p\.dispose\(\);/, 'and so does closing the tab');
@@ -1137,6 +1137,13 @@ test('find, the change stepper and the change bars reach Live Preview in the vie
   assert.match(fn('stepFind\\(delta\\)'), /if \(FIND\.cm\) \{ showCmFind\(FIND\.cm\.find\(FIND\.q, delta\)\); return; \}/);
   assert.match(fn('clearFindHighlights\\(\\)'), /FIND\.cm\?\.clearFind\(\);/, 'closing the bar or a new search clears its highlights');
   assert.match(fn('paintFindCount\\(\\)'), /const n = FIND\.cm \? FIND\.n : FIND\.hits\.length;/);
+  /* A mode switch with the bar open destroys the editor find was stepping: the bar lets go of it and searches the new view. */
+  const paintHead = bodyOf(viewerSource(app), '  function paint() {', 700);
+  const letsGo = (x: string) => /if \(FIND\.cm && FIND\.cm === editorRef\) \{\s*FIND\.cm = null; FIND\.n = 0; FIND\.i = -1;/.test(x)
+    && x.indexOf('FIND.cm = null') < x.indexOf('editorRef?.destroy?.()');
+  assert.ok(letsGo(paintHead), 'paint() drops a find handle on the editor it is about to destroy, before destroying it');
+  assert.equal(letsGo(paintHead.replace('FIND.cm = null; ', '')), false, 'negative control');
+  assert.match(paintHead, /queueMicrotask\(\(\) => \{ if \(FIND\.q && document\.getElementById\('findBar'\)\) runFind\(FIND\.q\); \}\);/, 'and searches again once the pane is painted');
 
   const v = viewerSource(app);
   assert.match(v, /paneObj\.liveEditor = \(\) => \(mode === 'live' \? editorRef : null\);/, 'the pane tells find which editor is on screen');
