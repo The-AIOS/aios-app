@@ -610,6 +610,8 @@
   "viewer.conflict.keptMineCopy": "Votre version est conservée à côté de la note dans « {copy} ».",
   "viewer.rendered": "Rendu",
   "viewer.edit": "Modifier",
+  "viewer.readOnlyLineEndings": "Lecture seule : cette note mélange plusieurs styles de fin de ligne, et l'enregistrer modifierait des lignes que vous n'avez pas touchées.",
+  "viewer.readOnlyEncoding": "Lecture seule : cette note contient des octets qui ne sont pas du texte valide, et l'enregistrer les remplacerait.",
   "viewer.pngTitle": "Télécharger en image haute résolution",
   "viewer.revealTitle": "Afficher ce fichier dans son dossier : le Finder sur macOS, l’Explorateur sur Windows",
   "viewer.revealedInstead": "Ce fichier ne peut pas être prévisualisé : il est affiché dans son dossier à la place : {name}",

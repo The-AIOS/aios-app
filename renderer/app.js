@@ -6639,9 +6639,9 @@ async function openViewer(p) {
   const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
-  let mode = renderable && OPENNOTESIN !== 'source' ? 'rendered' : 'source';
+  let mode = (renderable && OPENNOTESIN !== 'source') || file.editable === false ? 'rendered' : 'source';   // a read-only note is always Reading
   let saveTimer = null;
-  const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
+  const setDirty = (on) => { if (on && file.editable === false) return; paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
      unconditional write put the editor's old copy back over their change. Two texts: `base` is what this note descends
      from on disk; `file.content` is what the operator sees NOW, saved or not, and every mode paints from it (so switching
@@ -6659,6 +6659,7 @@ async function openViewer(p) {
   /* content null = whatever is on screen when this save's turn comes. */
   const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
   async function saveNow(content, prefer) {
+    if (file.editable === false) return null;   // read-only: a save would change lines the operator never touched
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
     const before = base;
     const ls = lastSave;   // captured before the await: lastSave may have changed by the time the result arrives
@@ -6713,6 +6714,23 @@ async function openViewer(p) {
   }
   /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
      leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
+  /* A note the editor cannot hold byte for byte is read-only (RFC live-preview § 4.2): Reading, the other mode buttons off with the
+     reason as their tooltip, and a notice under the header. The first paint and a clean reload both come through here, with
+     the read that says whether the note is editable. */
+  const notice = document.createElement('div');
+  notice.className = 'vnotice'; notice.hidden = true;
+  el.insertBefore(notice, body);
+  const lockedBtns = [];   // the mode buttons other than Reading
+  let syncSwitch = () => {};
+  function applyReadOnly(f) {
+    file.editable = f.editable; file.reason = f.reason;
+    const ro = file.editable === false;
+    const why = ro ? t(file.reason === 'encoding' ? 'viewer.readOnlyEncoding' : 'viewer.readOnlyLineEndings') : '';
+    notice.hidden = !ro; notice.textContent = why;
+    for (const b of lockedBtns) { b.disabled = ro; b.title = ro ? why : b.getAttribute('aria-label'); }
+    if (ro) mode = 'rendered';
+    syncSwitch();
+  }
   paneObj.onDiskMaybeChanged = async () => {
     if (paneObj.dirty || paneObj.asking || !editable) {
       /* Unsaved edits: the next save merges this change. Remember that it landed inside the window, so that save still carries the net. */
@@ -6720,7 +6738,8 @@ async function openViewer(p) {
       return;
     }
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
-    if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
+    if (!f || typeof f.content !== 'string' || paneObj.dirty) return;
+    if (f.content === base && (f.editable === false) === (file.editable === false)) return;   // nothing changed, not even whether it can be edited
     /* A writer that read the note before our save and wrote it back right after it: the screen's last edit is missing from
        the disk. Showing the disk in place would lose it silently, so ask (RFC live-preview § 4.5). */
     const ls = lastSave;
@@ -6733,7 +6752,8 @@ async function openViewer(p) {
       return;
     }
     base = file.content = f.content;
-    if (editorRef) { editorRef.replaceText(toEditor(f.content)); return; }
+    applyReadOnly(f);   // an agent may have made the note holdable or not
+    if (editorRef && file.editable !== false) { editorRef.replaceText(toEditor(f.content)); return; }
     /* #177: a reading view keeps its place. (A rendered HTML page is a sandboxed frame the window
        cannot scroll, so it reloads from its top.) */
     const top = body.scrollTop;
@@ -6747,6 +6767,7 @@ async function openViewer(p) {
   paneObj.dropLease = () => { void saveChain.then(() => window.glassShell.docLease?.(file.path, false)).catch(() => null); };
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
   paneObj.flushSave = (quitting) => {
+    if (file.editable === false) return;   // read-only: nothing of ours to write
     if (!saveTimer && !paneObj.dirty) return;   // dirty with no timer: a save that failed or was decided against still gets saved
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (!quitting) { void save(null); return; }
@@ -6774,11 +6795,13 @@ async function openViewer(p) {
     };
     const bR = mk(t('viewer.rendered'), 'rendered', 'eye');
     const bS = mk(t('viewer.edit'), 'source', 'design');
+    lockedBtns.push(bS);
     const sync = () => {
       seg.dataset.mode = mode === 'source' ? 'terminal' : 'chat';   // the thumb's two sides, shared with the Chat | Terminal switch
       for (const [b, on] of [[bR, mode === 'rendered'], [bS, mode === 'source']]) { b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }
     };
     sync();
+    syncSwitch = sync;
     head.appendChild(seg);
   }
   // HTML deliverables → download as a high-res PNG
@@ -6902,9 +6925,10 @@ async function openViewer(p) {
     // live task checkboxes — click toggles [ ]/[x] in the FILE (Obsidian-style)
     const boxes = md.querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box, i) => {
-      box.disabled = false;
+      box.disabled = file.editable === false;
       box.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (file.editable === false) return;
         let n = -1;
         const updated = file.content.replace(/^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\])/gm, (m, a, mark, b) => {
           n++;
@@ -6930,6 +6954,7 @@ async function openViewer(p) {
     body.appendChild(wrap);
   }
 
+  applyReadOnly(file);
   paint();
   setActive(id);
 }

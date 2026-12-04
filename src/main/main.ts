@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, n
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave, isStaleRewrite } from '../core/saveMerge';
+import { holdable } from '../core/holdable';
 import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
@@ -2005,7 +2006,12 @@ ipcMain.handle('fs:read', (_e, relOrAbs: string) => {
     const c = classifyForRead(abs);
     if (c.kind === 'asset') return { path: abs, content: '' };
     if (c.kind !== 'text') return { path: abs, content: null, unreadable: c.kind, size: c.size };
-    return { path: abs, content: fs.readFileSync(abs, 'utf8') };
+    /* The bytes once: `holdable` judges them and the same buffer is decoded, so what is judged is what is shown. A note the editor
+       cannot hold byte for byte (mixed line endings, bytes that are not UTF-8) opens read-only (RFC live-preview § 4.2). */
+    const bytes = fs.readFileSync(abs);
+    const h = holdable(bytes);
+    const content = bytes.toString('utf8');   // a BOM stays in the text, as reading it as utf8 always did
+    return h.ok ? { path: abs, content, editable: true } : { path: abs, content, editable: false, reason: h.reason };
   } catch { return null; }
 });
 ipcMain.handle('aios:lists', () => ({

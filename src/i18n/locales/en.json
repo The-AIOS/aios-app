@@ -610,6 +610,8 @@
   "viewer.conflict.keptMineCopy": "Your version is kept beside the note in “{copy}”.",
   "viewer.rendered": "Rendered",
   "viewer.edit": "Edit",
+  "viewer.readOnlyLineEndings": "Read-only: this note mixes line-ending styles, and saving it would change lines you didn't touch.",
+  "viewer.readOnlyEncoding": "Read-only: this note has bytes that aren't valid text, and saving it would replace them.",
   "viewer.pngTitle": "Download as a high-res image",
   "viewer.revealTitle": "Show this file in its folder — Finder on macOS, Explorer on Windows",
   "viewer.revealedInstead": "Not something to preview — shown in its folder instead: {name}",

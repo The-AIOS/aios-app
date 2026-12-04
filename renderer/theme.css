@@ -466,6 +466,9 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 
 /* ── viewers ── */
 .pane.viewer { display: flex; flex-direction: column; }
+.vnotice { padding: 6px 16px; font-size: 12px; color: var(--subtle); background: var(--surface-2); border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.vnotice[hidden] { display: none; }
+.zv-b:disabled { color: var(--faint); cursor: not-allowed; }
 .vhead { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .vtitle { color: var(--ink); font-size: 12.5px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vcrumb { color: var(--subtle); font-weight: 400; }
