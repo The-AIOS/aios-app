@@ -70,8 +70,37 @@ function remove(dir: string, id: string): void {
 export function releaseLease(absPath: string): void {
   try {
     const id = leaseId(realOf(absPath));
-    remove(wrote.get(id)?.dir ?? leaseDir(), id);
+    const mine = wrote.get(id);
+    if (!mine) return;   // not written by this process: someone else's lease is never ours to remove
+    remove(mine.dir, id);
   } catch { /* never throws */ }
+}
+
+/**
+ * Which windows hold which notes, so a closed window releases only its own leases. A note held by
+ * two windows stays leased until the last of them lets go.
+ */
+export function createSenderLeases() {
+  const holders = new Map<string, Set<number>>();   // path -> sender ids
+  return {
+    hold(senderId: number, p: string): void {
+      let set = holders.get(p);
+      if (!set) holders.set(p, (set = new Set()));
+      set.add(senderId);
+    },
+    /** True when no window holds the path any more, so its lease file may go. */
+    release(senderId: number, p: string): boolean {
+      const set = holders.get(p);
+      if (set) { set.delete(senderId); if (set.size) return false; holders.delete(p); }
+      return true;
+    },
+    /** A window is gone: the paths that only it held. */
+    drop(senderId: number): string[] {
+      const out: string[] = [];
+      for (const p of [...holders.keys()]) if (holders.get(p)!.has(senderId) && this.release(senderId, p)) out.push(p);
+      return out;
+    },
+  };
 }
 
 export function releaseAll(): void {

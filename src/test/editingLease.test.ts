@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { leaseId, holdLease, releaseLease, releaseAll, isLeaseLive, leaseDir } from '../main/editingLease';
+import { leaseId, holdLease, releaseLease, releaseAll, createSenderLeases, isLeaseLive, leaseDir } from '../main/editingLease';
 
 let dir = '';
 let work = '';
@@ -63,6 +63,25 @@ test('release removes it; releaseAll removes only this process\'s leases', () =>
   assert.ok(fs.existsSync(other));
 });
 
+test('releasing a path this process did not write leaves that lease alone', () => {
+  const f = note();
+  const other = path.join(dir, `${leaseId(f)}.json`);
+  fs.writeFileSync(other, JSON.stringify({ contract: 1, path: f, pid: 1, until: 9e12 }));
+  releaseLease(f);
+  assert.ok(fs.existsSync(other));
+});
+
+test('a closed window releases only its own paths; a shared path waits for its last holder', () => {
+  const s = createSenderLeases();
+  s.hold(1, '/a'); s.hold(1, '/shared'); s.hold(2, '/b'); s.hold(2, '/shared');
+  assert.deepEqual(s.drop(1), ['/a']);
+  assert.equal(s.release(2, '/b'), true);
+  assert.equal(s.release(2, '/shared'), true);
+  assert.deepEqual(s.drop(2), []);
+  s.hold(3, '/c');
+  assert.equal(s.release(4, '/c'), false, 'a window that never held it does not release another\'s');
+});
+
 test('a dead pid or a passed until is void', () => {
   const alive = (pid: number) => pid === 42;
   assert.equal(isLeaseLive({ pid: 42, until: 2000 }, 1000, alive), true);
@@ -86,7 +105,7 @@ test('wiring: main registers doc:lease through resolveIn and releases on quit; p
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   assert.match(main, /ipcMain\.handle\('doc:lease', \(e, p: string, dirty: boolean\) => \{[^}]*resolveIn\(/);
   assert.match(main, /app\.on\('will-quit', releaseAll\)/);
-  assert.match(main, /e\.sender\.once\('destroyed', \(\) => releaseAll\(\)\)/);
+  assert.match(main, /senderLeases\.drop\(id\)/);
   assert.match(pre, /docLease: \(p: string, dirty: boolean\)/);
   assert.match(app, /const setDirty = \(on\) => \{[^\n]*docLease\?\.\(file\.path, on\)/);
   assert.match(app, /paneObj\.dropLease = /);

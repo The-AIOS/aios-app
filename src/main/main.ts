@@ -64,7 +64,7 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
-import { holdLease, releaseLease, releaseAll } from './editingLease';   // RFC live-preview § 4.5
+import { holdLease, releaseLease, releaseAll, createSenderLeases } from './editingLease';   // RFC live-preview § 4.5
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -1523,16 +1523,19 @@ ipcMain.handle('fs:watchFile', (e, p: string) => {
   } catch { return false; }
 });
 /* RFC live-preview § 4.5: a note with unsaved changes holds an editing lease so agents wait. Only files the viewer may read. */
-const leaseSenders = new Set<number>();
+const senderLeases = createSenderLeases();
+const leaseWatched = new Set<number>();
 ipcMain.handle('doc:lease', (e, p: string, dirty: boolean) => {
   const abs = resolveIn(String(p || ''));
   if (!abs) return;
-  if (!dirty) { releaseLease(abs); return; }
-  if (!leaseSenders.has(e.sender.id)) {
-    const id = e.sender.id;
-    leaseSenders.add(id);
-    e.sender.once('destroyed', () => releaseAll());   // a closed window leaves no lease behind
+  const id = e.sender.id;
+  if (!dirty) { if (senderLeases.release(id, abs)) releaseLease(abs); return; }
+  if (!leaseWatched.has(id)) {
+    leaseWatched.add(id);
+    /* a closed window releases only what it asked for; other windows' leases stay */
+    e.sender.once('destroyed', () => { leaseWatched.delete(id); for (const q of senderLeases.drop(id)) releaseLease(q); });
   }
+  senderLeases.hold(id, abs);
   holdLease(abs, Date.now());
 });
 app.on('will-quit', releaseAll);
