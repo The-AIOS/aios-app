@@ -58,7 +58,11 @@ test('wiring: fs:read reports holdable, and the viewer keeps a read-only note in
   assert.match(read, /editable/);
   assert.match(pre, /editable\?: boolean; reason\?: 'lineEndings' \| 'encoding'/);
 
-  assert.match(v, /file\.editable === false\s*\?\s*'rendered'|\|\| file\.editable === false\s*\?\s*'rendered'/, 'opens in Reading whatever the setting says');
+  const initial = bodyOf(v, 'let mode =', 200);
+  const readOnlyOpensReading = (x: string) => /renderable && \(OPENNOTESIN !== 'source' \|\| file\.editable === false\)/.test(x);
+  assert.ok(readOnlyOpensReading(initial), 'opens in Reading whatever the setting says, only when there is a Reading view');
+  assert.equal(readOnlyOpensReading(initial.replace('renderable && ', '')), false, 'negative control: without renderable a .json would be rendered as markdown');
+  assert.match(bodyOf(v, 'function applyReadOnly(', 700), /if \(ro && renderable\) mode = 'rendered'/);
   const checkbox = bodyOf(v, "box.addEventListener('click'", 300);
   assert.ok(guardsReadOnly(bodyOf(v, 'box.disabled =', 120)), 'checkboxes stay disabled');
   assert.ok(guardsReadOnly(checkbox), 'the checkbox handler checks file.editable');
@@ -82,4 +86,23 @@ test('wiring: a clean reload applies the fresh read\'s editable flag through the
   assert.ok(/applyReadOnly\(file\)/.test(v), 'so does the first paint');
   assert.equal((v.match(/function applyReadOnly\(/g) || []).length, 1, 'one function holds the presentation');
   assert.equal(calls(reload.replace(/applyReadOnly\(f\)/g, 'noop(f)')), false, 'negative control');
+});
+
+test('wiring: a read-only file with no Reading view stays in a locked editor, and a change of editability repaints', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const v = viewerSource(app);
+  const ed = app.slice(app.indexOf('function buildCodeEditor('), app.indexOf('function buildCodeEditor(') + 9000);
+  const passes = (x: string) => /readOnly: file\.editable === false/.test(x);
+  assert.ok(passes(bodyOf(v, 'buildCodeEditor(toEditor(file.content)', 1800)), 'paint\'s source branch passes the option');
+  assert.equal(passes(bodyOf(v, 'buildCodeEditor(toEditor(file.content)', 1800).replace('file.editable === false', 'false')), false, 'negative control');
+  const locks = (x: string) => /if \(hooks\.readOnly\) ta\.readOnly = true/.test(x);
+  assert.ok(locks(ed), 'buildCodeEditor sets readOnly on the textarea');
+  assert.equal(locks(ed.replace('hooks.readOnly', 'hooks.nope')), false, 'negative control');
+  for (const path of ['const onEdited = () => { if (hooks.readOnly) return;', 'if (hooks.readOnly) return;   // no Tab insert, no', 'if (!hooks.readOnly) hooks.onBlur']) {
+    assert.ok(ed.includes(path), `no input, key or blur path reaches save: ${path}`);
+  }
+  const reload = bodyOf(v, 'paneObj.onDiskMaybeChanged =', 2800);
+  const repaints = (x: string) => /editorRef && \(f\.editable !== false\) === wasEditable\) \{ editorRef\.replaceText/.test(x);
+  assert.ok(repaints(reload), 'replaceText only when editability is unchanged; otherwise paint()');
+  assert.equal(repaints(reload.replace('=== wasEditable', '|| true')), false, 'negative control');
 });

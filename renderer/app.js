@@ -5887,6 +5887,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   const pre = el('pre', 'codehl hljs');
   const code = document.createElement('code'); pre.appendChild(code);
   const ta = document.createElement('textarea'); ta.className = 'codeta'; ta.spellcheck = false; ta.value = initial;
+  if (hooks.readOnly) ta.readOnly = true;   // a note that cannot survive a save: shown, selectable, never edited and never saved
   ta.setAttribute('wrap', 'off');
   wrap.append(pre, ta);
   /* UNCOMMITTED-CHANGE BARS. A 3px column at the left edge, NOT a real gutter: this editor is
@@ -5985,7 +5986,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   };
   const sync = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; paintGutter(); };
   let lastSeen = ta.value;
-  const onEdited = () => { lastSeen = ta.value; hl(); hooks.onInput(ta.value); };
+  const onEdited = () => { if (hooks.readOnly) return; lastSeen = ta.value; hl(); hooks.onInput(ta.value); };
   ta.addEventListener('input', onEdited);
   /* UNDO DOES NOT RELIABLY ANNOUNCE ITSELF. Typing fired `input`, the autosave ran, and the git
      gutter refreshed from disk — so the markers tracked typing and deletion correctly. ⌘Z did
@@ -6006,12 +6007,13 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   }, 250);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', (e) => {
+    if (hooks.readOnly) return;   // no Tab insert, no ⌘S
     if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart, en = ta.selectionEnd; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 2; hl(); hooks.onInput(ta.value); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); hooks.onSave(ta.value); }
     // ⌥↓ / ⌥↑ — next / previous uncommitted change
     else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
   });
-  ta.addEventListener('blur', () => hooks.onBlur(ta.value));
+  ta.addEventListener('blur', () => { if (!hooks.readOnly) hooks.onBlur(ta.value); });
   hl();
   void refreshGutter();
   wrap.refreshGutter = refreshGutter;   // the viewer re-reads git after a save
@@ -6639,7 +6641,7 @@ async function openViewer(p) {
   const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
-  let mode = (renderable && OPENNOTESIN !== 'source') || file.editable === false ? 'rendered' : 'source';   // a read-only note is always Reading
+  let mode = renderable && (OPENNOTESIN !== 'source' || file.editable === false) ? 'rendered' : 'source';   // a read-only note with a Reading view opens in it; one without stays in a locked editor
   let saveTimer = null;
   const setDirty = (on) => { if (on && file.editable === false) return; paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
@@ -6728,7 +6730,7 @@ async function openViewer(p) {
     const why = ro ? t(file.reason === 'encoding' ? 'viewer.readOnlyEncoding' : 'viewer.readOnlyLineEndings') : '';
     notice.hidden = !ro; notice.textContent = why;
     for (const b of lockedBtns) { b.disabled = ro; b.title = ro ? why : b.getAttribute('aria-label'); }
-    if (ro) mode = 'rendered';
+    if (ro && renderable) mode = 'rendered';
     syncSwitch();
   }
   paneObj.onDiskMaybeChanged = async () => {
@@ -6752,8 +6754,9 @@ async function openViewer(p) {
       return;
     }
     base = file.content = f.content;
+    const wasEditable = file.editable !== false;
     applyReadOnly(f);   // an agent may have made the note holdable or not
-    if (editorRef && file.editable !== false) { editorRef.replaceText(toEditor(f.content)); return; }
+    if (editorRef && (f.editable !== false) === wasEditable) { editorRef.replaceText(toEditor(f.content)); return; }   // a changed editability repaints: the editor's lock is built with it
     /* #177: a reading view keeps its place. (A rendered HTML page is a sandboxed frame the window
        cannot scroll, so it reloads from its top.) */
     const top = body.scrollTop;
@@ -6857,6 +6860,7 @@ async function openViewer(p) {
         onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
         onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
         onStep: (i, n) => { chgN.textContent = i + '/' + n; },
+        readOnly: file.editable === false,
       }, file.path);
       head.appendChild(chg);
       body.appendChild(editor);
