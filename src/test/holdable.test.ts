@@ -59,9 +59,9 @@ test('wiring: fs:read reports holdable, and the viewer keeps a read-only note in
   assert.match(pre, /editable\?: boolean; reason\?: 'lineEndings' \| 'encoding'/);
 
   const initial = bodyOf(v, 'let mode =', 200);
-  const readOnlyOpensReading = (x: string) => /renderable && \(OPENNOTESIN !== 'source' \|\| file\.editable === false\)/.test(x);
+  const readOnlyOpensReading = (x: string) => /let mode = !renderable \? 'source' : file\.editable === false \? 'rendered' :/.test(x);
   assert.ok(readOnlyOpensReading(initial), 'opens in Reading whatever the setting says, only when there is a Reading view');
-  assert.equal(readOnlyOpensReading(initial.replace('renderable && ', '')), false, 'negative control: without renderable a .json would be rendered as markdown');
+  assert.equal(readOnlyOpensReading(initial.replace('!renderable ? ', 'false ? ')), false, 'negative control: without the renderable test a .json would be rendered as markdown');
   assert.match(bodyOf(v, 'function applyReadOnly(', 700), /if \(ro && renderable\) mode = 'rendered'/);
   const checkbox = bodyOf(v, "box.addEventListener('click'", 300);
   assert.ok(guardsReadOnly(bodyOf(v, 'box.disabled =', 120)), 'checkboxes stay disabled');

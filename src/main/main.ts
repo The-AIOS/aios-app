@@ -2485,6 +2485,7 @@ ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNu
   /* claudeView is a closed set. Anything else is refused rather than stored: normalizeClaudeView would ignore it on read and fall
      back to the old chatViewDefault, so a bad write could silently resurrect a value the operator had moved on from. */
   if (key === 'tabSizing' && value !== 'scroll' && value !== 'shrink') return aios.shellSettings();   // a closed set
+  if (key === 'openNotesIn' && value !== 'rendered' && value !== 'live' && value !== 'source') return aios.shellSettings();   // a closed set
   if (key === 'claudeView' && value !== 'chat' && value !== 'terminal') return aios.shellSettings();
   aios.setShellSetting(key, value);
   /* Changing the RULE retires any override — otherwise you switch manual→auto and watch

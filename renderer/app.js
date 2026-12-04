@@ -357,7 +357,7 @@ function applyTheme(mode) {
 }
 let SHOWWK = true; // calendar week numbers (Glass parity; Settings toggle repaints live)
 let KILLBEHAVIOR = 'ask'; // Glass parity: how the trash button behaves — ask | kill | capture (Settings changes it live)
-let OPENNOTESIN = 'rendered'; // Glass "Open files in": a note opens rendered (default) or as raw source
+let OPENNOTESIN = 'rendered'; // "Open files in": a note opens in Reading, Live Preview or Edit
 /* 0.17.1: how tabs size. 'scroll' (default, as before 0.17): each tab as wide as its name, up to 190px, and the strip scrolls.
    'shrink': 0.17's Chrome-style strip, every tab 150px, shrinking evenly, then compact. Operators did not like shrinking
    as the default, so it became a choice. */
@@ -6645,7 +6645,7 @@ async function openViewer(p) {
   const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
-  let mode = renderable && (OPENNOTESIN !== 'source' || file.editable === false) ? 'rendered' : 'source';   // a read-only note with a Reading view opens in it; one without stays in a locked editor
+  let mode = !renderable ? 'source' : file.editable === false ? 'rendered' : OPENNOTESIN === 'source' ? 'source' : OPENNOTESIN === 'live' && MD_EXT.test(name) ? 'live' : 'rendered';   // a read-only note with a Reading view opens in it; one without stays in a locked editor
   let saveTimer = null;
   const setDirty = (on) => { if (on && file.editable === false) return; paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
@@ -14413,7 +14413,7 @@ function openSettingsTab() {
     // "Open files in" (Glass cog parity): which mode a note opens in by default
     const openSel = document.createElement('select');
     openSel.className = 'tinput';
-    for (const [l, v] of [[t('openNotesIn.rendered'), 'rendered'], [t('openNotesIn.source'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
+    for (const [l, v] of [[t('openNotesIn.rendered'), 'rendered'], [t('openNotesIn.live'), 'live'], [t('openNotesIn.source'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
     openSel.value = cfg.openNotesIn || 'rendered';
     openSel.addEventListener('change', async () => { await window.glassShell.setSetting('openNotesIn', openSel.value); OPENNOTESIN = openSel.value; toast(t('settings.saved')); });
     row(wrap, t('settings.openNotesIn'), openSel, t('settings.openNotesInHint'));
