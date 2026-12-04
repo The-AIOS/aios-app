@@ -1,10 +1,12 @@
 # RFC: Live Preview — edit a note while it looks rendered
 
-- **Status:** Design, for review
-- **Scope:** AIOS App (this repo). No framework change. Glass is out of scope (notes open in VS Code's own editor there).
-- **Code references:** `renderer/app.js` → `openViewer` (mode switch, `paint`, markdown render, checkbox toggle),
-  `buildCodeEditor` (Edit mode), the find-in-file block (`findHost`); `src/main/main.ts` → `fs:write`;
-  `src/main/menu.ts` (accelerators); Settings → *Open files in* (`openNotesIn`).
+- **Status:** Direction approved 2026-11-22. Updated 2026-12-04: builds on what shipped in #159 and #177, and adds § 4.5.
+- **Scope:** AIOS App (this repo), plus one framework change in The-AIOS/aios: agents wait while the operator types
+  (§ 4.5). Glass is out of scope (notes open in VS Code's own editor there).
+- **Code references:** `renderer/app.js` → `openViewer` (mode switch, `paint`, `save`/`saveNow`, `askConflict`,
+  `onDiskMaybeChanged`, checkbox toggle), `buildCodeEditor` (Edit mode, `replaceText`), `mapCaret`, the find-in-file
+  block (`findHost`); `src/core/saveMerge.ts` (`decideSave`, `merge3`); `src/main/main.ts` → `fs:saveMerged`,
+  `fs:watchFile`, `fs:read`; `src/main/menu.ts` (accelerators); Settings → *Open files in* (`openNotesIn`).
 
 ## 1. Summary
 
@@ -15,9 +17,10 @@ Obsidian solved this with a third mode, **Live Preview**: the note looks rendere
 
 This RFC adds that mode, as a **third option beside the two that exist**, and makes it the default for new installs.
 
-It also fixes a data-loss bug that exists today and that Live Preview would make far more likely (§ 4): the editor
-saves without checking whether the file changed on disk since it was opened, so an agent's write to an open note is
-silently overwritten by the next autosave.
+The data-loss fix this RFC first asked for (a save overwriting a note an agent changed on disk) shipped on its own, as
+#159 (App 0.15.2) and #177 (0.16.0). Live Preview builds on that open-file model rather than adding a second one
+(§ 4.1). Two pieces of safety are still to build: files that can't be held byte-for-byte open read-only (§ 4.2), and
+agents wait while the operator types (§ 4.5).
 
 **This opens a deliberate gate.** `CLAUDE.md` says *"Viewers render; Obsidian edits (editing is a later, deliberate
 gate)."* Edit mode already crossed it partway; this RFC crosses it on purpose, and the PR updates that line.
@@ -37,18 +40,18 @@ gate)."* Edit mode already crossed it partway; this RFC crosses it on purpose, a
 
 | Mode | Looks like | Typing | Notes |
 |---|---|---|---|
-| **Reading** (today's *Rendered*) | Fully rendered | No | Unchanged, except its checkbox toggle gains the § 4.1 safety (it writes the file). Wikilinks still open notes. |
+| **Reading** (today's *Rendered*) | Fully rendered | No | Unchanged. Its checkbox toggle already saves through § 4.1. Wikilinks still open notes. |
 | **Live Preview** (new) | Rendered | Yes, everywhere | The line(s) the cursor/selection is on show their raw markdown; every other line shows formatted. |
-| **Source** (today's *Edit*) | Raw markdown, syntax-coloured | Yes | Unchanged in behaviour (it gains the § 4 safety). |
+| **Source** (today's *Edit*) | Raw markdown, syntax-coloured | Yes | Unchanged in behaviour. |
 
 - The viewer header's two-button segment becomes **three buttons**: Reading · Live Preview · Source. All three are
   visible: the App's operators don't discover hidden modes. *(Builder's call: icons vs words, and the i18n strings —
-  the existing `viewer.rendered` / `viewer.edit` keys may be relabelled; add `viewer.live`. All four locales: en, es,
-  pt-br, el.)*
+  the existing `viewer.rendered` / `viewer.edit` keys may be relabelled; add `viewer.live`. All five locales: en, es,
+  pt-br, el, fr.)*
 - Settings → **Open files in** gains the third choice (`openNotesIn: 'live'`). Today the value is two-valued in three
   places, and all three must change or `'live'` silently reads back as Reading: the `ShellSettings` type,
   `shellSettings()` (`src/main/aios.ts`, coerces anything but `'source'` to `'rendered'`), and the renderer's
-  `OPENNOTESIN !== 'source'` check in `openViewer`.
+  `OPENNOTESIN !== 'source'` check in `openViewer`. The Settings select gains the option too.
 - **No ⌘E.** Obsidian's toggle is taken here (`CmdOrCtrl+E` = Toggle Explorer). A shortcut is optional; if one is
   added it must pass `menu.test.ts`'s no-duplicate-accelerator test and the renderer chord table.
 - Non-markdown files are unaffected: HTML/PDF/images keep their viewers; code files keep Source only.
@@ -102,38 +105,28 @@ These are working features of today's Edit mode and must not regress in either e
 
 ## 4. Safety — the anti-goals, in priority order
 
-The operator ranked all four as deal-breakers, **losing text worst**.
+The operator ranked the first four as deal-breakers, **losing text worst**. § 4.5 serves the first.
 
-### 4.1 Never lose text (top priority — also a fix for today's Edit mode)
+### 4.1 Never lose text (top priority; shipped, and Live Preview reuses it)
 
-**The bug today:** `openViewer` reads the file once; `save()` → `fs:write` writes the buffer unconditionally (atomic
-temp-then-rename, which protects against a crash but not against a stale buffer). Nothing watches the open file.
-If an agent writes to the note while it's open, the next autosave writes the old copy back over it. No warning.
+**What shipped.** #159 (App 0.15.2) and #177 (0.16.0) built the open-file model this section asked for:
 
-**Required behaviour (both editing modes):**
+- **The base.** The viewer keeps the text the note descends from on disk (`base`) beside the text on screen.
+- **Each save is decided against the disk as it is now** (`fs:saveMerged`, `src/core/saveMerge.ts`). Disk unchanged:
+  write mine. Disk changed and mine didn't: keep the disk. Both changed, on different lines: write the merge of both.
+  Both changed the same lines: write nothing and ask the operator to keep their changes or use the version on disk.
+  The version not kept is saved beside the note first, as a new `(conflict …)` file. Quitting with a conflict open
+  keeps the operator's text beside the note. Saves run one at a time, and each write is atomic.
+- **The open file is watched on its own** (`fs:watchFile`, through its real folder). With nothing unsaved, the new
+  text is shown in place, with the caret kept (`mapCaret`) and a reading view kept at its scroll. With unsaved edits,
+  the screen is left alone and the next save merges.
+- **Reading's checkbox toggle** saves through the same path.
+- **Line endings** are compared and merged in LF; a note that is CRLF throughout is written back in CRLF.
 
-1. **Know the base.** The editor remembers the exact disk content it last loaded or saved (the *base*).
-2. **Conditional write.** A save sends the base's hash with the content; the main process writes only if disk still
-   matches the base, otherwise returns *conflict* with the current disk content. (A new IPC, or an optional argument
-   to `fs:write` — builder's call. Keep it atomic.)
-3. **Watch the open file.** When it changes on disk:
-   - **no unsaved edits** → reload in place, keeping cursor, selection and scroll as close as possible;
-   - **unsaved edits** → three-way merge (base, mine, theirs). Changes to different lines merge silently — this is the
-     common case (an agent ticks a ledger line while the operator types elsewhere). Overlapping changes → **do not
-     write**; show a conflict bar offering *keep mine* / *take theirs* / *see both*. Until resolved, autosave is paused
-     for that file and the tab shows it.
-4. **Never silent.** Every path that discards either side is an explicit operator choice.
-5. Also covers: the file deleted or renamed while open (stop autosaving, say so; don't recreate it silently).
-   Two panes on one file can't happen today (`openViewer` focuses the existing pane for a path; one window) — keep
-   that invariant rather than design for it.
-6. **Reading's checkbox toggle is in scope.** It regex-edits `file.content` read at open and calls the same
-   unconditional `save()`, so it has the same bug. It gets the same base / conditional write / reload-on-change.
-   Build one "open file" model (path, base, buffer, watch, conditional save) that all three modes share.
-
-Watching is per **file** (`fs.watch` on the file or its directory, filtered) — the explorer's `setupExplorerWatch`
-reports directories, not files, and doesn't run under SMOKE, so reusing it would leave the smoke e2e unable to
-exercise the watch. It must survive atomic-rename writes (most agents and `fs:write` itself replace the inode).
-The App's own save must not bounce back as an "external change".
+**What Live Preview must do:** use that model and build no other. Its editor is one more implementation of what Edit
+mode's editor already gives the viewer: its text (`value()`), and `replaceText()`, which takes a new text from disk
+and keeps the caret and selection on their text (§ 4.3). It saves through the same `save()` chain, conflict question
+included. Every case #159 and #177 test with Edit mode on screen is tested again with Live Preview on screen (§ 6).
 
 ### 4.2 Opening never changes the file
 
@@ -142,12 +135,15 @@ markdown → AST → markdown round-trip). Open + close with no keystrokes = zer
 + delete it = file byte-identical (or not written). Line endings (CRLF), trailing whitespace, frontmatter formatting,
 list markers and table spacing are preserved exactly.
 
-**Files that can't be held byte-for-byte are not edited.** *Author's call*, following from "losing text worst" and
-"the file changing on its own": CodeMirror normalises line endings (a pure-CRLF file is fine with `lineSeparator`
-set; a file **mixing** CRLF and LF is not), and `fs:read` decodes as UTF-8, so invalid bytes would become U+FFFD on
-the first save. On open, detect mixed line endings or a decode that doesn't round-trip; such a file opens in **Reading,
-read-only in every mode** (checkbox toggle included), with a one-line notice saying why and offering *Reveal in
-Finder*. Note today's Source textarea also normalises CRLF — the same detection protects Source.
+Live Preview holds the text in LF, as Edit mode's textarea does, and main writes a note that is CRLF throughout back
+in CRLF (§ 4.1).
+
+**Files that can't be held byte-for-byte are not edited.** Still to build. *Author's call*, following from "losing
+text worst" and "the file changing on its own": today a note **mixing** CRLF and LF is saved in LF (`saveMerge.ts`),
+and `fs:read` decodes text as UTF-8, so invalid bytes become U+FFFD on the first save. On open, detect mixed line
+endings, or a decode that doesn't round-trip; such a file opens in **Reading, read-only in every mode** (checkbox
+toggle included), with a one-line notice saying why and offering *Reveal in Finder*. The same check protects Edit
+mode.
 
 ### 4.3 No lag, no cursor jumps
 
@@ -156,10 +152,49 @@ Finder*. Note today's Source textarea also normalises CRLF — the same detectio
   you enter or leave.
 - Revealing raw markdown on the active line will shift that line's width/wrap — expected, and Obsidian does the same;
   it must not move the cursor's logical position or scroll the view.
+- **An outside change keeps the caret on its text.** Edit mode does this with `mapCaret`. Live Preview applies the new
+  text as the smallest change, so CodeMirror maps the caret and selection through it, and keeps that change out of
+  the operator's undo history.
 
 ### 4.4 No half-rendering
 
 See § 3.3's rule. Rendering is per-construct and all-or-nothing.
+
+### 4.5 One writer at a time: agents wait while the operator types
+
+*Added 2026-12-04.* § 4.1's merge is the net, not the plan. The plan is that an agent doesn't write a note while the
+operator is typing in it, so the two never have to be reconciled. Live Preview makes typing sessions longer, and that
+is what makes the race common.
+
+- **"Typing in it" means the note has unsaved changes in the App**, not that it is open. With autosave 700 ms after
+  the last keystroke, that is a burst of typing. Today's daily note stays open all day; a lock on *open* would block
+  every `/close-session` until the operator closed it.
+- **The App publishes an editing lease** while a note has unsaved changes: `~/.aios/editing/<id>.json` holding
+  `{ "contract": 1, "path": "<real path>", "pid": <App pid>, "until": <epoch ms> }`. `<id>` is the first 16 hex
+  characters of the SHA-256 of the real path; the framework is often reached through a symlink, so the real path is
+  the only key both sides agree on. The lease is written when the note turns dirty. Its `until` moves to now + 3 s,
+  at most once a second, while the note stays dirty. The file is removed when the note is saved, the tab closes or the
+  App quits. A lease whose `pid` isn't running, or whose `until` has passed, is void, so a crash holds an agent back
+  for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the contract number, as it does for the
+  spawn inbox. Tests point it elsewhere with `AIOS_EDITING_DIR`.
+- **Agents honour it** (a framework PR, in The-AIOS/aios):
+  - a Claude Code `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` refuses a write to a leased note, and tells the
+    agent: *"The operator is typing in this note. Wait a few seconds, read it again, then retry."*
+  - the note-append helper that `/close-session` writes through waits while a lease is live, up to 10 s, then writes
+    anyway, and § 4.1's merge takes it from there.
+  - **A writer that reads, changes and writes back checks the lease before it reads**, and again just before it
+    writes. A rewrite that read the note before the operator's save would otherwise put the old text back after it,
+    and no editor can tell that from a deliberate deletion.
+- **A net for writers that don't check.** With nothing unsaved, the viewer shows an outside change in place (§ 4.1).
+  One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, it drops
+  lines that save added, and it merges cleanly onto the text from before that save. That is the signature of a stale
+  rewrite. A quick deliberate revert (`git checkout`, a sync restore) matches it too, and costs the operator a click,
+  never text.
+- **What it can't stop:** Obsidian, sync clients, `git pull`, or a shell command an agent runs. They write whenever
+  they like, which is why § 4.1's merge stays.
+- **The other direction needs no lock.** An agent's write takes milliseconds, and the viewer takes it in without
+  moving the caret (§ 4.3).
+- **The lease and the net ship before Live Preview becomes the default.**
 
 ## 5. How it's built (decided)
 
@@ -184,11 +219,19 @@ See § 3.3's rule. Rendering is per-construct and all-or-nothing.
 - **Round-trip (§ 4.2):** a fixture set of real-shaped vault notes (frontmatter, tables, nested tasks, CRLF, trailing
   spaces, wikilinks, code fences). Open in Live Preview, close, assert zero writes; type-and-revert, assert
   byte-identical. Include the `make-vault-fixture` vault.
-- **Concurrency (§ 4.1):** unit tests over the merge logic (pure, in `src/core/`); an e2e in `smoke` that opens a note,
-  writes it externally (rename-replace, like an agent), and asserts (a) clean reload with no edits, (b) silent merge on
-  non-overlapping edits, (c) conflict bar and *no write* on overlap. The same e2e runs against Source mode and against
-  Reading's checkbox toggle.
+- **Concurrency (§ 4.1):** the cases #159 and #177 test with Edit mode on screen run again with Live Preview on
+  screen: with nothing unsaved, an outside write (rename-replace, like an agent) shows in place; non-overlapping edits
+  merge on save; overlapping edits get the conflict question and *no write*.
+- **The caret through an outside write (§ 4.3):** one write that ticks a line above the caret and appends at the end
+  leaves the caret on its text; the next keystroke lands there; Undo then undoes the operator's last edit, not the
+  write.
+- **Soak (§ 4.1, § 4.3):** for at least 20 s the smoke types into a note in Live Preview, at the end and in the
+  middle, while a writer appends and ticks lines. Afterwards no line is lost, duplicated or fused.
 - **Unsafe files (§ 4.2):** mixed-EOL and invalid-UTF-8 fixtures open read-only and are never written.
+- **Lease (§ 4.5):** dirty → the lease file is there with a live `until`; saved, closed or quit → gone; refreshed at
+  most once a second; a dead `pid` or a passed `until` is void. The framework's hook and helper are tested in their
+  repo, against a lease file the test writes itself. The net: an outside change of the stale-rewrite shape within
+  3 s of a save gets the question; the same change after 3 s, or one that keeps the save's lines, shows in place.
 - **Default (§ 3.2):** a **unit** test (first-run seeding is skipped under smoke): fresh settings → `live`; settings
   without the key → `rendered`; explicit values respected; `'live'` survives `shellSettings()`.
 - **Undo (§ 3.4):** menu Undo/Redo reach CodeMirror's history when it has focus, and still work natively in a terminal
@@ -207,13 +250,13 @@ See § 3.3's rule. Rendering is per-construct and all-or-nothing.
 
 ## 8. Left to the builder
 
-Icons vs words on the three buttons and their i18n; whether Source moves to CodeMirror; the watch mechanism; the
-conditional-write API shape; the conflict bar's exact UI (it must be unmissable and its three choices explicit); the
-performance budget; whether a keyboard shortcut is added and which.
+Icons vs words on the three buttons and their i18n; whether Source moves to CodeMirror; the performance budget;
+whether a keyboard shortcut is added and which.
 
 ## 9. Ships with
 
 - `CLAUDE.md`: replace "Viewers render; Obsidian edits (editing is a later, deliberate gate)" with the new state.
-- What's new / CHANGELOG entry (the `check:whatsnew` gate), all four locales. (That script's error message says
+- What's new / CHANGELOG entry (the `check:whatsnew` gate), all five locales. (That script's error message says
   "three"; fix it in passing.)
-- The § 4.1 fix is worth calling out on its own in the release notes: it changes behaviour for Source mode too.
+- The framework half of § 4.5, as its own PR in The-AIOS/aios. The App's lease is harmless without it: nothing reads
+  the file until that PR lands.
