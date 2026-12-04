@@ -603,6 +603,7 @@
   "viewer.saveFailed": "Save failed: {name}",
   "viewer.conflict.title": "{name} changed while you were editing",
   "viewer.conflict.body": "Something else, probably an agent, changed the same lines you did, so nothing was saved yet. Keep your changes on those lines, or use the version on disk? The version you don't keep is saved beside the note, so nothing is lost.",
+  "viewer.conflict.staleBody": "Something rewrote this note right after your save, and your last edit is missing from it. Keep your changes, or use the version on disk? The version you don't keep is saved beside the note, so nothing is lost.",
   "viewer.conflict.keepMine": "Keep my changes",
   "viewer.conflict.takeTheirs": "Use the version on disk",
   "viewer.conflict.keptTheirsCopy": "The version on disk is kept beside the note in “{copy}”.",

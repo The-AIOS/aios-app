@@ -603,6 +603,7 @@
   "viewer.saveFailed": "Falha ao salvar: {name}",
   "viewer.conflict.title": "{name} mudou enquanto você editava",
   "viewer.conflict.body": "Outra coisa, provavelmente um agente, mudou as mesmas linhas que você, então nada foi salvo ainda. Manter suas mudanças nessas linhas ou usar a versão do disco? A versão que você não mantiver é salva ao lado da nota, então nada se perde.",
+  "viewer.conflict.staleBody": "Algo reescreveu esta nota logo depois do seu salvamento e a sua última edição não está nela. Manter suas alterações ou usar a versão do disco? A versão que você não mantiver é salva ao lado da nota, então nada se perde.",
   "viewer.conflict.keepMine": "Manter minhas mudanças",
   "viewer.conflict.takeTheirs": "Usar a versão do disco",
   "viewer.conflict.keptTheirsCopy": "A versão do disco foi salva ao lado da nota em “{copy}”.",

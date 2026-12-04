@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
-import { decideSave } from '../core/saveMerge';
+import { decideSave, isStaleRewrite } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
@@ -2161,6 +2161,9 @@ function writeConflictCopy(abs: string, content: string): string | null {
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
    from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
    The plain fs:write stays for writers that own their file outright (the Designer). */
+/* The viewer's stale-rewrite net asks here: the renderer cannot import the merge code (RFC live-preview § 4.5). */
+ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: unknown) =>
+  typeof before === 'string' && typeof saved === 'string' && typeof disk === 'string' && isStaleRewrite(before, saved, disk));
 ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown) => {
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { merge3, decideSave, type SaveDecision } from '../core/saveMerge';
+import { merge3, decideSave, isStaleRewrite, type SaveDecision } from '../core/saveMerge';
 
 const note = ['# 2026-11-13', '', '## Today', '- [ ] ship 0.15.2', '', '## Agents can handle', '- 🤖 ingest', ''].join('\n');
 
@@ -176,3 +176,32 @@ guarded('quitting into a conflict keeps the operator\'s text beside the note: no
     && /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true\)/.test(s),
   (s) => s.replace('fsSaveMerged(file.path, base, shownNow(), undefined, true)', 'fsSaveMerged(file.path, base, shownNow())'));
 
+
+/* The stale-rewrite net (live-preview § 4.5): a writer that read the note before the save and wrote it back right after. */
+test('a rewrite from before the save, with its own change elsewhere, is stale', () => {
+  assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\nB\n'), true);
+});
+test('a pure revert of the save is stale', () => {
+  assert.equal(isStaleRewrite('a\n', 'a\nmine\n', 'a\n'), true);
+});
+test('a change that keeps the save\'s lines is not stale', () => {
+  assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\nB\nmine\n'), false);
+});
+test('a rewrite that clashes with the save is not this net\'s', () => {
+  assert.equal(isStaleRewrite('a\n', 'a2\n', 'a3\n'), false);
+});
+test('CRLF on disk compares in LF', () => {
+  assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\r\nB\r\n'), true);
+});
+test('stale-rewrite wiring: window checked before the IPC, staleBody asked, every locale has the key', () => {
+  const body = app.slice(app.indexOf('paneObj.onDiskMaybeChanged = async'));
+  const win = body.indexOf('Date.now() - lastSave.at <= 3000');
+  const ipc = body.indexOf('fsIsStaleRewrite(');
+  assert.ok(win > 0 && ipc > win, 'the 3 s window is checked before fsIsStaleRewrite');
+  assert.match(body, /askConflict\('viewer\.conflict\.staleBody'\)/);
+  assert.match(app, /async function askConflict\(bodyKey = 'viewer\.conflict\.body'\)/);
+  for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
+    const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'));
+    assert.ok(typeof j['viewer.conflict.staleBody'] === 'string' && j['viewer.conflict.staleBody'].length > 20, l);
+  }
+});

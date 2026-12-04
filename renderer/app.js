@@ -6648,13 +6648,16 @@ async function openViewer(p) {
   let base = file.content;
   let editorRef = null;
   let saveChain = Promise.resolve();
+  let lastSave = null;   // { at, before, after } of the latest successful save: the stale-rewrite net's evidence (§ 4.5)
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
   const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
   async function saveNow(content, prefer) {
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
+    const before = base;
     const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
     if (r && r.ok) {
+      lastSave = { at: Date.now(), before, after: r.content };
       if (shownNow() !== content) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
       base = file.content = r.content;
       setDirty(false);
@@ -6670,13 +6673,13 @@ async function openViewer(p) {
      never closes one the operator is typing in), and if another dialog takes over while it is open, it is asked again
      afterwards rather than answered for them. Asked even if the tab was closed meanwhile: the answer still saves. Whichever
      version is not kept is copied beside the note first (by main, in the same step, for "keep mine"). */
-  async function askConflict() {
+  async function askConflict(bodyKey = 'viewer.conflict.body') {
     if (paneObj.asking) return;
     paneObj.asking = true;
     let pick = null;
     while (pick === null) {
       while (document.querySelector('.modal-wrap')) await new Promise((r) => setTimeout(r, 400));
-      pick = await choiceModal(t('viewer.conflict.title', { name }), t('viewer.conflict.body'), [
+      pick = await choiceModal(t('viewer.conflict.title', { name }), t(bodyKey), [
         { key: 'theirs', label: t('viewer.conflict.takeTheirs') },
         { key: 'mine', label: t('viewer.conflict.keepMine') },
       ]);
@@ -6702,6 +6705,13 @@ async function openViewer(p) {
     if (paneObj.dirty || paneObj.asking || !editable) return;
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
     if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
+    /* A writer that read the note before our save and wrote it back right after it: the screen's last edit is missing from
+       the disk. Showing the disk in place would lose it silently, so ask (RFC live-preview § 4.5). */
+    if (lastSave && Date.now() - lastSave.at <= 3000 && await window.glassShell.fsIsStaleRewrite(lastSave.before, lastSave.after, f.content).catch(() => false) && !paneObj.dirty) {
+      base = lastSave.before; setDirty(true);   // the screen keeps the saved text; "keep mine" merges both from the pre-save base
+      void askConflict('viewer.conflict.staleBody');
+      return;
+    }
     base = file.content = f.content;
     if (editorRef) { editorRef.replaceText(toEditor(f.content)); return; }
     /* #177: a reading view keeps its place. (A rendered HTML page is a sandboxed frame the window

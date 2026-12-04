@@ -125,3 +125,18 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
   const r = merge3(b, m, d, prefer);
   return r.ok ? { write: out(r.text) } : { conflict: true };
 }
+
+/**
+ * The net for a writer that does not check the disk (live-preview § 4.5): it read the note before the operator's save and
+ * wrote its stale copy back right after. True when a line the save added (a line inside a `before → saved` hunk) is missing
+ * from `disk`, and the disk's own changes still merge with the save cleanly (a clash is the ordinary conflict question's,
+ * not this net's). Compared in LF.
+ */
+export function isStaleRewrite(before: string, saved: string, disk: string): boolean {
+  const b = lf(before), s = lf(saved), d = lf(disk);
+  const hs = hunks(b.split('\n'), s.split('\n'));
+  if (!hs) return false;
+  const onDisk = new Set(d.split('\n'));
+  if (!hs.some((h) => h.lines.some((l) => !onDisk.has(l)))) return false;
+  return merge3(b, s, d).ok;
+}
