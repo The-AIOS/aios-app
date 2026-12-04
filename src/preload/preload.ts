@@ -282,6 +282,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   /* #75: start or stop recording one pane's raw output; resolves to the recording's path. */
   ptyRecord: (id: number, on: boolean, name: string, cols: number, rows: number): Promise<{ file: string }> => ipcRenderer.invoke('pty:record', { id, on, name, cols, rows }),
   fsUnwatchFile: (p: string): Promise<void> => ipcRenderer.invoke('fs:unwatchFile', p),
+  docLease: (p: string, dirty: boolean): Promise<void> => ipcRenderer.invoke('doc:lease', p, dirty),
   fsUnwatchAll: (): Promise<void> => ipcRenderer.invoke('fs:unwatchAll'),
   onFileChanged: (cb: (m: { path: string }) => void) => ipcRenderer.on('shell:fileChanged', (_e, m) => cb(m)),
   onRootsChanged: (cb: (m: { framework: string; vault: string }) => void) => ipcRenderer.on('shell:rootsChanged', (_e, m) => cb(m)),

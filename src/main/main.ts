@@ -64,6 +64,7 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
+import { holdLease, releaseLease, releaseAll } from './editingLease';   // RFC live-preview § 4.5
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -1521,6 +1522,20 @@ ipcMain.handle('fs:watchFile', (e, p: string) => {
     return true;
   } catch { return false; }
 });
+/* RFC live-preview § 4.5: a note with unsaved changes holds an editing lease so agents wait. Only files the viewer may read. */
+const leaseSenders = new Set<number>();
+ipcMain.handle('doc:lease', (e, p: string, dirty: boolean) => {
+  const abs = resolveIn(String(p || ''));
+  if (!abs) return;
+  if (!dirty) { releaseLease(abs); return; }
+  if (!leaseSenders.has(e.sender.id)) {
+    const id = e.sender.id;
+    leaseSenders.add(id);
+    e.sender.once('destroyed', () => releaseAll());   // a closed window leaves no lease behind
+  }
+  holdLease(abs, Date.now());
+});
+app.on('will-quit', releaseAll);
 ipcMain.handle('fs:unwatchFile', (e, p: string) => {
   const key = watchKey(e.sender.id, String(p || ''));
   const cur = fileWatches.get(key);

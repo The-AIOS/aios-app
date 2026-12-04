@@ -5278,6 +5278,7 @@ function closePane(id) {
   const p = panes.get(id);
   if (!p) return;
   if (p.flushSave) p.flushSave();   // a note's waiting autosave is saved, not dropped, when its tab closes (#159)
+  if (p.dropLease) p.dropLease();   // RFC live-preview § 4.5
   if (p.unwatch) p.unwatch();   // #177: its file is no longer watched
   const z = zoneOf(p);
   if (p.ro) { try { p.ro.disconnect(); } catch { /* already gone */ } }
@@ -6634,7 +6635,7 @@ async function openViewer(p) {
   // file is always source regardless)
   let mode = renderable && OPENNOTESIN !== 'source' ? 'rendered' : 'source';
   let saveTimer = null;
-  const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); };
+  const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
      unconditional write put the editor's old copy back over their change. Two texts: `base` is what this note descends
      from on disk; `file.content` is what the operator sees NOW, saved or not, and every mode paints from it (so switching
@@ -6712,6 +6713,8 @@ async function openViewer(p) {
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
   void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
   paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  /* Closing the tab: the lease goes once the save chain (flushSave's save included) has settled, not before. */
+  paneObj.dropLease = () => { void saveChain.then(() => window.glassShell.docLease?.(file.path, false)).catch(() => null); };
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
   paneObj.flushSave = (quitting) => {
     if (!saveTimer && !paneObj.dirty) return;   // dirty with no timer: a save that failed or was decided against still gets saved
