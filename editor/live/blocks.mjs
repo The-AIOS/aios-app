@@ -43,9 +43,9 @@ const blank = (s) => /^[ \t]*$/.test(s);
  * The multi-line pieces to render, in document order: `{ from, to, kind }` with kind 'frontmatter' (plus `props`, `src`)
  * or 'table' (plus `model`, `src`), each covering whole lines and only when no line of it is in `activeLines`;
  * 'fence' (a whole fence line, only when no line of its block is in `activeLines`); and 'code' (every line of a fenced
- * block).
+ * block). Only the blocks in `from`..`to` (the whole note by default) are walked.
  */
-export function blockRanges(state, activeLines) {
+export function blockRanges(state, activeLines, from = 0, to = state.doc.length) {
   const { doc } = state;
   const out = [];
   const touched = (from, to) => {
@@ -53,6 +53,8 @@ export function blockRanges(state, activeLines) {
     return false;
   };
   syntaxTree(state).iterate({
+    from,
+    to,
     enter(ref) {
       if (CONTAINERS.has(ref.name)) return true;
       if (ref.name === 'Frontmatter' && !touched(ref.from, ref.to)) {
@@ -156,11 +158,10 @@ export const focusEffect = StateEffect.define();
 const fenceLine = Decoration.replace({ block: true });
 const codeLine = Decoration.line({ class: 'cm-lp-code' });
 
-/** The field's value: the decorations, and the fenced blocks rendered as code (code.mjs colours those and nothing else). */
-function decorate(state, focused) {
-  const { doc } = state;
+/** The decorations for `ranges` (blockRanges' pieces), and the fenced blocks among them rendered as code. */
+function rendered(doc, ranges) {
   const out = [], code = [];
-  for (const r of blockRanges(state, focused ? activeLinesOf(state) : new Set())) {
+  for (const r of ranges) {
     if (r.kind === 'fence') out.push(fenceLine.range(r.from, r.to));
     else if (r.kind === 'code') {
       code.push({ from: r.from, to: r.to });
@@ -170,10 +171,105 @@ function decorate(state, focused) {
       out.push(Decoration.replace({ widget, block: true }).range(r.from, r.to));
     }
   }
+  return { out, code };
+}
+
+/** The field's value from scratch: the decorations, and the fenced blocks rendered as code (code.mjs colours those and
+    nothing else). */
+export function decorate(state, focused) {
+  const { out, code } = rendered(state.doc, blockRanges(state, focused ? activeLinesOf(state) : new Set()));
   return { focused, decorations: Decoration.set(out, true), code };
 }
 
 const sameLines = (a, b) => a.size === b.size && [...a].every((n) => b.has(n));
+
+/* THE FIELD IS KEPT UP TO DATE, NOT REBUILT. A keystroke used to rebuild every block of the note: the whole syntax tree
+   walked, every table off the cursor modelled again, every fence's lines decorated again, and a brand-new set that
+   CodeMirror then compared with the old one in full. On a long note that was most of a keystroke's time. Now the old value
+   is mapped through the change and only the stretch of the note that can differ is built again; everything else keeps its
+   decorations, so the new set shares the old one's unchanged parts and the comparison skips them. The stretch is found from
+   the top-level blocks of the old and the new tree (liveBlocks.test.ts checks the result against a full rebuild after
+   random edits). */
+
+/** The first top-level block of `top` (a tree's root node) that ends at or after `pos`, and the last that starts at or
+    before it; the first that starts after `pos`, and the last that ends before it. Null for none. */
+const endsFrom = (top, pos) => top.childAfter(pos - 1);
+const startsUpTo = (top, pos) => top.childBefore(pos + 1);
+const startsAfter = (top, pos) => { let n = top.childAfter(pos); while (n && n.from <= pos) n = n.nextSibling; return n; };
+const endsBefore = (top, pos) => { let n = top.childBefore(pos); while (n && n.to >= pos) n = n.prevSibling; return n; };
+
+/**
+ * The stretch `[a, b]` of `tr.state`'s text, in whole lines and whole top-level blocks, outside which its blocks are the
+ * blocks of `tr.startState` moved by the change: the changed text and the `seeds`, widened until every top-level block of
+ * either tree touching it is inside it (a change can turn the paragraph above it into a table, or open a fence that runs
+ * on below: the block that changed touches the change, in one tree or the other). Then the blocks just outside it, before
+ * and after, must be the same block in both trees, or it widens again: a guard, since a block can only differ if the parse
+ * differed across the stretch's edge, and no random edit in liveBlocks.test.ts has needed it. Null when the trees differ
+ * with no text changed and nothing tells where, or the guard cannot widen (rebuild everything then).
+ */
+function stretch(tr, seeds) {
+  const { doc } = tr.state, { changes } = tr;
+  const tree = syntaxTree(tr.state), old = syntaxTree(tr.startState);
+  const top = tree.topNode, oldTop = old.topNode, back = changes.invertedDesc;
+  let a = doc.length, b = 0;
+  /* Held inside the text, so the stretch only ever grows, within bounds: the loop below always ends. */
+  const take = (from, to) => { a = Math.max(0, Math.min(a, from)); b = Math.min(doc.length, Math.max(b, to)); };
+  changes.iterChangedRanges((_fa, _ta, fb, tb) => take(fb, tb), true);
+  for (const [from, to] of seeds) take(from, to);
+  const oldEnd = changes.mapPos(old.length, 1);
+  if (tree.length !== oldEnd) take(Math.min(tree.length, oldEnd), Math.max(tree.length, oldEnd));
+  if (a > b) {
+    if (tree === old) return [0, -1];   // nothing to build again
+    return null;
+  }
+  const map = (n) => (n ? { type: n.type.id, from: changes.mapPos(n.from, -1), to: changes.mapPos(n.to, 1) } : null);
+  const same = (n, o) => (!n && !o) || (!!n && !!o && n.type.id === o.type && n.from === o.from && n.to === o.to);
+  for (let grew = true; grew;) {
+    const was = [a, b];
+    a = doc.lineAt(a).from;
+    b = doc.lineAt(b).to;
+    const n0 = endsFrom(top, a), n1 = startsUpTo(top, b);
+    if (n0 && n0.from <= b) take(n0.from, n0.to);
+    if (n1 && n1.to >= a) take(n1.from, n1.to);
+    const oa = back.mapPos(a, -1), ob = back.mapPos(b, 1);
+    const o0 = endsFrom(oldTop, oa), o1 = startsUpTo(oldTop, ob);
+    if (o0 && o0.from <= ob) { const m = map(o0); take(m.from, m.to); }
+    if (o1 && o1.to >= oa) { const m = map(o1); take(m.from, m.to); }
+    if (a !== was[0] || b !== was[1]) continue;
+    const next = startsAfter(top, b), oldNext = map(startsAfter(oldTop, back.mapPos(b, 1)));
+    const prev = endsBefore(top, a), oldPrev = map(endsBefore(oldTop, back.mapPos(a, -1)));
+    if (same(next, oldNext) && same(prev, oldPrev)) grew = false;
+    else {
+      for (const n of [next, oldNext, prev, oldPrev]) if (n) take(n.from, n.to);
+      if (a === was[0] && b === was[1]) return null;   // the blocks around it differ and taking them in moved nothing: rebuild
+    }
+  }
+  return [a, b];
+}
+
+/** The line ranges of `lines` (1-based numbers) in `doc`, as `[from, to]` pairs. */
+const lineSpans = (doc, lines) => [...lines].map((n) => { const l = doc.line(n); return [l.from, l.to]; });
+
+/** The field's value after `tr`: the old one moved through the change, with the stretch that can differ built again. */
+function redecorate(value, tr, focused) {
+  const { state, startState, changes } = tr;
+  const was = value.focused ? activeLinesOf(startState) : new Set();
+  const now = focused ? activeLinesOf(state) : new Set();
+  /* The lines the cursor was and is on: a block on one of them shows raw, so a block on either may change. */
+  const seeds = sameLines(was, now) && !tr.docChanged ? [] : [
+    ...lineSpans(startState.doc, was).map(([f, t]) => [changes.mapPos(f, -1), changes.mapPos(t, 1)]),
+    ...lineSpans(state.doc, now),
+  ];
+  const span = stretch(tr, seeds);
+  if (!span) return decorate(state, focused);
+  const [a, b] = span;
+  if (a > b) return focused === value.focused ? value : { ...value, focused };
+  const { out, code } = rendered(state.doc, blockRanges(state, now, a, b));
+  const kept = (from, to) => to < a || from > b;
+  const decorations = value.decorations.map(changes).update({ filter: kept, filterFrom: a, filterTo: b, add: out, sort: true });
+  const moved = value.code.map((r) => ({ from: changes.mapPos(r.from, -1), to: changes.mapPos(r.to, 1) })).filter((r) => kept(r.from, r.to));
+  return { focused, decorations, code: moved.concat(code).sort((x, y) => x.from - y.from) };
+}
 
 const blocks = StateField.define({
   create: (state) => decorate(state, false),
@@ -182,10 +278,16 @@ const blocks = StateField.define({
     for (const e of tr.effects) if (e.is(focusEffect)) focused = e.value;
     const moved = tr.selection && focused && !sameLines(activeLinesOf(tr.startState), activeLinesOf(tr.state));
     if (!tr.docChanged && focused === value.focused && !moved && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
-    return decorate(tr.state, focused);
+    return redecorate(value, tr, focused);
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
+
+/** The field's value in `state`, or null without the field: `{ focused, decorations, code }` (tests compare it with
+    `decorate`). */
+export function blocksValue(state) {
+  return state.field(blocks, false) ?? null;
+}
 
 /** The fenced blocks rendered as code, `{ from, to }` over whole lines, in document order; none without the field. */
 export function renderedCode(state) {
