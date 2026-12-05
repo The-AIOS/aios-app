@@ -82,7 +82,7 @@ const hadCopy = BODY_KEYS.some((k) => prev[k]);
 if (hadCopy && unchanged) {
   fail(`the what's-new copy is byte-identical to ${prevTag}'s, but this is ${version}.\n`
     + `    whatsnew.for was bumped without the notes being rewritten — which ships ${prevTag}'s\n`
-    + `    news under a new version number. Rewrite ${BODY_KEYS.join(', ')} in all three locales.`);
+    + `    news under a new version number. Rewrite ${BODY_KEYS.join(', ')} in all ${LOCALES.length} locales.`);
 }
 ok(hadCopy
   ? `copy is stamped for ${version} and differs from ${prevTag}'s`

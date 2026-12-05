@@ -1,6 +1,10 @@
 # RFC: Live Preview — edit a note while it looks rendered
 
 - **Status:** Direction approved 2026-11-22. Updated 2026-12-04: builds on what shipped in #159 and #177, and adds § 4.5.
+  Built in this repo: Live Preview as the third mode and the default for new installs, with § 3.3's day-one constructs
+  and § 3.4's parity with Source; notes that can't be held byte for byte open read-only (§ 4.2); the editing lease and
+  the stale-rewrite net (§ 4.5); smoke gates for never losing text and for typing speed (median ≤ 8 ms and p95 ≤ 16 ms
+  per keystroke in a ~250 KB note).
 - **Scope:** AIOS App (this repo), plus one framework change in The-AIOS/aios: agents wait while the operator types
   (§ 4.5). Glass is out of scope (notes open in VS Code's own editor there).
 - **Code references:** `renderer/app.js` → `openViewer` (mode switch, `paint`, `save`/`saveNow`, `askConflict`,
@@ -75,7 +79,10 @@ Must render cleanly on day one:
 - bullet / numbered lists, nested; **task checkboxes** — clickable, toggling `[ ]`↔`[x]` in the text
 - links and **`[[wikilinks]]`** (incl. `[[target|alias]]`, `[[target#heading]]`) — clickable, opening the note exactly
   as Reading does today (`glassShell.resolveNote`); clicking must not also place the cursor in a way that edits
-- inline code and fenced code blocks (code blocks highlighted with the highlight.js the App already ships)
+- inline code and fenced code blocks. Live Preview highlights a block in JavaScript, TypeScript, JSX, TSX, JSON,
+  Python, CSS, HTML, YAML or shell with CodeMirror's own language packages, and shows any other as plain monospace
+  text: highlight.js, which the App ships, turns a block of text into coloured HTML and cannot decorate the text
+  CodeMirror holds while it is edited. Reading shows code blocks uncoloured.
 - tables
 - **frontmatter** — shown as property chips until the cursor enters it, then raw YAML. *Author's call:* Live Preview
   shows **every** top-level property as a chip (Reading caps at 8 and drops nested YAML); a nested value shows as raw
@@ -172,7 +179,9 @@ is what makes the race common.
 - **The App publishes an editing lease** while a note has unsaved changes: `~/.aios/editing/<id>.json` holding
   `{ "contract": 1, "path": "<real path>", "pid": <App pid>, "until": <epoch ms> }`. `<id>` is the first 16 hex
   characters of the SHA-256 of the real path; the framework is often reached through a symlink, so the real path is
-  the only key both sides agree on. The lease is written when the note turns dirty. Its `until` moves to now + 3 s,
+  the only key both sides agree on. On macOS and Windows the path is normalised to Unicode NFC and then lowercased
+  before it is hashed (their file systems ignore case, and a name may arrive in either Unicode form); on Linux it is
+  hashed unchanged. The lease is written when the note turns dirty. Its `until` moves to now + 3 s,
   at most once a second, while the note stays dirty. The file is removed when the note is saved, the tab closes or the
   App quits. A lease whose `pid` isn't running, or whose `until` has passed, is void, so a crash holds an agent back
   for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the contract number, as it does for the
@@ -186,10 +195,12 @@ is what makes the race common.
     writes. A rewrite that read the note before the operator's save would otherwise put the old text back after it,
     and no editor can tell that from a deliberate deletion.
 - **A net for writers that don't check.** With nothing unsaved, the viewer shows an outside change in place (§ 4.1).
-  One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, it drops
-  lines that save added, and it merges cleanly onto the text from before that save. That is the signature of a stale
-  rewrite. A quick deliberate revert (`git checkout`, a sync restore) matches it too, and costs the operator a click,
-  never text.
+  One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, it takes
+  back any line that save added or changed (the line is missing, or there fewer times than the save left it), and it
+  merges cleanly onto the text from before that save. That is the signature of a stale rewrite. The net also guards a
+  save made within 3 s of the last one, or after such a change landed while the note had unsaved edits: if the disk
+  is a stale rewrite of the last save, that save asks the same question instead of merging. A quick deliberate revert
+  (`git checkout`, a sync restore) matches it too, and costs the operator a click, never text.
 - **What it can't stop:** Obsidian, sync clients, `git pull`, or a shell command an agent runs. They write whenever
   they like, which is why § 4.1's merge stays.
 - **The other direction needs no lock.** An agent's write takes milliseconds, and the viewer takes it in without

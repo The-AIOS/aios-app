@@ -67,6 +67,7 @@ import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
 import { holdLease, releaseLease, releaseAll, createSenderLeases, leaseId } from './editingLease';   // RFC live-preview § 4.5
 import { soakNote, soakWrite, soakProblems, type EndTurn } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
+import { typingNote, typingProblems, median, percentile, TYPING_INSERTS, TYPING_PLACES, type CaretMiss } from './liveTypingCheck';   // the Live Preview typing budget (smoke)
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -1454,6 +1455,155 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
   if (!cleanupOk) bad.push('cleanup failed');
   if (thrown.length) bad.push(`the renderer threw: ${[...new Set(thrown)].slice(0, 3).join(' | ')}`);
   return bad.length ? { status: 'failed', detail: bad.join('; ') } : { status: 'ok', detail: 'ok' };
+}
+
+/* ── SMOKE: Live Preview keeps up with typing in a long note ──────────────────────────────────────────────────────────
+   The typing budget. A ~250 KB note with a 20,000-character line and a 300-row table (liveTypingCheck.ts) opens in Live
+   Preview in the real window, with the editor focused, and 200 characters are typed one at a time at the note's top, in the
+   middle of the long line and inside the table, the caret first put there and scrolled into view as a click leaves it.
+   Each keystroke is the transaction CodeMirror makes for a typed character (the selection replaced, `input.type`, scrolled
+   into view), dispatched to the editor's view. WHAT IS TIMED, with performance.now() in the page: from just before that
+   transaction is built to the end of everything CodeMirror does for it. That is the dispatch (every state field, the
+   rendered blocks included; every view plugin, the Live Preview decorations included; the viewer's input hook; the DOM
+   written) and then the measure CodeMirror runs on the next frame (the browser's style and layout of what changed, the
+   viewport and anything it redraws). The measure is run at once rather than on the frame, so the time includes it and no
+   idle wait for a frame: a hidden window draws none. Not timed: the browser's own handling of a key press before CodeMirror
+   reads the character, and painting. Budget at each place: median ≤ 8 ms and p95 ≤ 16 ms, and the caret right after the
+   character just typed every time; at the end, the editor's text is the note with every character where it was typed.
+   WHAT IT TOUCHES. As the live sync gate: only a fixture (GLASS_FRAMEWORK_PATH, and the App's framework root is that
+   folder), its note in <root>/.glass/smoke-typing/, removed afterwards, and AIOS_EDITING_DIR pointed at a temp folder, since
+   typing takes the editing lease. Without a fixture it is SKIPPED, which strict mode turns into a failure. */
+type SmokeTypingVerdict = { status: 'ok' | 'skipped' | 'failed'; detail: string };
+/* The bound on each place's 200 keystrokes, and the pause after the caret is put somewhere new: what an operator's click
+   sets off (the parse of the text now in view, the last place's save) settles before they type, as it would. */
+const LIVE_TYPING_PLACE_MS = 30000;
+const LIVE_TYPING_SETTLE_MS = 2000;
+async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> {
+  const fixture = process.env.GLASS_FRAMEWORK_PATH;
+  if (!fixture) return { status: 'skipped', detail: 'no fixture (GLASS_FRAMEWORK_PATH is not set); this gate never writes into a real vault' };
+  const root = aios.frameworkRoot();
+  let fixtureReal = '';
+  try { fixtureReal = fs.realpathSync(fixture); } catch { /* not there */ }
+  if (!root || root !== fixtureReal) return { status: 'skipped', detail: `the App's framework root (${root ?? 'none'}) is not the fixture, so the fixture did not take effect` };
+
+  const say = (m: string): void => console.log(`shell-smoke: live typing — ${m}`);
+  const js = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code) as Promise<T>;
+  const q = (v: unknown): string => JSON.stringify(v);
+  const within = <T>(ms: number, what: string, p: Promise<T>): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms / 1000} s`)), ms); });
+    return Promise.race([p, late]).finally(() => clearTimeout(timer));
+  };
+  const dir = path.join(root, '.glass', 'smoke-typing');
+  const leases = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-smoke-editing-'));
+  const leaseDirWas = process.env.AIOS_EDITING_DIR;
+  process.env.AIOS_EDITING_DIR = leases;
+  const errorsWere = rendererErrors.length;
+  const bad: string[] = [];
+  const summary: string[] = [];
+  const { text, at } = typingNote();
+  let id: string | null = null;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, 'typing-budget.md');
+    fs.writeFileSync(p, text);
+    await within(15000, 'setting up the page', js(`(() => {
+      const pane = (id) => panes.get(id);
+      const view = (id) => { const ed = pane(id)?.liveEditor?.(); return ed ? window.AiosLive.viewOf(ed) : null; };
+      /* A task boundary between keystrokes, as between two key presses: not a timer, which a hidden window holds back. */
+      const next = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
+      window.__liveTyping = {
+        openWas: OPENNOTESIN,
+        async open(p) {
+          await openViewer(p);
+          for (const [id, v] of panes) if (v.kind === 'view' && v.path === p) return id;
+          return null;
+        },
+        pos: (id) => pane(id)?.el.querySelector('.vview')?.dataset.pos ?? null,
+        value: (id) => pane(id)?.liveEditor?.()?.value() ?? null,
+        /* The caret at \`at\`, scrolled into view and measured, as a click there leaves it; the text around it, to check the place. */
+        place(id, at) {
+          const v = view(id);
+          if (!v) return { error: 'the note has no Live Preview editor' };
+          if (typeof v.measure !== 'function') return { error: 'CodeMirror\\'s measure is not reachable, so a keystroke could not be timed to its end' };
+          v.focus();
+          v.dispatch({ selection: { anchor: at }, scrollIntoView: true, userEvent: 'select.pointer' });
+          v.measure();
+          return { around: v.state.doc.sliceString(Math.max(0, at - 16), at + 16), focused: v.hasFocus };
+        },
+        /* \`n\` keystrokes at the caret, each timed from before its transaction is built to the end of CodeMirror's measure. */
+        async type(id, n, ch) {
+          const v = view(id);
+          if (!v) return { error: 'the note has no Live Preview editor' };
+          const start = v.state.selection.main.head, ms = [], misses = [];
+          for (let i = 1; i <= n; i++) {
+            await next();
+            const t0 = performance.now();
+            v.dispatch(v.state.update(v.state.replaceSelection(ch), { scrollIntoView: true, userEvent: 'input.type' }));
+            v.measure();
+            ms.push(performance.now() - t0);
+            const head = v.state.selection.main.head;
+            if (head !== start + i) misses.push({ i, head, want: start + i });
+          }
+          const shown = v.visibleRanges.reduce((k, r) => k + r.to - r.from, 0);
+          return { start, ms, misses, shown, focused: v.hasFocus, lines: v.contentDOM.querySelectorAll('.cm-line').length };
+        },
+        close(id) { if (panes.has(id)) closePane(id); return true; },
+      };
+      OPENNOTESIN = 'live';
+      return true;
+    })()`));
+    id = await within(15000, 'opening the note', js<string | null>(`window.__liveTyping.open(${q(p)})`));
+    if (!id) throw new Error('the note did not open');
+    const pos = await js<string | null>(`window.__liveTyping.pos(${q(id)})`);
+    if (pos !== '1') throw new Error(`the note did not open in Live Preview (the switch is at ${pos})`);
+    win.webContents.focus();
+    let expected = text;
+    const typed = 'x'.repeat(TYPING_INSERTS);
+    /* In document order, so a place's offset moves by the characters typed above it. */
+    for (const [k, place] of TYPING_PLACES.entries()) {
+      const where = at[place] + k * TYPING_INSERTS;
+      const placed = await js<{ error?: string; around?: string; focused?: boolean }>(`window.__liveTyping.place(${q(id)}, ${where})`);
+      if (placed.error) throw new Error(placed.error);
+      const around = expected.slice(Math.max(0, where - 16), where + 16);
+      if (placed.around !== around) throw new Error(`${place}: the caret went to ${q(placed.around)}, not ${q(around)}`);
+      if (!placed.focused) throw new Error(`${place}: the editor did not take the focus, so the caret's line would not show as it does to the operator`);
+      await sleep(LIVE_TYPING_SETTLE_MS);
+      type Typed = { error?: string; start: number; ms: number[]; misses: CaretMiss[]; shown: number; focused: boolean; lines: number };
+      const r = await within(LIVE_TYPING_PLACE_MS, `typing at ${place}`, js<Typed>(`window.__liveTyping.type(${q(id)}, ${TYPING_INSERTS}, 'x')`));
+      if (r.error) throw new Error(`${place}: ${r.error}`);
+      expected = expected.slice(0, where) + typed + expected.slice(where);
+      const med = median(r.ms), p95 = percentile(r.ms, 95), max = Math.max(...r.ms);
+      const problems = typingProblems(place, r.ms, r.misses);
+      if (r.start !== where) problems.push(`${place}: the typing began at ${r.start}, not where the caret was put (${where})`);
+      if (!r.focused) problems.push(`${place}: the editor lost the focus while typing`);
+      say(`${place} — ${r.ms.length} keystrokes: median ${med.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms; `
+        + `caret right after each: ${r.misses.length ? `no (${r.misses.length} off)` : 'yes'}; ${r.shown} characters in view over ${r.lines} drawn lines${problems.length ? ' — FAILED' : ' ✓'}`);
+      bad.push(...problems);
+      summary.push(`${place} median ${med.toFixed(2)} / p95 ${p95.toFixed(2)} ms`);
+    }
+    const now = await js<string | null>(`window.__liveTyping.value(${q(id)})`);
+    if (now !== expected) bad.push('the editor\'s text is not the note with each place\'s 200 characters where they were typed');
+    else say(`the editor holds the note with every place's ${TYPING_INSERTS} characters where they were typed (${now.length} characters)`);
+  } catch (e) {
+    bad.push(`the gate could not run: ${String((e as Error)?.message ?? e)}`);
+  } finally {
+    /* The tab closes whatever happened, and its save lands and lets go of the lease before the folder goes. */
+    if (id) { await within(5000, 'closing the note', js(`window.__liveTyping.close(${q(id)})`)).catch(() => null); await sleep(1500); }
+    await within(5000, 'restoring the page', js('(() => { if (window.__liveTyping) { OPENNOTESIN = window.__liveTyping.openWas; delete window.__liveTyping; } return true; })()')).catch(() => null);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* reported below */ }
+  }
+  const left = fs.readdirSync(leases).filter((f) => f.endsWith('.json'));
+  try { fs.rmSync(leases, { recursive: true, force: true }); } catch { /* temp */ }
+  if (leaseDirWas === undefined) delete process.env.AIOS_EDITING_DIR; else process.env.AIOS_EDITING_DIR = leaseDirWas;
+  const dirGone = !fs.existsSync(dir);
+  if (dirGone && !left.length) say('cleanup — .glass/smoke-typing removed, no lease left in the temp editing folder');
+  else bad.push(`cleanup failed: ${dirGone ? '' : '.glass/smoke-typing is still there; '}${left.length ? `leases left: ${left.join(', ')}` : ''}`);
+  const thrown = rendererErrors.slice(errorsWere);
+  if (thrown.length) bad.push(`the renderer threw: ${[...new Set(thrown)].slice(0, 3).join(' | ')}`);
+  return bad.length ? { status: 'failed', detail: bad.join('; ') }
+    : { status: 'ok', detail: `${TYPING_INSERTS} keystrokes at each place of a ${Math.round(Buffer.byteLength(text, 'utf8') / 1000)} KB note: ${summary.join(', ')}` };
 }
 
 /* ── SMOKE: the chat view over a REAL Claude Code session, end to end ───────────────────────────
@@ -4190,6 +4340,17 @@ app.whenReady().then(() => {
         else console.error(`shell-smoke: live sync FAILED — ${sync.detail}`);
         const liveSyncOk = sync.status === 'ok' || (sync.status === 'skipped' && !SMOKE_STRICT);
         live = liveSyncOk;
+      }
+      /* The Live Preview typing budget: a keystroke in a long note costs a frame at most. SKIPPED without a fixture, which
+         strict mode fails; like the safety gate, it decides `live`. */
+      if (live) {
+        const typing = await liveTypingSmoke(win).catch((e): SmokeTypingVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));
+        if (typing.status === 'ok') console.log(`shell-smoke: live typing OK ✓ — ${typing.detail}`);
+        else if (typing.status === 'skipped' && !SMOKE_STRICT) console.log(`shell-smoke: live typing SKIPPED — ${typing.detail}`);
+        else if (typing.status === 'skipped') console.error(`shell-smoke: live typing FAILED: strict mode, but the gate did not run — ${typing.detail} (check GLASS_FRAMEWORK_PATH)`);
+        else console.error(`shell-smoke: live typing FAILED — ${typing.detail}`);
+        const liveTypingOk = typing.status === 'ok' || (typing.status === 'skipped' && !SMOKE_STRICT);
+        live = liveTypingOk;
       }
       let chat: SmokeChatVerdict = { status: 'skipped', detail: 'an earlier gate failed' };
       if (ok && assets.ok) chat = await chatViewSmoke(win).catch((e): SmokeChatVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));

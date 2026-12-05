@@ -126,6 +126,12 @@ export function focused() {
   return null;
 }
 
+/** The CodeMirror view behind an open editor's handle, or null: for the smoke's typing budget, which times the view's own
+    update from a dispatch. The viewer goes through the handle. */
+export function viewOf(handle) {
+  return open.get(handle) ?? null;
+}
+
 /** The editor's state for `text`, as `create` builds it (tests drive it without a DOM). */
 export function liveState(text, opts) {
   return EditorState.create({ doc: text, extensions: liveExtensions(opts) });
