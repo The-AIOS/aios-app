@@ -1470,6 +1470,11 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
    idle wait for a frame: a hidden window draws none. Not timed: the browser's own handling of a key press before CodeMirror
    reads the character, and painting. Budget at each place: median ≤ 8 ms and p95 ≤ 16 ms, and the caret right after the
    character just typed every time; at the end, the editor's text is the note with every character where it was typed.
+   CODEMIRROR UPGRADES. `view.measure()` is CodeMirror's own, marked @internal (@codemirror/view, EditorView.measure): it
+   runs at once the measure cycle the next frame would run. Whoever upgrades @codemirror/view re-checks what it does, not
+   only that it is there: if it ever stops running the read, layout and redraw a frame runs, this gate times less than a
+   keystroke costs and still passes. A missing method fails the gate; a changed one does not. The layout check catches a
+   view with nothing to measure (no line drawn, or none or all of the note in view).
    WHAT IT TOUCHES. As the live sync gate: only a fixture (GLASS_FRAMEWORK_PATH, and the App's framework root is that
    folder), its note in <root>/.glass/smoke-typing/, removed afterwards, and AIOS_EDITING_DIR pointed at a temp folder, since
    typing takes the editing lease. Without a fixture it is SKIPPED, which strict mode turns into a failure. */
@@ -1478,6 +1483,8 @@ type SmokeTypingVerdict = { status: 'ok' | 'skipped' | 'failed'; detail: string 
    sets off (the parse of the text now in view, the last place's save) settles before they type, as it would. */
 const LIVE_TYPING_PLACE_MS = 30000;
 const LIVE_TYPING_SETTLE_MS = 2000;
+/* How long the closed tab has to save and let go of its lease. */
+const LIVE_TYPING_LEASE_MS = 10000;
 async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> {
   const fixture = process.env.GLASS_FRAMEWORK_PATH;
   if (!fixture) return { status: 'skipped', detail: 'no fixture (GLASS_FRAMEWORK_PATH is not set); this gate never writes into a real vault' };
@@ -1512,6 +1519,9 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
       const pane = (id) => panes.get(id);
       const view = (id) => { const ed = pane(id)?.liveEditor?.(); return ed ? window.AiosLive.viewOf(ed) : null; };
       /* A task boundary between keystrokes, as between two key presses: not a timer, which a hidden window holds back. */
+      /* What the view has laid out: characters in view, lines drawn, and the note's length. */
+      const laidOut = (v) => ({ shown: v.visibleRanges.reduce((k, r) => k + r.to - r.from, 0),
+        lines: v.contentDOM.querySelectorAll('.cm-line').length, length: v.state.doc.length });
       const next = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); });
       window.__liveTyping = {
         openWas: OPENNOTESIN,
@@ -1529,8 +1539,8 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
           if (typeof v.measure !== 'function') return { error: 'CodeMirror\\'s measure is not reachable, so a keystroke could not be timed to its end' };
           v.focus();
           v.dispatch({ selection: { anchor: at }, scrollIntoView: true, userEvent: 'select.pointer' });
-          v.measure();
-          return { around: v.state.doc.sliceString(Math.max(0, at - 16), at + 16), focused: v.hasFocus };
+          v.measure();   // CodeMirror @internal: see CODEMIRROR UPGRADES above the gate
+          return { around: v.state.doc.sliceString(Math.max(0, at - 16), at + 16), focused: v.hasFocus, ...laidOut(v) };
         },
         /* \`n\` keystrokes at the caret, each timed from before its transaction is built to the end of CodeMirror's measure. */
         async type(id, n, ch) {
@@ -1541,13 +1551,12 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
             await next();
             const t0 = performance.now();
             v.dispatch(v.state.update(v.state.replaceSelection(ch), { scrollIntoView: true, userEvent: 'input.type' }));
-            v.measure();
+            v.measure();   // CodeMirror @internal: see CODEMIRROR UPGRADES above the gate
             ms.push(performance.now() - t0);
             const head = v.state.selection.main.head;
             if (head !== start + i) misses.push({ i, head, want: start + i });
           }
-          const shown = v.visibleRanges.reduce((k, r) => k + r.to - r.from, 0);
-          return { start, ms, misses, shown, focused: v.hasFocus, lines: v.contentDOM.querySelectorAll('.cm-line').length };
+          return { start, ms, misses, focused: v.hasFocus, ...laidOut(v) };
         },
         close(id) { if (panes.has(id)) closePane(id); return true; },
       };
@@ -1564,13 +1573,19 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
     /* In document order, so a place's offset moves by the characters typed above it. */
     for (const [k, place] of TYPING_PLACES.entries()) {
       const where = at[place] + k * TYPING_INSERTS;
-      const placed = await js<{ error?: string; around?: string; focused?: boolean }>(`window.__liveTyping.place(${q(id)}, ${where})`);
+      type LaidOut = { shown: number; lines: number; length: number };
+      /* A view laid out on screen: lines drawn, and some but not all of the note in view. A detached or zero-size view draws
+         nothing, so its measure has nothing to do: it would time less and pass. */
+      const laidOut = (v: LaidOut): boolean => v.lines > 0 && v.shown > 0 && v.shown < v.length;
+      const lines = (v: LaidOut): string => `${v.shown} characters in view over ${v.lines} drawn line${v.lines === 1 ? '' : 's'}`;
+      const placed = await js<{ error?: string; around?: string; focused?: boolean } & LaidOut>(`window.__liveTyping.place(${q(id)}, ${where})`);
       if (placed.error) throw new Error(placed.error);
       const around = expected.slice(Math.max(0, where - 16), where + 16);
       if (placed.around !== around) throw new Error(`${place}: the caret went to ${q(placed.around)}, not ${q(around)}`);
       if (!placed.focused) throw new Error(`${place}: the editor did not take the focus, so the caret's line would not show as it does to the operator`);
+      if (!laidOut(placed)) throw new Error(`${place}: the editor is not laid out (${lines(placed)} of ${placed.length}), so a keystroke would not be timed to its end`);
       await sleep(LIVE_TYPING_SETTLE_MS);
-      type Typed = { error?: string; start: number; ms: number[]; misses: CaretMiss[]; shown: number; focused: boolean; lines: number };
+      type Typed = { error?: string; start: number; ms: number[]; misses: CaretMiss[]; focused: boolean } & LaidOut;
       const r = await within(LIVE_TYPING_PLACE_MS, `typing at ${place}`, js<Typed>(`window.__liveTyping.type(${q(id)}, ${TYPING_INSERTS}, 'x')`));
       if (r.error) throw new Error(`${place}: ${r.error}`);
       expected = expected.slice(0, where) + typed + expected.slice(where);
@@ -1578,8 +1593,9 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
       const problems = typingProblems(place, r.ms, r.misses);
       if (r.start !== where) problems.push(`${place}: the typing began at ${r.start}, not where the caret was put (${where})`);
       if (!r.focused) problems.push(`${place}: the editor lost the focus while typing`);
+      if (!laidOut(r)) problems.push(`${place}: the editor was not laid out after typing (${lines(r)} of ${r.length})`);
       say(`${place} — ${r.ms.length} keystrokes: median ${med.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms; `
-        + `caret right after each: ${r.misses.length ? `no (${r.misses.length} off)` : 'yes'}; ${r.shown} characters in view over ${r.lines} drawn lines${problems.length ? ' — FAILED' : ' ✓'}`);
+        + `caret right after each: ${r.misses.length ? `no (${r.misses.length} off)` : 'yes'}; ${lines(r)}${problems.length ? ' — FAILED' : ' ✓'}`);
       bad.push(...problems);
       summary.push(`${place} median ${med.toFixed(2)} / p95 ${p95.toFixed(2)} ms`);
     }
@@ -1589,8 +1605,13 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
   } catch (e) {
     bad.push(`the gate could not run: ${String((e as Error)?.message ?? e)}`);
   } finally {
-    /* The tab closes whatever happened, and its save lands and lets go of the lease before the folder goes. */
-    if (id) { await within(5000, 'closing the note', js(`window.__liveTyping.close(${q(id)})`)).catch(() => null); await sleep(1500); }
+    /* The tab closes whatever happened, and its save lands and lets go of the lease before the folder goes: the lease is let
+       go once the save chain settles, so an empty lease folder means the save is done. A lease still there after the bound
+       is reported below. */
+    if (id) {
+      await within(5000, 'closing the note', js(`window.__liveTyping.close(${q(id)})`)).catch(() => null);
+      for (const end = Date.now() + LIVE_TYPING_LEASE_MS; Date.now() < end && fs.readdirSync(leases).some((f) => f.endsWith('.json'));) await sleep(50);
+    }
     await within(5000, 'restoring the page', js('(() => { if (window.__liveTyping) { OPENNOTESIN = window.__liveTyping.openWas; delete window.__liveTyping; } return true; })()')).catch(() => null);
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* reported below */ }
   }
@@ -4341,8 +4362,8 @@ app.whenReady().then(() => {
         const liveSyncOk = sync.status === 'ok' || (sync.status === 'skipped' && !SMOKE_STRICT);
         live = liveSyncOk;
       }
-      /* The Live Preview typing budget: a keystroke in a long note costs a frame at most. SKIPPED without a fixture, which
-         strict mode fails; like the safety gate, it decides `live`. */
+      /* The Live Preview typing budget: in a long note the median keystroke costs half a frame, the 95th percentile a frame.
+         SKIPPED without a fixture, which strict mode fails; like the safety gate, it decides `live`. */
       if (live) {
         const typing = await liveTypingSmoke(win).catch((e): SmokeTypingVerdict => ({ status: 'failed', detail: String(e?.message ?? e) }));
         if (typing.status === 'ok') console.log(`shell-smoke: live typing OK ✓ — ${typing.detail}`);

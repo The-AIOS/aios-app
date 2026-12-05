@@ -1,7 +1,8 @@
-/* Colours for code (RFC live-preview § 3.3): the tokens of a fenced block Live Preview renders (blocks.mjs) take the palette
-   of Reading's highlighted code, and nothing else does. Inline HTML, HTML blocks, HTML comments and link titles carry the
-   same syntax tags (a tag name, an attribute, a string, a comment), but they are not rendered yet, so they look exactly as
-   in Source: uncoloured (§ 4.4). So this is a highlighter of its own, run over those blocks only, not a global style. */
+/* Colours for code (RFC live-preview § 3.3): the tokens of a fenced block Live Preview renders (blocks.mjs) take the
+   .hljs hues Source and the chat view colour code with (Reading leaves code uncoloured), and nothing else does. Inline
+   HTML, HTML blocks, HTML comments and link titles carry the same syntax tags (a tag name, an attribute, a string, a
+   comment), but they are not rendered yet, so they look exactly as in Source: uncoloured (§ 4.4). So this is a
+   highlighter of its own, run over those blocks only, not a global style. */
 import { Decoration, ViewPlugin } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { highlightTree, tagHighlighter, tags as t } from '@lezer/highlight';

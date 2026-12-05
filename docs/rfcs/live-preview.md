@@ -82,7 +82,8 @@ Must render cleanly on day one:
 - inline code and fenced code blocks. Live Preview highlights a block in JavaScript, TypeScript, JSX, TSX, JSON,
   Python, CSS, HTML, YAML or shell with CodeMirror's own language packages, and shows any other as plain monospace
   text: highlight.js, which the App ships, turns a block of text into coloured HTML and cannot decorate the text
-  CodeMirror holds while it is edited. Reading shows code blocks uncoloured.
+  CodeMirror holds while it is edited. Reading shows code blocks uncoloured. Source colours the note's Markdown syntax
+  with highlight.js, not the language inside a block.
 - tables
 - **frontmatter** — shown as property chips until the cursor enters it, then raw YAML. *Author's call:* Live Preview
   shows **every** top-level property as a chip (Reading caps at 8 and drops nested YAML); a nested value shows as raw
@@ -181,11 +182,12 @@ is what makes the race common.
   characters of the SHA-256 of the real path; the framework is often reached through a symlink, so the real path is
   the only key both sides agree on. On macOS and Windows the path is normalised to Unicode NFC and then lowercased
   before it is hashed (their file systems ignore case, and a name may arrive in either Unicode form); on Linux it is
-  hashed unchanged. The lease is written when the note turns dirty. Its `until` moves to now + 3 s,
-  at most once a second, while the note stays dirty. The file is removed when the note is saved, the tab closes or the
-  App quits. A lease whose `pid` isn't running, or whose `until` has passed, is void, so a crash holds an agent back
-  for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the contract number, as it does for the
-  spawn inbox. Tests point it elsewhere with `AIOS_EDITING_DIR`.
+  hashed unchanged. The lease is written when the note turns dirty. Each edit while it stays dirty moves `until` to
+  now + 3 s, at most once a second; no timer does, so a dirty note with no edit for 3 s (its save waiting on a
+  question, or failed) lets agents through, and § 4.1's merge covers what they write. The file is removed when the
+  note is saved, the tab closes or the App quits. A lease whose `pid` isn't running, or whose `until` has passed, is
+  void, so a crash holds an agent back for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the
+  contract number, as it does for the spawn inbox. Tests point it elsewhere with `AIOS_EDITING_DIR`.
 - **Agents honour it** (a framework PR, in The-AIOS/aios):
   - a Claude Code `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` refuses a write to a leased note, and tells the
     agent: *"The operator is typing in this note. Wait a few seconds, read it again, then retry."*
@@ -196,7 +198,7 @@ is what makes the race common.
     and no editor can tell that from a deliberate deletion.
 - **A net for writers that don't check.** With nothing unsaved, the viewer shows an outside change in place (§ 4.1).
   One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, it takes
-  back any line that save added or changed (the line is missing, or there fewer times than the save left it), and it
+  back any line that save added or changed (the line is missing, or appears fewer times than the save left it), and it
   merges cleanly onto the text from before that save. That is the signature of a stale rewrite. The net also guards a
   save made within 3 s of the last one, or after such a change landed while the note had unsaved edits: if the disk
   is a stale rewrite of the last save, that save asks the same question instead of merging. A quick deliberate revert
