@@ -65,7 +65,7 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
-import { holdLease, releaseLease, releaseAll, createSenderLeases, leaseId } from './editingLease';   // RFC live-preview § 4.5
+import { holdLease, releaseLeaseId, releaseAll, createSenderLeases, leaseKey, leaseId } from './editingLease';   // RFC live-preview § 4.5
 import { soakNote, soakWrite, soakProblems, type EndTurn } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
 import { typingNote, typingProblems, median, percentile, TYPING_INSERTS, TYPING_PLACES, type CaretMiss } from './liveTypingCheck';   // the Live Preview typing budget (smoke)
 
@@ -2303,21 +2303,23 @@ ipcMain.handle('fs:watchFile', (e, p: string) => {
     return true;
   } catch { return false; }
 });
-/* RFC live-preview § 4.5: a note with unsaved changes holds an editing lease so agents wait. Only files the viewer may read. */
+/* RFC live-preview § 4.5: a note with unsaved changes holds an editing lease so agents wait. Only files the viewer may read.
+   Holders are counted per lease (the note's real path), so a pane that goes clean never removes the lease another pane,
+   holding the same note under another spelling, still needs. */
 const senderLeases = createSenderLeases();
 const leaseWatched = new Set<number>();
 ipcMain.handle('doc:lease', (e, p: string, dirty: boolean) => {
   const abs = resolveIn(String(p || ''));
   if (!abs) return;
   const id = e.sender.id;
-  if (!dirty) { if (senderLeases.release(id, abs)) releaseLease(abs); return; }
+  if (!dirty) { const key = leaseKey(abs); if (senderLeases.release(id, key, abs)) releaseLeaseId(key); return; }
   if (!leaseWatched.has(id)) {
     leaseWatched.add(id);
     /* a closed window releases only what it asked for; other windows' leases stay */
-    e.sender.once('destroyed', () => { leaseWatched.delete(id); for (const q of senderLeases.drop(id)) releaseLease(q); });
+    e.sender.once('destroyed', () => { leaseWatched.delete(id); for (const q of senderLeases.drop(id)) releaseLeaseId(q); });
   }
-  senderLeases.hold(id, abs);
-  holdLease(abs, Date.now());
+  const key = holdLease(abs, Date.now());
+  if (key) senderLeases.hold(id, key, abs);
 });
 app.on('will-quit', releaseAll);
 ipcMain.handle('fs:unwatchFile', (e, p: string) => {

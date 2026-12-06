@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { leaseId, holdLease, releaseLease, releaseAll, createSenderLeases, isLeaseLive, leaseDir } from '../main/editingLease';
+import { leaseId, leaseKey, holdLease, releaseLease, releaseAll, createSenderLeases, leaseDir } from '../main/editingLease';
 
 let dir = '';
 let work = '';
@@ -20,6 +20,7 @@ const note = (n = 'Note.md') => { const f = path.join(work, n); fs.writeFileSync
 test('the id is the first 16 hex of SHA-256 of the real path, lowercased on macOS and Windows', () => {
   assert.equal(leaseId('/Users/Test/aios/Note.md', 'darwin'), 'ee58c8d72f58c8c9');
   assert.equal(leaseId('/home/test/aios/Note.md', 'linux'), '1cb210784e7f85f1');
+  assert.equal(leaseId('C:\\Aios\\Note.md', 'win32'), 'dcad7871c9d6757a', 'the shared Windows vector');
   assert.equal(leaseId('C:\\Aios\\Note.md', 'win32'), leaseId('c:\\aios\\note.md', 'win32'));
   assert.notEqual(leaseId('/home/Test/a.md', 'linux'), leaseId('/home/test/a.md', 'linux'));
   assert.equal(leaseDir(), dir);
@@ -82,22 +83,69 @@ test('releasing a path this process did not write leaves that lease alone', () =
   assert.ok(fs.existsSync(other));
 });
 
-test('a closed window releases only its own paths; a shared path waits for its last holder', () => {
+test('a closed window releases only its own leases; a shared lease waits for its last holder', () => {
   const s = createSenderLeases();
-  s.hold(1, '/a'); s.hold(1, '/shared'); s.hold(2, '/b'); s.hold(2, '/shared');
-  assert.deepEqual(s.drop(1), ['/a']);
-  assert.equal(s.release(2, '/b'), true);
-  assert.equal(s.release(2, '/shared'), true);
+  s.hold(1, 'A', '/a'); s.hold(1, 'S', '/shared'); s.hold(2, 'B', '/b'); s.hold(2, 'S', '/shared');
+  assert.deepEqual(s.drop(1), ['A']);
+  assert.equal(s.release(2, 'B', '/b'), true);
+  assert.equal(s.release(2, 'S', '/shared'), true);
   assert.deepEqual(s.drop(2), []);
-  s.hold(3, '/c');
-  assert.equal(s.release(4, '/c'), false, 'a window that never held it does not release another\'s');
+  s.hold(3, 'C', '/c');
+  assert.equal(s.release(4, 'C', '/c'), false, 'a window that never held it does not release another\'s');
 });
 
-test('a dead pid or a passed until is void', () => {
-  const alive = (pid: number) => pid === 42;
-  assert.equal(isLeaseLive({ pid: 42, until: 2000 }, 1000, alive), true);
-  assert.equal(isLeaseLive({ pid: 43, until: 2000 }, 1000, alive), false);
-  assert.equal(isLeaseLive({ pid: 42, until: 1000 }, 1000, alive), false);
+test('one note open in two panes under two spellings stays leased while either is dirty', () => {
+  const f = note();
+  const link = path.join(work, 'link.md');
+  fs.symlinkSync(f, link);
+  const s = createSenderLeases();
+  const k1 = holdLease(f, 1000)!, k2 = holdLease(link, 1000)!;
+  assert.equal(k1, k2, 'both spellings are one lease');
+  s.hold(1, k1, f); s.hold(1, k2, link);   // the same window, two panes
+  assert.equal(leaseKey(link), k1);
+  assert.equal(s.release(1, leaseKey(link), link), false, 'the pane under the link went clean: the other still holds it');
+  assert.equal(s.release(1, leaseKey(f), f), true, 'the last pane went clean');
+  const byPath = createSenderLeases();   // negative control: keyed by the path as given, the first release lets go
+  byPath.hold(1, f, f); byPath.hold(1, link, link);
+  assert.equal(byPath.release(1, link, link), true);
+});
+
+/* Whether a lease is live is the agents' call (the framework's editing-lease hook, and its tests: dead pid, passed until,
+   odd values). The App only has to write what that check reads as live. */
+test('what the App writes is live by the agents\' rules: contract the integer 1, its own positive pid, until ahead by at most a minute', () => {
+  const f = note();
+  const now = Date.now();
+  holdLease(f, now);
+  const l = read(leaseId(f));
+  assert.equal(l.contract, 1); assert.ok(Number.isInteger(l.contract));
+  assert.ok(Number.isInteger(l.pid) && l.pid > 0); assert.equal(l.pid, process.pid);
+  assert.ok(l.until > now && l.until - now <= 60_000, String(l.until - now));
+  assert.equal(l.path, fs.realpathSync.native(f));
+});
+
+test('a keystroke inside the second costs no realpath and no hash: the throttle is checked first, by the path as given', () => {
+  const f = note();
+  const real = fs.realpathSync.native;
+  let calls = 0;
+  (fs.realpathSync as unknown as { native: typeof real }).native = ((p: fs.PathLike) => { calls++; return real(p); }) as typeof real;
+  try {
+    holdLease(f, 200_000);
+    for (let t = 200_050; t < 201_000; t += 50) holdLease(f, t);
+    assert.equal(calls, 1, 'one realpath for the write, none for the keystrokes after it');
+    holdLease(f, 201_000);
+    assert.equal(calls, 2, 'after a second it is resolved again and rewritten');
+    assert.equal(read(leaseId(f)).until, 204_000);
+  } finally {
+    (fs.realpathSync as unknown as { native: typeof real }).native = real;
+  }
+});
+
+test('a lease released inside the second is written again on the next edit', () => {
+  const f = note();
+  holdLease(f, 300_000);
+  releaseLease(f);
+  holdLease(f, 300_200);
+  assert.equal(read(leaseId(f)).until, 303_200);
 });
 
 test('the README carries the contract stamp', () => {
@@ -118,6 +166,8 @@ test('wiring: main registers doc:lease through resolveIn and releases on quit; p
   assert.match(main, /ipcMain\.handle\('doc:lease', \(e, p: string, dirty: boolean\) => \{[^}]*resolveIn\(/);
   assert.match(main, /app\.on\('will-quit', releaseAll\)/);
   assert.match(main, /senderLeases\.drop\(id\)/);
+  assert.match(main, /const key = holdLease\(abs, Date\.now\(\)\);\n\s*if \(key\) senderLeases\.hold\(id, key, abs\);/);
+  assert.match(main, /const key = leaseKey\(abs\); if \(senderLeases\.release\(id, key, abs\)\) releaseLeaseId\(key\);/);
   assert.match(pre, /docLease: \(p: string, dirty: boolean\)/);
   assert.match(app, /const setDirty = \(on\) => \{[^\n]*docLease\?\.\(file\.path, on\)/);
   assert.match(app, /paneObj\.dropLease = /);
