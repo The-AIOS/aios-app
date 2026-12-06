@@ -187,8 +187,28 @@ test('a pure revert of the save is stale', () => {
 test('a change that keeps the save\'s lines is not stale', () => {
   assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\nB\nmine\n'), false);
 });
-test('a rewrite that clashes with the save is not this net\'s', () => {
-  assert.equal(isStaleRewrite('a\n', 'a2\n', 'a3\n'), false);
+test('a rewrite of the very line the save changed is stale too: once the save landed, the ordinary question never asks', () => {
+  const before = 'A\nB\nC', saved = 'A\nB!\nC', disk = 'A\nB?\nC';
+  assert.equal(isStaleRewrite(before, saved, disk), true);
+  assert.equal(isStaleRewrite(before + '\n', saved + '\n', disk + '\n'), true, 'with a final newline');
+  assert.equal(isStaleRewrite('a\n', 'a2\n', 'a3\n'), true);
+  /* Why the net must catch it: with the saved text as base, the ordinary decision takes the rewrite as a plain edit. */
+  assert.deepEqual(decideSave(saved, saved, disk), { write: disk }, 'without the net the saved line is silently replaced');
+});
+test('the save\'s own echo is never stale, nor is a later write that keeps the save\'s line', () => {
+  assert.equal(isStaleRewrite('A\nB\nC\n', 'A\nB!\nC\n', 'A\nB!\nC\n'), false);
+  assert.equal(isStaleRewrite('A\nB\nC\n', 'A\nB!\nC\n', 'A\nB!\nC\nagent\n'), false);
+});
+test('"keep my changes" after a same-line stale rewrite keeps the operator\'s line', () => {
+  const d = decideSave('A\nB\nC\n', 'A\nB!\nC\n', 'A\nB?\nC\n', 'mine');   // the viewer asks from the pre-save text, prefer mine
+  assert.deepEqual(d, { write: 'A\nB!\nC\n' });
+});
+test('a same-line stale rewrite under unsaved edits asks instead of merging the writer\'s line over the save', () => {
+  const recent = { before: 'A\nB\nC\n', after: 'A\nB!\nC\n' };
+  const mine = 'TOP\nA\nB!\nC\n', disk = 'A\nB?\nC\n';
+  assert.deepEqual(decideSave(recent.after, mine, disk, undefined, recent), { conflict: true, stale: true });
+  assert.deepEqual(decideSave(recent.after, mine, disk), { write: 'TOP\nA\nB?\nC\n' }, 'negative control: without recent the save\'s line is lost');
+  assert.deepEqual(decideSave(recent.before, mine, disk, 'mine'), { write: mine }, '"keep mine" from the pre-save base keeps both of the operator\'s edits');
 });
 test('CRLF on disk compares in LF', () => {
   assert.equal(isStaleRewrite('a\nb\n', 'a\nb\nmine\n', 'a\r\nB\r\n'), true);
