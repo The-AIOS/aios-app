@@ -6748,11 +6748,10 @@ async function openViewer(p) {
   /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
      leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   paneObj.onDiskMaybeChanged = async () => {
-    if (paneObj.dirty || paneObj.asking || !editable) {
-      /* Unsaved edits: the next save merges this change. Remember that it landed inside the window, so that save still carries the net. */
-      if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true;
-      return;
-    }
+    /* A change inside the window marks the last save before any await: the operator may be typing now, or start during either
+       read below, and then the next save merges this change and may come after the window, so it must still carry the net. */
+    if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true;
+    if (paneObj.dirty || paneObj.asking || !editable) return;   // unsaved edits: the next save merges this change
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
     if (!f || typeof f.content !== 'string' || paneObj.dirty) return;
     if (f.content === base && (f.editable === false) === (file.editable === false)) return;   // nothing changed, not even whether it can be edited

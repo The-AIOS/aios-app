@@ -132,8 +132,8 @@ guarded('closing the tab or quitting saves an unsaved note, timer or not, and a 
   (s) => s.replace('if (!saveTimer && !paneObj.dirty) return;', 'if (!saveTimer) return;'));
 
 guarded('an open note that changed on disk reloads only when nothing is unsaved and no question is open', app,
-  (s) => /paneObj\.onDiskMaybeChanged = async \(\) => \{\n\s*if \(paneObj\.dirty \|\| paneObj\.asking/.test(s) && /p\.onDiskMaybeChanged\(\)/.test(s),
-  (s) => s.replace('if (paneObj.dirty || paneObj.asking || !editable) {', 'if (!editable) {'));
+  (s) => { const b = s.slice(s.indexOf('paneObj.onDiskMaybeChanged = async () => {')); const gate = b.indexOf('if (paneObj.dirty || paneObj.asking || !editable) return;'); return gate > 0 && gate < b.indexOf('await ') && /p\.onDiskMaybeChanged\(\)/.test(s); },
+  (s) => s.replace('if (paneObj.dirty || paneObj.asking || !editable) return;', 'if (!editable) return;'));
 
 test('a checkbox ticked in Rendered mode is counted on the text on screen and saves through the same path', () => {
   const box = app.slice(app.indexOf('// live task checkboxes'), app.indexOf('wrap.appendChild(md);', app.indexOf('// live task checkboxes')));
@@ -313,6 +313,35 @@ const dirtyEarly = (s: string): string => { const b = diskBody(s); return b.slic
 guarded('onDiskMaybeChanged marks lastSave when a change lands inside the window while dirty or asking, with no IPC', app,
   (s) => { const e = dirtyEarly(s); return /paneObj\.dirty \|\| paneObj\.asking/.test(e) && /Date\.now\(\) - lastSave\.at <= STALE_WINDOW_MS\) lastSave\.landed = true;/.test(e) && !/glassShell/.test(e); },
   (s) => s.replace('lastSave.landed = true;', ''));
+/* The window counts from landing on the clean path too: typing during either read returns early, so the mark comes first. */
+const markFirst = (s: string): string => s.replace(
+  '    if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true;\n    if (paneObj.dirty || paneObj.asking || !editable) return;',
+  '    if (paneObj.dirty || paneObj.asking || !editable) { if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true; return; }');
+guarded('onDiskMaybeChanged marks lastSave before the dirty check and before any await', app,
+  (s) => { const b = diskBody(s); const mark = b.indexOf('lastSave.landed = true;'), gate = b.indexOf('if (paneObj.dirty || paneObj.asking || !editable) return;'); return mark > 0 && mark < gate && gate < b.indexOf('await '); },
+  markFirst);
+/* Run the real onDiskMaybeChanged with the operator typing during one of its reads; the save must end up marked. */
+async function typedDuringRead(src: string, during: 'read' | 'stale'): Promise<unknown> {
+  const make = new Function('paneObj', 'window', 'file', 'STALE_WINDOW_MS', 'editable', 'showDiskRead', 'setDirty', 'askConflict', 'init',
+    `let lastSave = init; let base = file.content;\n${diskBody(src)}\n  };\nreturn { run: paneObj.onDiskMaybeChanged, last: () => lastSave };`);
+  const paneObj: { dirty: boolean; asking: boolean } = { dirty: false, asking: false };
+  const glassShell = {
+    fsRead: async () => { if (during === 'read') paneObj.dirty = true; return { content: 'a\nB\n', editable: true }; },
+    fsIsStaleRewrite: async () => { if (during === 'stale') paneObj.dirty = true; return false; },
+  };
+  const none = () => { throw new Error('the screen is the operator\'s: nothing may be shown or asked'); };
+  const h = make(paneObj, { glassShell }, { content: 'a\nb\nmine\n' }, 3000, true, none, none, none, { at: Date.now(), before: 'a\nb\n', after: 'a\nb\nmine\n' });
+  await h.run();
+  return (h.last() as { landed?: boolean } | null)?.landed;
+}
+test('typing during either read of a clean reload still marks the last save, so the next save carries the net', async () => {
+  assert.equal(await typedDuringRead(app, 'read'), true, 'typed during the disk read');
+  assert.equal(await typedDuringRead(app, 'stale'), true, 'typed during the stale-rewrite check');
+  const broken = markFirst(app);
+  assert.notEqual(broken, app, 'the negative control changed nothing');
+  assert.equal(await typedDuringRead(broken, 'read'), undefined, 'negative control: marking only on the dirty branch misses it');
+  assert.equal(await typedDuringRead(broken, 'stale'), undefined, 'negative control: marking only on the dirty branch misses it');
+});
 guarded('saveNow without a window check on recent is caught, and the stale branch uses the captured ls', app,
   (s) => { const b = viewerSave(s); return /staleRecent\(ls, Date\.now\(\)\)/.test(b) && /r\.conflict && r\.stale && ls\) \{ base = ls\.before;/.test(b) && !/base = lastSave\.before/.test(b); },
   (s) => s.replace('base = ls.before; lastSave = null; setDirty(true); void askConflict(\'viewer.conflict.staleBody\')', 'base = lastSave.before; lastSave = null; setDirty(true); void askConflict(\'viewer.conflict.staleBody\')'));
