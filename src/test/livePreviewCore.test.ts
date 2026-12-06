@@ -376,6 +376,19 @@ test('typing adds only what was typed: no input handler, no filter that writes',
   assert.equal(type(stock, '>'), '<div></div>', 'negative control: and it adds a closing tag nobody typed');
 });
 
+/* A file dropped from the desktop would be read and inserted by CodeMirror's own drop handler, then autosaved. */
+test('a file drop is declined; a text drop is left to the editor', async () => {
+  const { live } = await load();
+  const drop = (dataTransfer: unknown) => { const e = { dataTransfer, prevented: false, preventDefault() { e.prevented = true; } }; return { taken: live.declineFileDrop(e), prevented: e.prevented }; };
+  assert.deepEqual(drop({ files: [{ name: 'other.md' }], getData: () => '' }), { taken: true, prevented: true }, 'a file: declined, the browser default stopped too');
+  assert.deepEqual(drop({ files: [], getData: () => '/vault/note.md' }), { taken: false, prevented: false }, 'text (the explorer\'s path): inserted as before');
+  assert.deepEqual(drop(null), { taken: false, prevented: false });
+  const src = fs.readFileSync('editor/live/index.mjs', 'utf8');
+  const wired = (x: string) => /const fileDrops = EditorView\.domEventHandlers\(\{ drop: declineFileDrop \}\);/.test(x) && /keys\(save, step\),\n\s*fileDrops,/.test(x.slice(x.indexOf('function liveExtensions(')));
+  assert.ok(wired(src), 'every Live Preview editor carries it');
+  assert.equal(wired(src.replace('    fileDrops,\n', '')), false, 'negative control');
+});
+
 test('Enter is a plain line break and Backspace removes one character', async () => {
   const { st, view, md, cmd, live } = await load();
   /** The key run as the view runs it: the bindings for it in the order the editor's keymaps give them, until one handles it. */

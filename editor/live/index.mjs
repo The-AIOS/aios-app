@@ -96,6 +96,16 @@ const noteMarkdown = frontmatterAware(markdown({
   pasteURLAsLink: false,
 }));
 
+/* A file dropped from the desktop is declined: CodeMirror's own drop handler would read it and insert its whole text, and
+   autosave would write that into the note (§ 4.2: the editor adds only what the operator types). Source's textarea takes no
+   file drop either. Dropped text (the explorer drags a note's path as text/plain) still goes in. Runs before CodeMirror's. */
+export function declineFileDrop(e) {
+  if (!e.dataTransfer?.files?.length) return false;
+  e.preventDefault();
+  return true;
+}
+const fileDrops = EditorView.domEventHandlers({ drop: declineFileDrop });
+
 /** Everything the editor's state is built with, minus the viewer's hooks. `step(dir)` is ⌥↓/⌥↑'s. */
 function liveExtensions({ readOnly = false, save = () => {}, step = () => {} } = {}) {
   return [
@@ -106,6 +116,7 @@ function liveExtensions({ readOnly = false, save = () => {}, step = () => {} } =
     EditorState.readOnly.of(readOnly),
     EditorView.editable.of(!readOnly),
     keys(save, step),
+    fileDrops,
     livePreview,
     liveBlocks,
     codeColours,
