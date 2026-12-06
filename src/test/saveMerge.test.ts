@@ -139,9 +139,10 @@ guarded('closing the tab or quitting saves an unsaved note, timer or not, and a 
     && /if \(p\.flushSave\) p\.flushSave\(\);/.test(s.slice(s.indexOf('function closePane('), s.indexOf('function closePane(') + 400)) && /p\.flushSave\(true\)/.test(s); },
   (s) => s.replace('if (!saveTimer && !paneObj.dirty) return;', 'if (!saveTimer) return;'));
 
+const POST_READ_GATE = "if (!f || typeof f.content !== 'string' || paneObj.dirty || paneObj.asking || !editable) return;";
 guarded('an open note that changed on disk reloads only when nothing is unsaved and no question is open', app,
-  (s) => { const b = s.slice(s.indexOf('paneObj.onDiskMaybeChanged = async () => {')); const gate = b.indexOf('if (paneObj.dirty || paneObj.asking || !editable) return;'); return gate > 0 && gate < b.indexOf('await ') && /p\.onDiskMaybeChanged\(\)/.test(s); },
-  (s) => s.replace('if (paneObj.dirty || paneObj.asking || !editable) return;', 'if (!editable) return;'));
+  (s) => { const b = s.slice(s.indexOf('paneObj.onDiskMaybeChanged = async () => {')); const gate = b.indexOf(POST_READ_GATE); return gate > b.indexOf('await window.glassShell.fsRead(') && gate < b.indexOf('showDiskRead(f)') && /p\.onDiskMaybeChanged\(\)/.test(s); },
+  (s) => s.replace(POST_READ_GATE, "if (!f || typeof f.content !== 'string' || !editable) return;"));
 
 test('a checkbox ticked in Rendered mode is counted on the text on screen and saves through the same path', () => {
   const box = app.slice(app.indexOf('// live task checkboxes'), app.indexOf('wrap.appendChild(md);', app.indexOf('// live task checkboxes')));
@@ -318,15 +319,17 @@ guarded('staleRecent is the one place the window is applied, and a negative cont
   (s) => /ls\.landed \|\| now - ls\.at <= STALE_WINDOW_MS/.test(s) && !/<= 3000 \? \{ before/.test(s),
   (s) => s.replace('ls.landed || ', ''));
 const dirtyEarly = (s: string): string => { const b = diskBody(s); return b.slice(0, b.indexOf('const f = await')); };
-guarded('onDiskMaybeChanged marks lastSave when a change lands inside the window while dirty or asking, with no IPC', app,
-  (s) => { const e = dirtyEarly(s); return /paneObj\.dirty \|\| paneObj\.asking/.test(e) && /Date\.now\(\) - lastSave\.at <= STALE_WINDOW_MS\) lastSave\.landed = true;/.test(e) && !/glassShell/.test(e); },
-  (s) => s.replace('lastSave.landed = true;', ''));
-/* The window counts from landing on the clean path too: typing during either read returns early, so the mark comes first. */
-const markFirst = (s: string): string => s.replace(
-  '    if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true;\n    if (paneObj.dirty || paneObj.asking || !editable) return;',
-  '    if (paneObj.dirty || paneObj.asking || !editable) { if (lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS) lastSave.landed = true; return; }');
-guarded('onDiskMaybeChanged marks lastSave before the dirty check and before any await', app,
-  (s) => { const b = diskBody(s); const mark = b.indexOf('lastSave.landed = true;'), gate = b.indexOf('if (paneObj.dirty || paneObj.asking || !editable) return;'); return mark > 0 && mark < gate && gate < b.indexOf('await '); },
+const EARLY_GATE = 'if (!marked && (paneObj.dirty || paneObj.asking || !editable)) return;';
+guarded('outside the window, a change under unsaved edits or an open question returns at once, with no IPC', app,
+  (s) => { const e = dirtyEarly(s); return e.includes(EARLY_GATE) && /const marked = lastSave && Date\.now\(\) - lastSave\.at <= STALE_WINDOW_MS \? lastSave : null;/.test(e) && !/glassShell/.test(e); },
+  (s) => s.replace(EARLY_GATE, ''));
+/* The window counts from landing on the clean path too: typing during either read returns early, so the mark is set first,
+   and the read's verdict comes before any return. The negative control is the shape that missed it: a mark set only when the
+   note was already dirty on entry. */
+const markFirst = (s: string): string => s.replace('    if (marked) marked.landed = true;\n    ' + EARLY_GATE, '    if (paneObj.dirty || paneObj.asking || !editable) { if (marked) marked.landed = true; return; }')
+  .replace("    if (marked && f && typeof f.content === 'string') marked.landed = f.content !== base && f.content !== marked.after;\n", '');
+guarded('onDiskMaybeChanged marks lastSave before the dirty check and before any await, and the read decides it before any return', app,
+  (s) => { const b = diskBody(s); const mark = b.indexOf('marked.landed = true;'), gate = b.indexOf(EARLY_GATE), read = b.indexOf('await window.glassShell.fsRead('), verdict = b.indexOf('marked.landed = f.content !== base && f.content !== marked.after;'); return mark > 0 && mark < gate && gate < read && read < verdict && verdict < b.indexOf(POST_READ_GATE); },
   markFirst);
 /* Run the real onDiskMaybeChanged with the operator typing during one of its reads; the save must end up marked. */
 async function typedDuringRead(src: string, during: 'read' | 'stale'): Promise<unknown> {
@@ -452,4 +455,60 @@ test('fs:saveMerged end to end: a stale, unholdable rewrite asks as stale, and "
   assert.equal(kept.ok, true);
   assert.equal(fs.readFileSync(abs, 'utf8'), mine, 'the note holds the saved line and the typing');
   assert.ok(fs.readFileSync(String(kept.copy)).equals(rewrite), 'the rewrite is kept beside it, byte for byte');
+});
+
+/* The mark is the RFC's 3 s bound for dirty saves: only a change that lands within 3 s of the save, and that the screen has
+   not taken in, lets a later save carry the net. Run from the real source: onDiskMaybeChanged, staleRecent and the
+   decision, with a clock the test sets and a showDiskRead that takes the disk in as the real one does. */
+function watched(src: string, base: string, lastSave: { at: number; before: string; after: string }) {
+  const clock = { now: lastSave.at };
+  const pane = { dirty: false, asking: false };
+  let disk = base;
+  const asked: unknown[] = [];
+  const glassShell = { fsRead: async () => ({ content: disk, editable: true }), fsIsStaleRewrite: async (b: string, a: string, d: string) => isStaleRewrite(b, a, d) };
+  const window = src.slice(src.indexOf('const STALE_WINDOW_MS'), src.indexOf('const SEEN_AFTER_MS'));
+  const h = new Function('Date', 'paneObj', 'window', 'file', 'editable', 'setDirty', 'askConflict', 'init',
+    `${window}\nlet lastSave = init.lastSave; let base = init.base;\nfunction showDiskRead(f) { base = file.content = f.content; }\n${diskBody(src)}\n  };\n`
+    + 'return { run: paneObj.onDiskMaybeChanged, recent: () => staleRecent(lastSave, Date.now()), base: () => base };')(
+    { now: () => clock.now }, pane, { glassShell }, { content: base }, true, (on: boolean) => { pane.dirty = on; }, (k: unknown) => { asked.push(k); },
+    { base, lastSave: { ...lastSave } });
+  /** The disk changes at `t` (an agent, or the save's own write coming back) and the watcher calls the viewer. */
+  const write = async (t: number, text: string) => { clock.now = t; disk = text; await h.run(); };
+  /** The operator's next save at `t`: what it decides against the disk now. */
+  const save = (t: number, mine: string) => { clock.now = t; return decideSave(h.base(), mine, disk, undefined, h.recent()); };
+  return { pane, write, save, asked, base: h.base };
+}
+const S0 = '# d\n', S1 = '# d\n- [ ] call\n', S2 = '# d\n- [x] call\n';
+const saved = () => ({ at: 1000, before: S0, after: S1 });
+test('a change taken in by a clean reload no longer lets a later dirty save carry the net', async () => {
+  const w = watched(app, S1, saved());
+  await w.write(1300, S1);   // the save's own write coming back
+  await w.write(10_000, S2);   // later, an agent ticks the box; nothing unsaved, so the screen takes it in
+  assert.equal(w.base(), S2);
+  w.pane.dirty = true;   // the operator types
+  await w.write(20_000, S2 + '## Session\n');   // a writer that ignores the lease appends
+  assert.deepEqual(w.save(21_000, S2 + 'typing\n'), { write: S2 + '## Session\ntyping\n' }, 'both kept, no question');
+  assert.deepEqual(w.asked, []);
+});
+test('the save\'s own write coming back is no change, whether the note is clean or being typed in', async () => {
+  for (const typing of [false, true]) {
+    const w = watched(app, S1, saved());
+    if (typing) w.pane.dirty = true;   // typing again before the save's write came back
+    await w.write(1300, S1);
+    w.pane.dirty = true;
+    await w.write(20_000, S2);   // long after the window, an agent ticks the saved line
+    assert.deepEqual(w.save(21_000, S1 + 'typing\n'), { write: S2 + 'typing\n' }, `typing=${typing}: merged as any later change is`);
+  }
+});
+test('a stale rewrite that lands inside the window while the note is being typed in still makes the later save ask', async () => {
+  const w = watched(app, S1, saved());
+  w.pane.dirty = true;
+  await w.write(1300, S1);   // the save's own write coming back
+  await w.write(2500, S0);   // a writer puts back its copy from before the save, inside the window
+  assert.deepEqual(w.save(30_000, S1 + 'typing\n'), { conflict: true, stale: true }, 'the save, long after the window, still asks');
+  const late = watched(app, S1, saved());
+  late.pane.dirty = true;
+  await late.write(1300, S1);
+  await late.write(5000, S0);   // the same rewrite after the window: § 4.5's merge takes it, as the RFC says
+  assert.ok('write' in late.save(30_000, S1 + 'typing\n'));
 });
