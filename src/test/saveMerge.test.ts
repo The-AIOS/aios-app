@@ -403,7 +403,7 @@ test('fs:saveMerged: an unholdable disk under unsaved edits is asked about and l
   const n = unheldNote();
   const r = await save(n.abs, n.base, n.mine);
   assert.equal(r.ok, false); assert.equal(r.conflict, true); assert.equal(r.stale, false);
-  assert.ok(fs.readFileSync(n.abs).equals(NOT_UTF8), 'the note was written');
+  assert.ok(fs.readFileSync(n.abs).equals(NOT_UTF8), 'the note is left as it was, byte for byte');
   assert.deepEqual(others(n.dir), [], 'nothing is written beside it before the operator answers');
   const q = unheldNote();
   const quit = await save(q.abs, q.base, q.mine, undefined, true);
