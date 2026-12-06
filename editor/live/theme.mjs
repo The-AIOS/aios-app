@@ -4,7 +4,7 @@
 import { Compartment } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { tags as t } from '@lezer/highlight';
+import { styleTags, tags as t } from '@lezer/highlight';
 
 const look = EditorView.theme({
   '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'transparent', fontSize: 'calc(14.5px * var(--edzoom))' },
@@ -51,7 +51,12 @@ const look = EditorView.theme({
   '.cm-lp-find-cur': { backgroundColor: 'var(--find-cur)', color: 'var(--find-cur-ink)' },
 });
 
-/* Headings at Reading's sizes; the markup shown on the cursor's line is quiet. No code colours here: a global style would
+/* A setext heading (text underlined with === or ---) is not rendered yet: hide.mjs leaves its underline raw, so its text is not
+   sized as a heading either (§ 3.3: plain markdown, never half-rendered). The markdown parser tags it heading1 or heading2;
+   this rule for the same nodes is added after it, so it wins, and nothing below styles plain content. */
+export const setextPlain = { props: [styleTags({ 'SetextHeading1/... SetextHeading2/...': t.content })] };
+
+/* Headings at Reading's sizes (ATX ones: setext ones stay plain, above); the markup shown on the cursor's line is quiet. No code colours here: a global style would
    colour inline HTML, comments and link titles too, which are not rendered yet (code.mjs colours fenced code only). */
 const marks = HighlightStyle.define([
   { tag: t.heading1, fontSize: '1.65em', fontWeight: '700' },

@@ -619,6 +619,29 @@ test('frontmatter is not parsed as markdown', async () => {
   assert.equal(stale.name, 'HorizontalRule', 'negative control: the block parser alone keeps the stale rule');
 });
 
+/* § 3.3: a construct not rendered yet shows as plain markdown. A setext heading's underline stays raw, so its text is not
+   sized as a heading either. */
+test('a setext heading shows plain: its underline raw and its text not styled as a heading', async () => {
+  const { st, live, md, lang, hl, hide } = await loadBlocks();
+  const h = hl.tagHighlighter([{ tag: hl.tags.heading, class: 'h' }]);
+  const headed = (s: any, from: number, to: number) => {
+    const out: string[] = [];
+    hl.highlightTree(fullTree(lang, s), h, (a: number, b: number, cls: string) => { if (a < to && from < b) out.push(cls); });
+    return out;
+  };
+  for (const doc of ['Title\n=====\n\ntext\n', 'Sub\n---\n\ntext\n', '**Bold** title\n===\n']) {
+    const s = live.liveState(doc);
+    const end = doc.indexOf('\n');
+    assert.ok(namesIn(lang, s, 0, end).some((n) => /^SetextHeading[12]$/.test(n)), `${JSON.stringify(doc)} is a setext heading`);
+    assert.deepEqual(headed(s, 0, end), [], `${JSON.stringify(doc)}: its text is not styled as a heading`);
+    assert.deepEqual(hide.hiddenRanges(s, new Set()), [], `${JSON.stringify(doc)}: and nothing of it is hidden`);
+    const stock = st.EditorState.create({ doc, extensions: md.markdown({ base: md.markdownLanguage }) });
+    assert.ok(headed(stock, 0, end).includes('h'), 'negative control: plain markdown styles it as a heading');
+  }
+  const atx = live.liveState('# Title\n\ntext\n');
+  assert.ok(headed(atx, 2, 7).includes('h'), 'an ATX heading is still a heading');
+});
+
 test('frontmatter shows every property as a chip until the cursor enters it', async () => {
   const { live, view, blocks, fm } = await loadBlocks();
   const s = live.liveState(DAILY);

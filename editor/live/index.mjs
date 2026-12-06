@@ -15,7 +15,7 @@ import { frontmatterAware, frontmatterBlock } from './frontmatter.mjs';
 import { codeLanguage, liveBlocks } from './blocks.mjs';
 import { codeColours } from './code.mjs';
 import { linkClicks, linkSpans } from './links.mjs';
-import { liveTheme } from './theme.mjs';
+import { liveTheme, setextPlain } from './theme.mjs';
 import { changeMarks, changeNav } from './gutter.mjs';
 import { clearFind as clearFindSpec, findMarks, findStep } from './find.mjs';
 
@@ -89,7 +89,7 @@ const noteHtml = html({ matchClosingTags: false, autoCloseTags: false });
    language (blocks.mjs: only the parsers, so no language adds an input handler either). Pasting a URL stays a paste. */
 const noteMarkdown = frontmatterAware(markdown({
   base: markdownLanguage,
-  extensions: [frontmatterBlock, wikiLinks],
+  extensions: [frontmatterBlock, wikiLinks, setextPlain],
   codeLanguages: codeLanguage,
   htmlTagLanguage: noteHtml,
   addKeymap: false,
