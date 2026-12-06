@@ -25,15 +25,18 @@ export function leaseId(realPath: string, platform: NodeJS.Platform = process.pl
   return createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
-export function isLeaseLive(lease: { pid: number; until: number }, now: number, alive: (pid: number) => boolean): boolean {
-  return lease.until > now && alive(lease.pid);
-}
-
 const wrote = new Map<string, { dir: string; at: number }>();   // id -> where and when this process last wrote it
+/* path as given -> its lease id and that lease's last write: a keystroke inside the second costs a lookup, not a realpath and a hash */
+const heldAs = new Map<string, { dir: string; at: number; id: string }>();
 let readmeDir = '';
 
 function realOf(absPath: string): string {
   try { return fs.realpathSync.native(absPath); } catch { return absPath; }
+}
+
+/** The id of the lease a path is held under: its real path's. */
+export function leaseKey(absPath: string): string {
+  return leaseId(realOf(absPath));
 }
 
 function ensureReadme(dir: string): void {
@@ -46,13 +49,20 @@ function ensureReadme(dir: string): void {
   readmeDir = dir;
 }
 
-export function holdLease(absPath: string, now = Date.now()): void {
+/**
+ * Hold or renew the lease on a note (every edit while it is dirty asks). Returns the lease's id, or null when it could not be
+ * written. Throttled first, by the path as given, so most keystrokes cost a map lookup; then by id, so two spellings of one
+ * note still write it at most once a second.
+ */
+export function holdLease(absPath: string, now = Date.now()): string | null {
   try {
     const dir = leaseDir();
+    const seen = heldAs.get(absPath);
+    if (seen && seen.dir === dir && now - seen.at < REFRESH_MS && wrote.has(seen.id)) return seen.id;
     const real = realOf(absPath);
     const id = leaseId(real);
     const last = wrote.get(id);
-    if (last && last.dir === dir && now - last.at < REFRESH_MS) return;
+    if (last && last.dir === dir && now - last.at < REFRESH_MS) { heldAs.set(absPath, { dir, at: last.at, id }); return id; }
     fs.mkdirSync(dir, { recursive: true });
     ensureReadme(dir);
     const file = path.join(dir, `${id}.json`);
@@ -60,45 +70,59 @@ export function holdLease(absPath: string, now = Date.now()): void {
     fs.writeFileSync(tmp, JSON.stringify({ contract: LEASE_CONTRACT, path: real, pid: process.pid, until: now + LEASE_MS }));
     fs.renameSync(tmp, file);
     wrote.set(id, { dir, at: now });
-  } catch { /* a lease that cannot be written must never break saving */ }
+    heldAs.set(absPath, { dir, at: now, id });
+    return id;
+  } catch { return null; /* a lease that cannot be written must never break saving */ }
 }
 
 function remove(dir: string, id: string): void {
   try { fs.unlinkSync(path.join(dir, `${id}.json`)); } catch { /* already gone */ }
   wrote.delete(id);
+  for (const [p, h] of [...heldAs]) if (h.id === id) heldAs.delete(p);
+}
+
+/** Remove the lease with this id, if this process wrote it: someone else's lease is never ours to remove. */
+export function releaseLeaseId(id: string): void {
+  const mine = wrote.get(id);
+  if (mine) remove(mine.dir, id);
 }
 
 export function releaseLease(absPath: string): void {
-  try {
-    const id = leaseId(realOf(absPath));
-    const mine = wrote.get(id);
-    if (!mine) return;   // not written by this process: someone else's lease is never ours to remove
-    remove(mine.dir, id);
-  } catch { /* never throws */ }
+  try { releaseLeaseId(leaseKey(absPath)); } catch { /* never throws */ }
 }
 
 /**
- * Which windows hold which notes, so a closed window releases only its own leases. A note held by
- * two windows stays leased until the last of them lets go.
+ * Which windows hold which leases, and under which spellings of the note's path, so a closed window releases only its own
+ * leases, and one note open in two panes under two spellings (a symlink and its target) stays leased while either is dirty.
+ * Keyed by lease id (the real path's), so every spelling of one note is one lease.
  */
 export function createSenderLeases() {
-  const holders = new Map<string, Set<number>>();   // path -> sender ids
+  const holders = new Map<string, Map<number, Set<string>>>();   // lease id -> sender id -> paths as given
   return {
-    hold(senderId: number, p: string): void {
-      let set = holders.get(p);
-      if (!set) holders.set(p, (set = new Set()));
-      set.add(senderId);
+    hold(senderId: number, id: string, p: string): void {
+      let bySender = holders.get(id);
+      if (!bySender) holders.set(id, (bySender = new Map()));
+      let paths = bySender.get(senderId);
+      if (!paths) bySender.set(senderId, (paths = new Set()));
+      paths.add(p);
     },
-    /** True when no window holds the path any more, so its lease file may go. */
-    release(senderId: number, p: string): boolean {
-      const set = holders.get(p);
-      if (set) { set.delete(senderId); if (set.size) return false; holders.delete(p); }
+    /** True when nothing holds the lease any more, so its file may go. */
+    release(senderId: number, id: string, p: string): boolean {
+      const bySender = holders.get(id);
+      if (!bySender) return true;
+      const paths = bySender.get(senderId);
+      if (paths) { paths.delete(p); if (!paths.size) bySender.delete(senderId); }
+      if (bySender.size) return false;
+      holders.delete(id);
       return true;
     },
-    /** A window is gone: the paths that only it held. */
+    /** A window is gone: the lease ids that only it held. */
     drop(senderId: number): string[] {
       const out: string[] = [];
-      for (const p of [...holders.keys()]) if (holders.get(p)!.has(senderId) && this.release(senderId, p)) out.push(p);
+      for (const [id, bySender] of [...holders]) {
+        if (!bySender.delete(senderId)) continue;
+        if (!bySender.size) { holders.delete(id); out.push(id); }
+      }
       return out;
     },
   };
