@@ -14,6 +14,7 @@ const load = async () => ({
   lang: await cm('language'),
   live: await importEsm('editor/live/index.mjs'),
   blocks: await importEsm('editor/live/blocks.mjs'),
+  fm: await importEsm('editor/live/frontmatter.mjs'),
 });
 
 /** A seeded random number in [0, 1) (mulberry32). */
@@ -102,6 +103,64 @@ test('after random edits, the block field holds exactly what a rebuild from scra
     }
   }
   assert.equal(steps, 1500);
+});
+
+/* Line 1 is rarely picked above, so frontmatter is seldom created or destroyed there. Here every edit lands in the note's
+   first lines, and a third of them type or remove the `---` that opens it (or the one that closes it). */
+test('edits at the note\'s head create and destroy its frontmatter, and the block field still matches a rebuild', async () => {
+  const { lang, live, blocks, fm } = await load();
+  const HEAD = ['---\n', '---', '\n', 'title: t\n', 'x', ' ', '- ', '# ', '| a |\n', '```\n', '===\n'];
+  const hasFm = (st: any) => fm.frontmatterRange(st.doc.toString()) !== null;
+  let steps = 0, created = 0, destroyed = 0;
+  for (const seed of [21, 22, 23, 24]) {
+    const r = rng(seed);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    let s = live.liveState(NOTE);
+    for (let i = 0; i < 200; i++) {
+      const head = s.doc.line(Math.min(s.doc.lines, 8)).to;   // the first eight lines
+      const pos = Math.floor(r() * (head + 1));
+      const roll = r();
+      let what: string;
+      let spec: any;
+      if (roll < 0.2) {
+        spec = s.doc.sliceString(0, 4) === '---\n' ? { changes: { from: 0, to: 4 } } : { changes: { from: 0, insert: '---\n' } };
+        what = spec.changes.insert ? 'type the opening ---' : 'remove the opening ---';
+      } else if (roll < 0.33) {
+        let close = 0;
+        for (let n = 2; n <= Math.min(s.doc.lines, 8) && !close; n++) if (s.doc.line(n).text === '---') close = n;
+        const line = s.doc.line(close || Math.min(s.doc.lines, 2 + Math.floor(r() * 4)));
+        spec = close ? { changes: { from: line.from, to: Math.min(s.doc.length, line.to + 1) } } : { changes: { from: line.from, insert: '---\n' } };
+        what = close ? `remove the closing --- on line ${close}` : `type a closing --- on line ${line.number}`;
+      } else if (roll < 0.63) {
+        const ins = pick(HEAD);
+        spec = { changes: { from: pos, insert: ins }, selection: { anchor: pos + ins.length } };
+        what = `insert ${JSON.stringify(ins)} at ${pos}`;
+      } else if (roll < 0.8) {
+        const to = Math.min(s.doc.length, pos + Math.floor(r() * 12));
+        spec = { changes: { from: pos, to } };
+        what = `delete ${pos}-${to}`;
+      } else if (roll < 0.95) {
+        spec = { selection: { anchor: pos }, effects: blocks.focusEffect.of(r() < 0.8) };
+        what = `the cursor to ${pos}`;
+      } else {
+        lang.ensureSyntaxTree(s, s.doc.length, 5000);
+        spec = {};
+        what = 'the parse catches up';
+      }
+      const had = hasFm(s);
+      s = s.update(spec).state;
+      if (!had && hasFm(s)) created++;
+      if (had && !hasFm(s)) destroyed++;
+      const v = blocks.blocksValue(s);
+      const full = blocks.decorate(s, v.focused);
+      const where = `seed ${seed}, step ${i}: ${what}`;
+      assert.deepEqual(flat(v.decorations, s.doc.length), flat(full.decorations, s.doc.length), where);
+      assert.deepEqual(v.code, full.code, where);
+      steps++;
+    }
+  }
+  assert.equal(steps, 800);
+  assert.ok(created >= 10 && destroyed >= 10, `frontmatter created ${created} times and destroyed ${destroyed} times`);
 });
 
 test('a keystroke away from a table keeps that table\'s widget, rather than a copy built again', async () => {
