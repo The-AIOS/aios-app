@@ -14467,10 +14467,10 @@ function openSettingsTab() {
     };
     const eh = document.createElement('div'); eh.className = 'ttitle'; eh.textContent = t('settings.explorer'); wrap.appendChild(eh);
 
-    // "Open files in" (Glass cog parity): which mode a note opens in by default
+    // "Open files in" (Glass cog parity): which mode a note opens in by default, named with the viewer buttons' own strings
     const openSel = document.createElement('select');
     openSel.className = 'tinput';
-    for (const [l, v] of [[t('openNotesIn.rendered'), 'rendered'], [t('openNotesIn.live'), 'live'], [t('openNotesIn.source'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
+    for (const [l, v] of [[t('viewer.rendered'), 'rendered'], [t('viewer.live'), 'live'], [t('viewer.edit'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
     openSel.value = cfg.openNotesIn || 'rendered';
     openSel.addEventListener('change', async () => { await window.glassShell.setSetting('openNotesIn', openSel.value); OPENNOTESIN = openSel.value; toast(t('settings.saved')); });
     row(wrap, t('settings.openNotesIn'), openSel, t('settings.openNotesInHint'));

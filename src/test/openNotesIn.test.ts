@@ -76,16 +76,23 @@ test('setSetting refuses other values', () => {
   assert.ok(main.indexOf("key === 'openNotesIn' && value") < main.indexOf('aios.setShellSetting(key, value);'), 'the guard runs before the write');
 });
 
-test('the Settings select offers all three', () => {
+test('the Settings select offers all three, named as the viewer\'s buttons name them', () => {
   const app = fs.readFileSync('renderer/app.js', 'latin1');
-  const opts = "[[t('openNotesIn.rendered'), 'rendered'], [t('openNotesIn.live'), 'live'], [t('openNotesIn.source'), 'source']]";
-  assert.ok(app.includes(opts), 'Reading, Live Preview, Edit, in that order');
-  assert.equal(app.includes(opts.replace("[t('openNotesIn.live'), 'live'], ", '')), false, 'negative control');
+  const opts = "[[t('viewer.rendered'), 'rendered'], [t('viewer.live'), 'live'], [t('viewer.edit'), 'source']]";
+  assert.ok(app.includes(opts), 'Rendered, Live Preview, Edit, in that order, with the buttons\' own strings');
+  assert.equal(app.includes(opts.replace("[t('viewer.live'), 'live'], ", '')), false, 'negative control');
+  const buttons = /const bR = mk\(t\('viewer\.rendered'\), 'rendered'[^\n]*\n\s*const bL = [^\n]*mk\(t\('viewer\.live'\), 'live'[^\n]*\n\s*const bS = mk\(t\('viewer\.edit'\), 'source'/;
+  assert.match(app, buttons, 'the buttons use the same three strings');
+  /* The hint names the modes by those same names, in every locale, and no locale keeps a second set of names. */
   for (const loc of ['en', 'es', 'pt-br', 'el', 'fr']) {
     const b = JSON.parse(fs.readFileSync(`src/i18n/locales/${loc}.json`, 'utf8'));
-    assert.ok(String(b['openNotesIn.live'] || '').trim(), `${loc} has openNotesIn.live`);
+    for (const k of ['viewer.rendered', 'viewer.live', 'viewer.edit']) {
+      assert.ok(String(b[k] || '').trim(), `${loc} has ${k}`);
+      assert.ok(b['settings.openNotesInHint'].includes(b[k]), `${loc}: the hint names "${b[k]}"`);
+    }
+    assert.deepEqual(Object.keys(b).filter((k) => k.startsWith('openNotesIn.')), [], `${loc}: no second set of mode names`);
   }
-  assert.match(fs.readFileSync('renderer/i18n.js', 'utf8'), /"openNotesIn\.live"/, 'the generated bundle carries it');
+  assert.match(fs.readFileSync('renderer/i18n.js', 'utf8'), /"viewer\.live"/, 'the generated bundle carries them');
 });
 
 test('the viewer opens in the setting, narrowed by what the file can do', () => {
