@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen, webContents } from 'electron';
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
-import { decideSave, isStaleRewrite } from '../core/saveMerge';
+import { decideSaveOnDisk, isStaleRewrite } from '../core/saveMerge';
 import { holdable } from '../core/holdable';
 import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
@@ -2936,7 +2936,7 @@ ipcMain.handle('fs:write', (_e, relOrAbs: string, content: string) => {
 /* A save conflict's other version (#159), written beside the note as a NEW file named
    "<name> (conflict YYYY-MM-DD HH-MM)<ext>", so nothing anyone wrote is lost. Created exclusively ('wx'): it never
    overwrites a file, a numbered name is tried instead. The App never deletes it; the operator does. Returns its path. */
-function writeConflictCopy(abs: string, content: string): string | null {
+function writeConflictCopy(abs: string, content: string | Uint8Array): string | null {
   const ext = path.extname(abs);
   const stem = abs.slice(0, abs.length - ext.length);
   const d = new Date();
@@ -2955,23 +2955,25 @@ ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: 
 /* The viewer's save (#159): decided against the disk NOW, not the copy the editor read. `base` is the text the editor
    started from; if an agent changed the note since, both changes are merged, or nothing is written and the renderer asks.
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
-   from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
-   The plain fs:write stays for writers that own their file outright (the Designer). */
+   from the very bytes the merge reads (byte for byte, so bytes that are not UTF-8 survive in the copy), so an agent write
+   landing in between cannot fall between the copy and the note. A disk the editor cannot hold byte for byte is never merged
+   into without that answer (decideSaveOnDisk). The plain fs:write stays for writers that own their file outright (the Designer). */
 ipcMain.handle('fs:saveMerged', async (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown, recent?: unknown) => {
   if (SMOKE && smokeSaveHold) await smokeSaveHold(String(relOrAbs));   // the live sync smoke's save in flight; nothing below waits, so read, merge and write stay one step
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };
-  let disk: string | null = null;
-  try { disk = fs.readFileSync(abs, 'utf8'); } catch { disk = null; }
+  let bytes: Buffer | null = null;
+  try { bytes = fs.readFileSync(abs); } catch { bytes = null; }
   const keepMine = prefer === 'mine';
   const r = recent as { before?: unknown; after?: unknown } | null | undefined;
   const rec = r && typeof r.before === 'string' && typeof r.after === 'string' ? { before: r.before, after: r.after } : undefined;
-  const d = decideSave(base, mine, disk, keepMine ? 'mine' : undefined, rec);
+  const { decision: d, disk } = decideSaveOnDisk(base, mine, bytes, keepMine ? 'mine' : undefined, rec);
   /* Quitting, nobody is there to answer: on a conflict the operator's text is kept beside the note instead (never lost). */
   if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };
   let copy: string | null = null;
-  if (keepMine && disk !== null && disk !== base && disk !== d.write) {
-    copy = writeConflictCopy(abs, disk);
+  /* A disk that is not holdable is always copied: its text can equal the base or mine while its bytes do not. */
+  if (keepMine && bytes !== null && ((disk !== base && disk !== d.write) || !holdable(bytes).ok)) {
+    copy = writeConflictCopy(abs, bytes);
     if (!copy) return { ok: false };   // no copy, no decision: nothing is overwritten
   }
   try {
