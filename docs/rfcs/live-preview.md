@@ -146,12 +146,18 @@ list markers and table spacing are preserved exactly.
 Live Preview holds the text in LF, as Edit mode's textarea does, and main writes a note that is CRLF throughout back
 in CRLF (§ 4.1).
 
-**Files that can't be held byte-for-byte are not edited.** Still to build. *Author's call*, following from "losing
-text worst" and "the file changing on its own": today a note **mixing** CRLF and LF is saved in LF (`saveMerge.ts`),
-and `fs:read` decodes text as UTF-8, so invalid bytes become U+FFFD on the first save. On open, detect mixed line
-endings, or a decode that doesn't round-trip; such a file opens in **Reading, read-only in every mode** (checkbox
-toggle included), with a one-line notice saying why and offering *Reveal in Finder*. The same check protects Edit
-mode.
+**Files that can't be held byte-for-byte are not edited.** *Author's call*, following from "losing text worst" and
+"the file changing on its own": a note **mixing** CRLF and LF (or with a lone CR) would be saved in LF
+(`saveMerge.ts`), and bytes that aren't valid UTF-8 would become U+FFFD on the first save. `fs:read` checks the bytes
+it reads (`holdable.ts`: mixed or lone-CR line endings, or a decode that doesn't round-trip) and reports such a file
+as read-only. It is **read-only in every mode**, checkbox toggle included: a note with a Reading view opens in
+Reading, with the other mode buttons off and the reason as their tooltip; a file with no Reading view (a `.txt`, a
+`.json`) opens in a locked editor. A one-line notice under the header says why; the header's *Reveal* button is
+there as for every file. The check runs on open **and on every clean reload**, in both directions: an outside write
+that makes the note unholdable locks it, and one that makes it holdable again unlocks it. A note with unsaved
+changes whose disk turns unholdable is never merged into: its next save asks the conflict question (§ 4.1), "Use
+the version on disk" ends in the read-only view, and "Keep my changes" first copies the disk's bytes, unchanged,
+beside the note. The same check protects Edit mode.
 
 ### 4.3 No lag, no cursor jumps
 
