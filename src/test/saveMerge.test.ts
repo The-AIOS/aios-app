@@ -421,3 +421,31 @@ test('fs:saveMerged: "keep my changes" on an unholdable disk copies the disk byt
   assert.notEqual(broken, main, 'the negative control changed nothing');
   assert.equal((await run(broken)).copy.equals(NOT_UTF8), false, 'negative control: a copy from the decoded text loses the bytes');
 });
+
+/* A stale rewrite that is also unholdable is still flagged stale: the renderer asks from the text before the save, so "Keep my
+   changes" keeps the line the rewrite took back. */
+test('a stale rewrite with mixed line endings is still stale, and "keep my changes" keeps the saved line', () => {
+  const before = 'A\nB\nC\n', saved = 'A\nB!\nC\n', mine = 'TOP\nA\nB!\nC\n', recent = { before, after: saved };
+  const mixed = Buffer.from('A\r\nB\nC\n');
+  assert.deepEqual(decideSaveOnDisk(saved, mine, mixed, undefined, recent).decision, { conflict: true, stale: true });
+  assert.deepEqual(decideSaveOnDisk(saved, mine, Buffer.from('A\nB\nC\n'), undefined, recent).decision, { conflict: true, stale: true }, 'as the holdable rewrite is');
+  assert.deepEqual(decideSaveOnDisk(saved, mine, mixed, undefined).decision, { conflict: true }, 'without recent: the plain question');
+  assert.deepEqual(decideSaveOnDisk(saved, mine, Buffer.from('A\r\nB!\nC\nagent\n'), undefined, recent).decision, { conflict: true }, 'unholdable but keeping the saved line: the plain question');
+  assert.deepEqual(decideSaveOnDisk(before, mine, mixed, 'mine').decision, { write: mine }, '"keep my changes" from the pre-save base keeps B!');
+  assert.deepEqual(decideSaveOnDisk(saved, mine, mixed, 'mine').decision, { write: 'TOP\nA\nB\nC\n' }, 'negative control: from the post-save base it loses B!');
+});
+test('fs:saveMerged end to end: a stale, unholdable rewrite asks as stale, and "keep my changes" writes the saved line back', async () => {
+  const save = saveMergedFrom(main);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-unheld-'));
+  const abs = path.join(dir, 'note.md');
+  const before = 'A\nB\nC\n', saved = 'A\nB!\nC\n', mine = 'TOP\nA\nB!\nC\n';
+  const rewrite = Buffer.from('A\r\nB\nC\n');
+  fs.writeFileSync(abs, rewrite);   // the writer read the note before the save and wrote it back, with mixed endings
+  const asked = await save(abs, saved, mine, undefined, undefined, { before, after: saved });
+  assert.equal(asked.conflict, true); assert.equal(asked.stale, true, 'the renderer gets the stale question, so it asks from the pre-save base');
+  assert.ok(fs.readFileSync(abs).equals(rewrite), 'nothing written before the answer');
+  const kept = await save(abs, before, mine, 'mine');   // the renderer's "keep my changes": base = ls.before
+  assert.equal(kept.ok, true);
+  assert.equal(fs.readFileSync(abs, 'utf8'), mine, 'the note holds the saved line and the typing');
+  assert.ok(fs.readFileSync(String(kept.copy)).equals(rewrite), 'the rewrite is kept beside it, byte for byte');
+});
