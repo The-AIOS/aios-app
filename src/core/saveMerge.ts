@@ -142,7 +142,9 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
 export function decideSaveOnDisk(base: string, mine: string, bytes: Uint8Array | null, prefer?: 'mine', recent?: { before: string; after: string }): { decision: SaveDecision; disk: string | null } {
   if (bytes === null) return { decision: decideSave(base, mine, null, prefer, recent), disk: null };
   const disk = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');   // a BOM stays in the text, as fs:read keeps it
-  if (!prefer && !holdable(bytes).ok) return { decision: { conflict: true }, disk };
+  /* Still a stale rewrite when it is: the renderer then asks from the text before the save, so "Keep my changes" keeps the
+     saved line the rewrite took back (from the post-save base, the merge would apply that removal). */
+  if (!prefer && !holdable(bytes).ok) return { decision: recent && isStaleRewrite(recent.before, recent.after, disk) ? { conflict: true, stale: true } : { conflict: true }, disk };
   return { decision: decideSave(base, mine, disk, prefer, recent), disk };
 }
 
