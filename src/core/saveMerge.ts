@@ -132,10 +132,12 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
 
 /**
  * The net for a writer that does not check the disk (live-preview § 4.5): it read the note before the operator's save and
- * wrote its stale copy back right after. True when the disk's own changes still merge with the save cleanly (a clash is the
- * ordinary conflict question's, not this net's) AND the save added a line (a line inside a `before → saved` hunk) that the
- * disk holds fewer times than the saved text does. Counting occurrences, not membership, so a blank or repeated line the
- * save added is not hidden by copies the disk already has. (A plain "the merge differs from the disk" test is not used: a
+ * wrote its stale copy back right after. True when the save added a line (a line inside a `before → saved` hunk) that the
+ * disk holds fewer times than the saved text does, whether or not the disk's own change touches the same lines: once the save
+ * has landed, the base is the saved text, so a rewrite of the very line the save changed reads as a plain edit of the base
+ * and the ordinary conflict question never asks ("Keep mine" merges from `before`, mine winning the clash). Counting
+ * occurrences, not membership, so a blank or repeated line the save added is not hidden by copies the disk already has.
+ * The save's own echo (the disk equals the saved text) never matches. (A plain "the merge differs from the disk" test is not used: a
  * rewrite that kept the save's line merges with that line doubled only if it also changed a line next to the save's
  * insertion (the one right before or right after it); that is a different change on the same spot, not a stale copy, so it
  * is not flagged.)
@@ -144,7 +146,7 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
 export function isStaleRewrite(before: string, saved: string, disk: string): boolean {
   const b = lf(before), s = lf(saved), d = lf(disk);
   const hs = hunks(b.split('\n'), s.split('\n'));
-  if (!hs || !merge3(b, s, d).ok) return false;
+  if (!hs) return false;
   const count = (t: string): Map<string, number> => { const m = new Map<string, number>(); for (const l of t.split('\n')) m.set(l, (m.get(l) ?? 0) + 1); return m; };
   const inSaved = count(s), inDisk = count(d);
   return hs.some((h) => h.lines.some((l) => (inDisk.get(l) ?? 0) < (inSaved.get(l) ?? 0)));

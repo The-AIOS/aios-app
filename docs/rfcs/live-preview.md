@@ -197,9 +197,9 @@ is what makes the race common.
     writes. A rewrite that read the note before the operator's save would otherwise put the old text back after it,
     and no editor can tell that from a deliberate deletion.
 - **A net for writers that don't check.** With nothing unsaved, the viewer shows an outside change in place (§ 4.1).
-  One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, it takes
-  back any line that save added or changed (the line is missing, or appears fewer times than the save left it), and it
-  merges cleanly onto the text from before that save. That is the signature of a stale rewrite. The net also guards a
+  One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, and it takes
+  back any line that save added or changed (the line is missing, or appears fewer times than the save left it), even
+  when it also changed that same line itself. That is the signature of a stale rewrite. The net also guards a
   save made within 3 s of the last one, or after such a change landed while the note had unsaved edits: if the disk
   is a stale rewrite of the last save, that save asks the same question instead of merging. A quick deliberate revert
   (`git checkout`, a sync restore) matches it too, and costs the operator a click, never text.
