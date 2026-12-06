@@ -26,7 +26,7 @@ Read [The-AIOS/aios → CONTRIBUTING.md](https://github.com/The-AIOS/aios/blob/m
 
 ## Commands
 - `npm start` — compile + launch
-- `npm run smoke` — SIX gates: window · pty · state · workbench · pulse · theme (also run against the packaged app)
+- `npm run smoke` — a fast group under one 25 s ceiling (window · pty · state · workbench · panel · theme · setup and viewer · chrome · update pill · shortcuts · animations · row actions · settings rebuild · header · restore · idle · boards · no renderer errors), then, if those pass, chat assets, and after it the Live Preview chain (editor bundle · live parity · live sync · live typing, each only after the one before passes) and chat view. Live sync and live typing need a fixture (`GLASS_FRAMEWORK_PATH`) and skip without one; `AIOS_SMOKE_STRICT=1` fails a skip (also run against the packaged app)
 - `npm test` — unit suite over a fixture vault
 - `npm run dist` — unsigned arm64 `.dmg`
 - `npm run sync-core` — refresh the shared pure core from aios-glass

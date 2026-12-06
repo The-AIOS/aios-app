@@ -78,7 +78,11 @@ Must render cleanly on day one:
 - headings (ATX `#`…`######`), bold, italic, strikethrough
 - bullet / numbered lists, nested; **task checkboxes** — clickable, toggling `[ ]`↔`[x]` in the text
 - links and **`[[wikilinks]]`** (incl. `[[target|alias]]`, `[[target#heading]]`) — clickable, opening the note exactly
-  as Reading does today (`glassShell.resolveNote`); clicking must not also place the cursor in a way that edits
+  as Reading does today (`glassShell.resolveNote`); clicking must not also place the cursor in a way that edits.
+  In Live Preview a plain click on an `http(s)` link (inline, `<autolink>` or bare) opens it in the browser, and a link
+  with any other scheme opens nothing; Reading ignores clicks on URL links. A click with a modifier key, or on the
+  cursor's own line (where the markdown shows raw), is the editor's, as on any text; so to put the cursor inside a
+  link's text, click elsewhere on its line first
 - inline code and fenced code blocks. Live Preview highlights a block in JavaScript, TypeScript, JSX, TSX, JSON,
   Python, CSS, HTML, YAML or shell with CodeMirror's own language packages, and shows any other as plain monospace
   text: highlight.js, which the App ships, turns a block of text into coloured HTML and cannot decorate the text
@@ -90,7 +94,8 @@ Must render cleanly on day one:
   text inside its chip. Hiding content you can edit is worse than a busier header. Reading's chips are unchanged.
 
 Second wave (not day one): callouts (`> [!note]`), embedded images (`![[x.png]]`, `![](x.png)`), horizontal rules,
-blockquote styling beyond plain, footnotes, HTML blocks, math.
+blockquote styling beyond plain, footnotes, HTML blocks, math, setext headings (text underlined with `===` or `---`,
+shown as plain text with its underline until then).
 
 **Rule for anything not yet handled: show it as plain markdown.** Never a half-rendered or flickering state. An
 unsupported construct looks exactly like Source.
