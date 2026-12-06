@@ -14,20 +14,26 @@ import * as fs from 'node:fs';
 import { importEsm } from './helpers/esm';
 
 const cm = (pkg: string) => importEsm(`node_modules/@codemirror/${pkg}/dist/index.js`);
-const load = async () => ({
-  st: await cm('state'),
-  view: await cm('view'),
-  cmd: await cm('commands'),
-  md: await cm('lang-markdown'),
-  live: await importEsm('editor/live/index.mjs'),
-  hide: await importEsm('editor/live/hide.mjs'),
-  ext: await importEsm('editor/live/external.mjs'),
-  tasks: await importEsm('editor/live/tasks.mjs'),
-});
+const load = async () => {
+  const lang = await cm('language');
+  const live = await importEsm('editor/live/index.mjs');
+  return {
+    st: await cm('state'),
+    view: await cm('view'),
+    cmd: await cm('commands'),
+    md: await cm('lang-markdown'),
+    lang,
+    /* liveState as the tests read it: its whole document parsed (settled, below), so no test reads ranges or decorations
+       from a first parse that the machine's load cut short. */
+    live: { ...live, liveState: (doc: string, opts?: unknown) => settled(lang, live.liveState(doc, opts)) },
+    hide: await importEsm('editor/live/hide.mjs'),
+    ext: await importEsm('editor/live/external.mjs'),
+    tasks: await importEsm('editor/live/tasks.mjs'),
+  };
+};
 /** What renders beyond inline markup (§ 3.3): wikilinks, frontmatter, tables, fenced code, and link clicks. */
 const loadBlocks = async () => ({
   ...(await load()),
-  lang: await cm('language'),
   js: await cm('lang-javascript'),
   html: await cm('lang-html'),
   hl: await importEsm('node_modules/@lezer/highlight/dist/index.js'),
@@ -39,6 +45,11 @@ const loadBlocks = async () => ({
 
 /** The whole syntax tree of `s`, parsed to the end (a state with no view parses only its start on creation). */
 const fullTree = (lang: any, s: any) => lang.ensureSyntaxTree(s, s.doc.length, 5000);
+/** `s` with its whole document parsed, as a view's parse loop leaves it on screen. A state built without a view parses only
+    what fits in CodeMirror's 20 ms budget (on creation and after each change), which on a loaded machine can stop after the
+    first lines; syntaxTree(state) and the block field keep that tree, so ranges read from it came back short. fullTree
+    finishes the parse in place, and the next transaction carries the whole tree into the state and the block field. */
+const settled = (lang: any, s: any) => { fullTree(lang, s); return s.update({}).state; };
 /** The node names in [from, to] of `s`'s tree, outermost first. */
 const namesIn = (lang: any, s: any, from: number, to: number) => {
   const out: string[] = [];
@@ -247,6 +258,21 @@ test('bullets become one list range and keep their indentation', async () => {
   const tasks = r.filter((x: { kind: string }) => x.kind === 'task');
   assert.deepEqual(texts(doc, tasks), ['- [ ]', '[x]'], 'a bullet task becomes its box; a numbered one keeps its number');
   assert.equal(shown(doc, r).split('\n')[3], '1. d', 'numbered markers stay');
+});
+
+test('a first parse cut short by a loaded machine: ranges read once the state is settled are whole', async () => {
+  const { lang, hide } = await load();
+  const editor = await importEsm('editor/live/index.mjs');   // the editor's own liveState, not load()'s settled one
+  const doc = '- a\n  - b\n    * c\n1. d\n- [ ] e\n1. [x] f\n\nend';
+  const clock = Date.now;
+  let t = clock();
+  Date.now = () => (t += 1000);   // each clock read a second later: CodeMirror's 20 ms parse budget runs out at once
+  let s: any;
+  try { s = editor.liveState(doc); } finally { Date.now = clock; }
+  const tasks = (st: any) => texts(doc, hide.hiddenRanges(st, new Set([8])).filter((x: { kind: string }) => x.kind === 'task'));
+  assert.ok(lang.syntaxTree(s).length < doc.length, 'the first tree stops short of the end, as it did under load');
+  assert.deepEqual(tasks(s), [], 'negative control: read from that tree, the tasks are missing (the flaky failure)');
+  assert.deepEqual(tasks(settled(lang, s)), ['- [ ]', '[x]'], 'settled, they are all there');
 });
 
 test('unknown constructs are untouched', async () => {
@@ -610,7 +636,7 @@ test('frontmatter shows every property as a chip until the cursor enters it', as
 });
 
 test('a table off the cursor becomes one widget and its source is untouched', async () => {
-  const { live, view, blocks, hide } = await loadBlocks();
+  const { live, view, blocks, hide, lang } = await loadBlocks();
   const doc = 'Before\n\n' + TABLE + '\nAfter\n';
   const from = doc.indexOf('| Item'), to = from + TABLE.length - 1;
   const s = focusedAt(blocks, live.liveState(doc), doc.length);
@@ -627,7 +653,7 @@ test('a table off the cursor becomes one widget and its source is untouched', as
   assert.equal(s.doc.toString(), doc, 'its source is untouched');
   assert.deepEqual(hide.hiddenRanges(s, hide.activeLinesOf(s), [{ from, to }]), [], 'and nothing inside it is hidden inline');
   const typed = s.update({ changes: { from: 0, insert: 'Z' }, userEvent: 'input.type' }).state;
-  const back = typed.update({ changes: { from: 0, to: 1 }, userEvent: 'delete.backward' }).state;
+  const back = settled(lang, typed.update({ changes: { from: 0, to: 1 }, userEvent: 'delete.backward' }).state);
   assert.equal(back.doc.toString(), doc, 'an edit beside it undone leaves the text byte-identical');
   const [again] = blockDecos(view, back).filter((d) => d.spec.widget);
   assert.ok(again.spec.widget.eq(w.spec.widget), 'and the same table, so its DOM is kept');
@@ -696,7 +722,7 @@ test('a fenced block hides its fences off the block and keeps its body editable'
   const inBody = focusedAt(blocks, s, body);
   assert.deepEqual(replaced(view, inBody), [], 'the cursor in the body: both fences show, so Up and Down reach them');
   assert.equal(blockDecos(view, inBody).filter((d) => d.spec.class === 'cm-lp-code').length, 3, 'and the block still looks like code');
-  const typed = inBody.update({ changes: { from: body, insert: 'Z' }, selection: { anchor: body + 1 }, userEvent: 'input.type' }).state;
+  const typed = settled(lang, inBody.update({ changes: { from: body, insert: 'Z' }, selection: { anchor: body + 1 }, userEvent: 'input.type' }).state);
   assert.equal(typed.doc.sliceString(body, body + 6), 'Zconst', 'typing in the body edits it');
   assert.deepEqual(replaced(view, typed), [], 'with the fences still shown');
   const back = typed.update({ changes: { from: body, to: body + 1 }, userEvent: 'delete.backward' }).state;
