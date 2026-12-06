@@ -194,11 +194,14 @@ is what makes the race common.
 - **A net for writers that don't check.** With nothing unsaved, the viewer shows an outside change in place (§ 4.1).
   One shape gets the conflict question instead: the change lands within about 3 s of the App's own save, and it takes
   back any line that save added or changed (the line is missing, or appears fewer times than the save left it), even
-  when it also changed that same line itself. That is the signature of a stale rewrite. The net also guards a
-  save made within 3 s of the last one, or after a change landed within those 3 s (the window counts from when the
-  change lands, whether or not the operator is typing then): if the disk is a stale rewrite of the last save, that save
-  asks the same question instead of merging. A quick deliberate revert
-  (`git checkout`, a sync restore) matches it too, and costs the operator a click, never text.
+  when it also changed that same line itself. That is the signature of a stale rewrite. The net also guards the
+  next save, while the note has unsaved edits, in two cases: it comes within 3 s of the last save, or a change landed
+  within those 3 s and the screen has not taken it in since. The window counts from when the change lands, typed in or
+  not; the App's own save coming back from disk is not a change, and a change a clean reload shows in place has been
+  taken in. If the disk is then a stale rewrite of the last save, that save asks the same question instead of merging
+  (even when the rewrite also left bytes the editor can't hold, § 4.2). A change that lands after the 3 s is merged
+  by § 4.1 like any other. A quick deliberate revert (`git checkout`, a sync restore) matches it too, and costs the
+  operator a click, never text.
 - **What it can't stop:** Obsidian, sync clients, `git pull`, or a shell command an agent runs. They write whenever
   they like, which is why § 4.1's merge stays.
 - **The other direction needs no lock.** An agent's write takes milliseconds, and the viewer takes it in without
