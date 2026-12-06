@@ -6,7 +6,11 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { merge3, decideSave, isStaleRewrite, type SaveDecision } from '../core/saveMerge';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as ts from 'typescript';
+import { merge3, decideSave, decideSaveOnDisk, isStaleRewrite, type SaveDecision } from '../core/saveMerge';
+import { holdable } from '../core/holdable';
 
 const note = ['# 2026-11-13', '', '## Today', '- [ ] ship 0.15.2', '', '## Agents can handle', '- 🤖 ingest', ''].join('\n');
 
@@ -92,7 +96,7 @@ function guarded(name: string, src: string, check: (s: string) => boolean, break
 }
 
 guarded('main reads the disk and decides BEFORE writing; a conflict writes nothing', main,
-  (s) => { const h = handlerOf(s, 'fs:saveMerged'); const read = h.indexOf('readFileSync(abs'), dec = h.indexOf('decideSave(base, mine, disk'), conf = h.indexOf("if ('conflict' in d) return"), write = h.indexOf('writeFileSync(tmp'); return read > 0 && read < dec && dec < conf && conf < write; },
+  (s) => { const h = handlerOf(s, 'fs:saveMerged'); const read = h.indexOf('readFileSync(abs'), dec = h.indexOf('decideSaveOnDisk(base, mine, bytes'), conf = h.indexOf("if ('conflict' in d) return"), write = h.indexOf('writeFileSync(tmp'); return read > 0 && read < dec && dec < conf && conf < write; },
   (s) => s.replace("if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };", ''));
 
 guarded('the viewer saves through fs:saveMerged with its base, never with a plain write to the note', app,
@@ -104,7 +108,7 @@ guarded('a conflict copy is a NEW file: created exclusively, never over an exist
   (s) => s.replace("fs.writeFileSync(target, content, { flag: 'wx' })", 'fs.writeFileSync(target, content)'));
 
 guarded('"keep mine": main copies the disk\'s version beside the note in the same step, before writing, and a failed copy writes nothing (third pass #5)', main,
-  (s) => { const h = handlerOf(s, 'fs:saveMerged'); const cp = h.indexOf('copy = writeConflictCopy(abs, disk);'), stop = h.indexOf('if (!copy) return { ok: false };'), write = h.indexOf('writeFileSync(tmp'); return cp > 0 && cp < stop && stop < write; },
+  (s) => { const h = handlerOf(s, 'fs:saveMerged'); const cp = h.indexOf('copy = writeConflictCopy(abs, bytes);'), stop = h.indexOf('if (!copy) return { ok: false };'), write = h.indexOf('writeFileSync(tmp'); return cp > 0 && cp < stop && stop < write; },
   (s) => s.replace("    if (!copy) return { ok: false };   // no copy, no decision: nothing is overwritten\n", ''));
 
 guarded('"use the disk": the operator\'s text is copied beside the note before the screen takes the disk\'s version', app,
@@ -290,7 +294,7 @@ guarded('stale-under-edits wiring: flushSave passes recent when quitting', app,
   (s) => /fsSaveMerged\(file\.path, base, shownNow\(\), undefined, true, staleRecent\(lastSave, Date\.now\(\)\)\)/.test(s),
   (s) => s.replace(', undefined, true, staleRecent(lastSave, Date.now()))', ', undefined, true)'));
 guarded('main and preload pass recent through; a stale conflict says so', main,
-  (s) => { const h = handlerOf(s, 'fs:saveMerged'); return /keepOnConflict\?: unknown, recent\?: unknown/.test(h) && /decideSave\(base, mine, disk, keepMine \? 'mine' : undefined, rec\)/.test(h) && /stale: 'stale' in d/.test(h); },
+  (s) => { const h = handlerOf(s, 'fs:saveMerged'); return /keepOnConflict\?: unknown, recent\?: unknown/.test(h) && /decideSaveOnDisk\(base, mine, bytes, keepMine \? 'mine' : undefined, rec\)/.test(h) && /stale: 'stale' in d/.test(h); },
   (s) => s.replace("keepMine ? 'mine' : undefined, rec)", "keepMine ? 'mine' : undefined)"));
 guarded('preload forwards recent', fs.readFileSync('src/preload/preload.ts', 'utf8'),
   (s) => /fsSaveMerged: \(p: string, base: string, mine: string, prefer\?: 'mine', keepOnConflict\?: boolean, recent\?:[^)]*\)/.test(s) && s.includes("prefer, keepOnConflict, recent)"),
@@ -355,4 +359,65 @@ test('keep mine after a typed-since merge keeps the merged outside write', () =>
 test('merge3 doubles a line when the rewrite changed the line after the insertion too (comment is accurate)', () => {
   const r = merge3('a\nb\nc\nd\n', 'a\nb\nmine\nc\nd\n', 'a\nb\nmine\nC\nd\n');
   assert.ok(r.ok && r.text.split('mine').length === 3, JSON.stringify(r));
+});
+
+/* A dirty note whose disk turns unholdable (bytes that are not UTF-8, mixed line endings) asks instead of merging over it. */
+const NOT_UTF8 = Buffer.concat([Buffer.from('# Note\n\nline\n', 'utf8'), Buffer.from([0xff, 0xfe, 0x41]), Buffer.from(' agent\n', 'utf8')]);
+test('a disk with bytes that are not UTF-8 is a conflict, not a merge that writes U+FFFD over them', () => {
+  const base = '# Note\n\nline\n', mine = '# Note\n\nline mine\n';
+  assert.deepEqual(decideSaveOnDisk(base, mine, NOT_UTF8).decision, { conflict: true });
+  const naive = decideSave(base, mine, NOT_UTF8.toString('utf8'));
+  assert.ok('write' in naive && naive.write.includes('\uFFFD'), 'negative control: merging the decoded text writes U+FFFD');
+  const kept = decideSaveOnDisk(base, mine, NOT_UTF8, 'mine').decision;
+  assert.ok('write' in kept && kept.write.includes('line mine'), '"keep my changes" is the operator\'s choice, and it writes');
+  assert.deepEqual(decideSaveOnDisk(base, mine, Buffer.from('a\r\nb\n')).decision, { conflict: true }, 'mixed line endings ask too');
+  const fine = Buffer.from(base + 'agent\n');
+  assert.deepEqual(decideSaveOnDisk(base, mine, fine), { decision: decideSave(base, mine, base + 'agent\n'), disk: base + 'agent\n' }, 'a holdable disk decides as before');
+  assert.deepEqual(decideSaveOnDisk(base, mine, null), { decision: { write: mine }, disk: null });
+  assert.equal(decideSaveOnDisk(base, mine, Buffer.from('\uFEFF' + base)).disk, '\uFEFF' + base, 'a BOM stays in the text, as fs:read keeps it');
+});
+
+/* The handler itself, run from main's source on real files (its own module needs Electron). */
+function saveMergedFrom(src: string): (...a: unknown[]) => Promise<Record<string, unknown>> {
+  const from = (needle: string, end: string) => { const i = src.indexOf(needle); return src.slice(i, src.indexOf(end, i) + end.length); };
+  const code = from('function writeConflictCopy(', '\n}\n') + from("ipcMain.handle('fs:saveMerged'", '\n});\n');
+  const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+  let handler: ((...a: unknown[]) => Promise<Record<string, unknown>>) | null = null;
+  const ipcMain = { handle: (_ch: string, f: typeof handler) => { handler = f; } };
+  new Function('ipcMain', 'fs', 'path', 'resolveIn', 'SMOKE', 'smokeSaveHold', 'decideSaveOnDisk', 'holdable', js)(ipcMain, fs, path, (p: string) => p, false, null, decideSaveOnDisk, holdable);
+  return (...a) => handler!(null, ...a);
+}
+function unheldNote(): { dir: string; abs: string; base: string; mine: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unheld-'));
+  const abs = path.join(dir, 'note.md');
+  fs.writeFileSync(abs, NOT_UTF8);   // the editor read '# Note\n\nline\n'; an outside writer then appended bytes that are not UTF-8
+  return { dir, abs, base: '# Note\n\nline\n', mine: '# Note\n\nline mine\n' };
+}
+const others = (dir: string) => fs.readdirSync(dir).filter((f) => f !== 'note.md');
+test('fs:saveMerged: an unholdable disk under unsaved edits is asked about and left byte for byte', async () => {
+  const save = saveMergedFrom(main);
+  const n = unheldNote();
+  const r = await save(n.abs, n.base, n.mine);
+  assert.equal(r.ok, false); assert.equal(r.conflict, true); assert.equal(r.stale, false);
+  assert.ok(fs.readFileSync(n.abs).equals(NOT_UTF8), 'the note was written');
+  assert.deepEqual(others(n.dir), [], 'nothing is written beside it before the operator answers');
+  const q = unheldNote();
+  const quit = await save(q.abs, q.base, q.mine, undefined, true);
+  assert.ok(fs.readFileSync(q.abs).equals(NOT_UTF8), 'quitting: the note stays as it is');
+  assert.equal(fs.readFileSync(String(quit.copy), 'utf8'), q.mine, 'quitting: the operator\'s text is kept beside it');
+});
+test('fs:saveMerged: "keep my changes" on an unholdable disk copies the disk byte for byte, then writes', async () => {
+  const run = async (src: string) => {
+    const n = unheldNote();
+    const r = await save(src)(n.abs, n.base, n.mine, 'mine');
+    return { r, n, copy: fs.readFileSync(String(r.copy)) };
+  };
+  const save = (src: string) => saveMergedFrom(src);
+  const { r, n, copy } = await run(main);
+  assert.equal(r.ok, true);
+  assert.ok(copy.equals(NOT_UTF8), 'the copy holds the disk\'s exact bytes');
+  assert.ok(fs.readFileSync(n.abs, 'utf8').includes('line mine'));
+  const broken = main.replace('copy = writeConflictCopy(abs, bytes);', 'copy = writeConflictCopy(abs, disk as string);');
+  assert.notEqual(broken, main, 'the negative control changed nothing');
+  assert.equal((await run(broken)).copy.equals(NOT_UTF8), false, 'negative control: a copy from the decoded text loses the bytes');
 });

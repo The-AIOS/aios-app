@@ -12,6 +12,8 @@
  * Never a silent overwrite. Pure (no fs, no Electron) so a test can drive every case.
  */
 
+import { holdable } from './holdable';
+
 export type SaveDecision = { write: string } | { conflict: true; stale?: true };
 
 /** One change from base to another version: base lines [start, end) become `lines`. */
@@ -128,6 +130,20 @@ export function decideSave(base: string, mine: string, disk: string | null, pref
   if (recent && !prefer && isStaleRewrite(recent.before, recent.after, d)) return { conflict: true, stale: true };
   const r = merge3(b, m, d, prefer);
   return r.ok ? { write: out(r.text) } : { conflict: true };
+}
+
+/**
+ * decideSave on the disk's bytes as read (fs:saveMerged), with the text it decided on (the bytes decoded once). A disk the
+ * editor cannot hold byte for byte (an outside writer added bytes that are not UTF-8, or mixed the line endings, while the
+ * note had unsaved changes) is a conflict until the operator answers: merging would decode it, and write U+FFFD over those
+ * bytes, or LF over lines nobody here touched (RFC live-preview § 4.2). "Use the version on disk" then shows it read-only;
+ * "Keep my changes" (`prefer`) stays the operator's explicit choice, with the disk's bytes copied beside the note first.
+ */
+export function decideSaveOnDisk(base: string, mine: string, bytes: Uint8Array | null, prefer?: 'mine', recent?: { before: string; after: string }): { decision: SaveDecision; disk: string | null } {
+  if (bytes === null) return { decision: decideSave(base, mine, null, prefer, recent), disk: null };
+  const disk = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');   // a BOM stays in the text, as fs:read keeps it
+  if (!prefer && !holdable(bytes).ok) return { decision: { conflict: true }, disk };
+  return { decision: decideSave(base, mine, disk, prefer, recent), disk };
 }
 
 /**
