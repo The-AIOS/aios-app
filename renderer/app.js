@@ -6925,12 +6925,12 @@ async function openViewer(p) {
         ...changeStepper((dir) => editorRef?.stepChange?.(dir)),
         /* A link clicked off the cursor's line (RFC live-preview § 3.3): a wikilink opens its note exactly as Reading's does,
            a web link opens in the browser, and any other address does nothing. The editor keeps its cursor and its text. */
-        onOpenLink: async (target, kind) => {
+        onOpenLink: async (target, kind) => {   // the editor does not wait on it: a failed lookup or open is caught here
           if (kind === 'wiki') {
-            const hit = await window.glassShell.resolveNote(target);
+            const hit = await window.glassShell.resolveNote(target).catch(() => null);
             if (hit) void openViewer(hit);
             else toast(t('viewer.noNote', { name: target }));
-          } else if (kind === 'url' && /^https?:/i.test(target)) void window.glassShell.openExternal(target);
+          } else if (kind === 'url' && /^https?:/i.test(target)) void window.glassShell.openExternal(target).catch(() => null);
         },
       });
       editorRef.refreshGutter();

@@ -944,7 +944,7 @@ test('a link click in Live Preview opens the note or the page as Reading does', 
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   const v = viewerSource(app);
   const live = bodyOf(v, "if (mode === 'live') {", 1800);
-  const m = /onOpenLink: (async \(target, kind\) => \{[\s\S]*?\n {8}\}),/.exec(live);
+  const m = /onOpenLink: (async \(target, kind\) => \{[^\n]*[\s\S]*?\n {8}\}),/.exec(live);
   assert.ok(m, 'the live branch passes onOpenLink');
   const run = async (src: string, target: string, kind: string, hit: string | null = '/v/Daily Note.md') => {
     const calls: unknown[][] = [];
@@ -965,6 +965,22 @@ test('a link click in Live Preview opens the note or the page as Reading does', 
   const unguarded = src.replace(" && /^https?:/i.test(target)", '');
   assert.notEqual(unguarded, src);
   assert.deepEqual(await run(unguarded, 'javascript:alert(1)', 'url'), [['external', 'javascript:alert(1)']], 'negative control: without the scheme check it would open');
+  /* The editor does not wait on onOpenLink, so a rejected lookup or open must be caught inside it, never left unhandled. */
+  const failing = async (src: string, target: string, kind: string) => {
+    const calls: unknown[][] = [];
+    const win = { glassShell: { resolveNote: async () => { throw new Error('ipc gone'); }, openExternal: async () => { calls.push(['external']); throw new Error('ipc gone'); } } };
+    const fn = new Function('window', 'openViewer', 'toast', 't', `return ${src};`)(win, () => { calls.push(['open']); },
+      (msg: string) => { calls.push(['toast', msg]); }, (k: string, o: { name: string }) => `${k}:${o.name}`);
+    const outcome = await fn(target, kind).then(() => 'resolved', () => 'rejected');
+    await new Promise((r) => setImmediate(r));
+    return { outcome, calls };
+  };
+  assert.deepEqual(await failing(src, 'Daily Note', 'wiki'), { outcome: 'resolved', calls: [['toast', 'viewer.noNote:Daily Note']] }, 'a failed lookup is caught: the note is not found');
+  assert.deepEqual(await failing(src, 'https://example.com', 'url'), { outcome: 'resolved', calls: [['external']] }, 'a failed open is caught');
+  assert.match(src, /openExternal\(target\)\.catch\(/, 'the open, which nothing awaits, carries its own catch');
+  const uncaught = src.replace('resolveNote(target).catch(() => null)', 'resolveNote(target)');
+  assert.notEqual(uncaught, src);
+  assert.equal((await failing(uncaught, 'Daily Note', 'wiki')).outcome, 'rejected', 'negative control: without the catch the rejection escapes');
   const reading = bodyOf(v, "if (a.classList.contains('wikilink')) {", 300);
   assert.match(reading, /const hit = await window\.glassShell\.resolveNote\(a\.dataset\.target\);\s*if \(hit\) void openViewer\(hit\);\s*else toast\(t\('viewer\.noNote', \{ name: a\.dataset\.target \}\)\);/, 'the same three steps as Reading');
 
