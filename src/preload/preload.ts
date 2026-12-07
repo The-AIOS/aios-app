@@ -262,6 +262,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   accountsSwap: (email: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('accounts:swap', email),
   /* #430: the framework's rotation setting (where the watcher rotates, on or off). null: this framework has none. */
   rotationGet: (): Promise<unknown> => ipcRenderer.invoke('rotation:get'),
+  /** #313: whether the self-update session main asked for actually opened (the run is marked only then). */
+  pairRunOpened: (appVersion: string, opened: boolean): void => ipcRenderer.send('pair:opened', { appVersion, opened }),
   rotationSet: (change: { fiveHour?: number; sevenDay?: number; enabled?: boolean }): Promise<{ ok: boolean; setting: unknown; message: string }> => ipcRenderer.invoke('rotation:set', change),
   notesAdd: (name: string, note: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:add', name, note),
   notesDel: (name: string, index: number): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:del', name, index),
