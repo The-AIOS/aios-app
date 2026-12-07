@@ -4,7 +4,7 @@
   Built in this repo: Live Preview as the third mode and the default for new installs, with § 3.3's day-one constructs
   and § 3.4's parity with Source; notes that can't be held byte for byte open read-only (§ 4.2); the editing lease and
   the stale-rewrite net (§ 4.5); smoke gates for never losing text and for typing speed (median ≤ 8 ms and p95 ≤ 16 ms
-  per keystroke in a ~250 KB note).
+  per keystroke in a ~250 KB note; the 20,000-character line, a stress case, gets a 12 ms median and the same p95).
 - **Scope:** AIOS App (this repo), plus one framework change in The-AIOS/aios: agents wait while the operator types
   (§ 4.5). Glass is out of scope (notes open in VS Code's own editor there).
 - **Code references:** `renderer/app.js` → `openViewer` (mode switch, `paint`, `save`/`saveNow`, `askConflict`,

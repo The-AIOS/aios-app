@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  typingNote, median, percentile, typingProblems, TYPING_INSERTS, TYPING_MEDIAN_MS, TYPING_P95_MS, TYPING_NOTE_BYTES,
+  typingNote, median, percentile, typingProblems, TYPING_INSERTS, TYPING_MEDIAN_MS, TYPING_P95_MS, TYPING_NOTE_BYTES, typingBudget, TYPING_PLACES,
   LONG_LINE_CHARS, TABLE_ROWS,
 } from '../main/liveTypingCheck';
 
@@ -62,7 +62,7 @@ test('a place inside the budget, with every caret right, has no problem', () => 
 
 test('a median over 8 ms fails, and so does a p95 over 16 ms with a fast median', () => {
   const slow = fast().map(() => TYPING_MEDIAN_MS + 0.5);
-  assert.deepEqual(typingProblems('long line', slow, []), [`long line: median ${(TYPING_MEDIAN_MS + 0.5).toFixed(2)} ms is over ${TYPING_MEDIAN_MS} ms`]);
+  assert.deepEqual(typingProblems('table', slow, []), [`table: median ${(TYPING_MEDIAN_MS + 0.5).toFixed(2)} ms is over ${TYPING_MEDIAN_MS} ms`]);
   const spiky = fast().map((x, i) => (i % 10 === 0 ? TYPING_P95_MS + 4 : x));   // one keystroke in ten: over the p95
   assert.deepEqual(typingProblems('table', spiky, []), [`table: p95 ${(TYPING_P95_MS + 4).toFixed(2)} ms is over ${TYPING_P95_MS} ms`]);
   const rare = fast().map((x, i) => (i % 25 === 0 ? 50 : x));   // one in twenty-five: under the 95th percentile
@@ -75,4 +75,25 @@ test('a caret off its character, or keystrokes missing, fail; NaN never passes',
   assert.deepEqual(typingProblems('top', fast().slice(1), []), [`top: ${TYPING_INSERTS - 1} keystrokes timed of ${TYPING_INSERTS}`]);
   const none = typingProblems('top', [], []);
   assert.equal(none.length, 3, none.join('; '));
+});
+
+test('each place has its budget: the 20,000-character line a 12 ms median, the others 8 ms, every p95 16 ms', () => {
+  assert.deepEqual(TYPING_PLACES.map((p) => [p, typingBudget(p).medianMs, typingBudget(p).p95Ms]),
+    [['top', 8, 16], ['long line', 12, 16], ['table', 8, 16]]);
+});
+
+test('a long-line median of 9 ms passes; 12.5 ms fails', () => {
+  assert.deepEqual(typingProblems('long line', fast().map(() => 9), []), []);
+  assert.deepEqual(typingProblems('long line', fast().map(() => 12), []), [], 'at its budget is inside it');
+  assert.deepEqual(typingProblems('long line', fast().map(() => 12.5), []), ['long line: median 12.50 ms is over 12 ms']);
+});
+
+test('a median of 8.5 ms still fails at the top and in the table', () => {
+  assert.deepEqual(typingProblems('top', fast().map(() => 8.5), []), ['top: median 8.50 ms is over 8 ms']);
+  assert.deepEqual(typingProblems('table', fast().map(() => 8.5), []), ['table: median 8.50 ms is over 8 ms']);
+});
+
+test('a p95 of 17 ms fails at every place, the long line included', () => {
+  const spiky = fast().map((x, i) => (i % 10 === 0 ? 17 : x));
+  for (const place of TYPING_PLACES) assert.deepEqual(typingProblems(place, spiky, []), [`${place}: p95 17.00 ms is over 16 ms`]);
 });

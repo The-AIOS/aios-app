@@ -67,7 +67,7 @@ import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
 import { holdLease, releaseLeaseId, releaseAll, createSenderLeases, leaseKey, leaseId } from './editingLease';   // RFC live-preview § 4.5
 import { soakNote, soakWrite, soakProblems, type EndTurn } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
-import { typingNote, typingProblems, median, percentile, TYPING_INSERTS, TYPING_PLACES, type CaretMiss } from './liveTypingCheck';   // the Live Preview typing budget (smoke)
+import { typingNote, typingProblems, typingBudget, median, percentile, TYPING_INSERTS, TYPING_PLACES, type CaretMiss } from './liveTypingCheck';   // the Live Preview typing budget (smoke)
 import { settle, zoomProblems, SETTLE_MS, type Settled, type ZoomReading } from './liveParityCheck';   // the live parity gate's waits and zoom verdict (smoke)
 
 /**
@@ -1476,8 +1476,8 @@ async function liveSyncSmoke(win: BrowserWindow): Promise<SmokeSyncVerdict> {
    written) and then the measure CodeMirror runs on the next frame (the browser's style and layout of what changed, the
    viewport and anything it redraws). The measure is run at once rather than on the frame, so the time includes it and no
    idle wait for a frame: a hidden window draws none. Not timed: the browser's own handling of a key press before CodeMirror
-   reads the character, and painting. Budget at each place: median ≤ 8 ms and p95 ≤ 16 ms, and the caret right after the
-   character just typed every time; at the end, the editor's text is the note with every character where it was typed.
+   reads the character, and painting. Budget at each place: median ≤ 8 ms and p95 ≤ 16 ms, except the 20,000-character line (a
+   stress case), whose median may be 12 ms; and the caret right after the character just typed every time; at the end, the editor's text is the note with every character where it was typed.
    CODEMIRROR UPGRADES. `view.measure()` is CodeMirror's own, marked @internal (@codemirror/view, EditorView.measure): it
    runs at once the measure cycle the next frame would run. Whoever upgrades @codemirror/view re-checks what it does, not
    only that it is there: if it ever stops running the read, layout and redraw a frame runs, this gate times less than a
@@ -1598,11 +1598,11 @@ async function liveTypingSmoke(win: BrowserWindow): Promise<SmokeTypingVerdict> 
       if (r.error) throw new Error(`${place}: ${r.error}`);
       expected = expected.slice(0, where) + typed + expected.slice(where);
       const med = median(r.ms), p95 = percentile(r.ms, 95), max = Math.max(...r.ms);
-      const problems = typingProblems(place, r.ms, r.misses);
+      const problems = typingProblems(place, r.ms, r.misses), budget = typingBudget(place);
       if (r.start !== where) problems.push(`${place}: the typing began at ${r.start}, not where the caret was put (${where})`);
       if (!r.focused) problems.push(`${place}: the editor lost the focus while typing`);
       if (!laidOut(r)) problems.push(`${place}: the editor was not laid out after typing (${lines(r)} of ${r.length})`);
-      say(`${place} — ${r.ms.length} keystrokes: median ${med.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms; `
+      say(`${place} — ${r.ms.length} keystrokes: median ${med.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms (budget: median ≤ ${budget.medianMs} ms, p95 ≤ ${budget.p95Ms} ms); `
         + `caret right after each: ${r.misses.length ? `no (${r.misses.length} off)` : 'yes'}; ${lines(r)}${problems.length ? ' — FAILED' : ' ✓'}`);
       bad.push(...problems);
       summary.push(`${place} median ${med.toFixed(2)} / p95 ${p95.toFixed(2)} ms`);
