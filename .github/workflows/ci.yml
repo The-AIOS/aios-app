@@ -247,6 +247,8 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with: { node-version: 22 }
+      # The subject is parsed by the script's own DN reader (builder-util-runtime, electron-updater's), so the deps.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: The lane's step, against notepad.exe
         shell: powershell   # as in release-windows.yml
         run: |
@@ -259,8 +261,9 @@ jobs:
           let bad = 0;
           for (const file of process.argv.slice(2)) for (const [how, exec] of Object.entries(ways)) {
             const v = vp.authenticode(file, exec);
-            const ok = v.status === 'Valid' && /CN=Microsoft Windows/.test(v.subject);
-            console.log(`${ok ? 'ok ' : 'BAD'} ${how}: ${file}: ${v.status} · ${v.subject}`);
+            // Parsed the way the lane compares a signer with publisherName, key for key.
+            const ok = v.status === 'Valid' && vp.subjectMatches(v.subject, ['CN=Microsoft Windows, O=Microsoft Corporation, C=US']);
+            console.log(`${ok ? 'ok ' : 'BAD'} ${how}: ${file}: ${v.status} - ${v.subject}`);
             if (!ok) bad++;
           }
           process.exit(bad ? 1 : 0);
