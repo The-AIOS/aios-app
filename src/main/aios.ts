@@ -23,7 +23,7 @@ import { execFile, execFileSync } from 'child_process';
 import { resolveBash } from './resolveBash';
 import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
-import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
+import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, rotationShown, type RotationShown, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
 import { ttlMemo } from '../core/memo';
 import { backgroundScan } from '../core/backgroundScan';
@@ -1441,14 +1441,17 @@ export function swapOfferNow(fiveHour: number, sevenDay: number): SwapOffer & { 
 /* The stored rotation setting (#430), from the same answer as the rows. null: the framework does not send it, and so has
    no `rotation` command to send it to either. */
 let rotationCache: RotationSetting | null = null;
+/* What Settings shows (#293): the setting, or why there is none. Follows rotationCache; a failed ask after a good one keeps
+   the good one, as the cache does. */
+let rotationView: RotationShown = { state: 'unread' };
 /* Bumped by every write to the setting. An `--availability` answer started before a write is older than it and must not put
    the old numbers back into the caches (review: the swap button would then follow the old threshold for up to a minute). */
 let rotationEpoch = 0;
 
-/** The rotation setting in force, asked fresh, or null when this framework has none. */
-export async function rotationSetting(): Promise<RotationSetting | null> {
-  await anthropicAccounts().catch(() => undefined);
-  return rotationCache;
+/** The rotation setting in force, asked fresh, or why there is none (#293). */
+export async function rotationSetting(): Promise<RotationShown> {
+  await anthropicAccounts().catch(() => { if (!rotationCache) rotationView = { state: 'unread' }; });
+  return rotationView;
 }
 
 /** Change the rotation setting through the framework's own command; the App writes nothing itself. */
@@ -1460,7 +1463,7 @@ export async function setRotation(change: RotationChange): Promise<{ ok: boolean
   if (!ans.ok) { console.warn('[rotation] rotation --set failed:', ans.message); return { ok: false, setting: rotationCache, message: ans.message }; }
   const next = readRotationAnswer(ans.out);
   rotationEpoch++;
-  if (next) rotationCache = next;
+  if (next) { rotationCache = next; rotationView = next; }
   swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
   return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
 }
@@ -1478,13 +1481,14 @@ export async function anthropicAccounts(): Promise<AccountsAnswer> {
     const ans = await runIdentity(['switch', '--availability']);
     rows = ans.ok ? parseAvailability(ans.out) : null;
     /* A malformed list must be seen. It never falls back to USER.md, which may be older. */
-    if (!rows) { error = ans.message || 'unreadable answer'; rows = []; }
+    if (!rows) { error = ans.message || 'unreadable answer'; rows = []; if (!rotationCache) rotationView = { state: 'unread' }; }
     /* A failed ask keeps the last good answer for the running card: a hiccup must not hide the button. */
-    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); }
+    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); rotationView = rotationShown(ans.out); }
   } else {
     try { rows = rowsFromUserMd(fs.readFileSync(path.join(r, 'USER.md'), 'utf8'), active); } catch { rows = []; }
     swapCache = { rows, rule: null, at: Date.now() };   // an older framework: no thresholds to read
     rotationCache = null;
+    rotationView = { state: 'update' };
   }
   return {
     error,

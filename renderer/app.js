@@ -989,7 +989,7 @@ function renderPulse(msg) {
     window.glassShell.paneSessions([...panes.values()].map((p) => p.sessionId).filter(Boolean));
   }   // #24.2b tab state, on the same 2s pulse
   else if (msg.type === 'month') renderPulseMonth(msg.data);
-  else if (msg.type === 'updateStatus') renderPulseUpdate(msg);
+  else if (msg.type === 'updateStatus') { renderPulseUpdate(msg); rotationOnFramework(msg.framework); }   // #293
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
@@ -13745,23 +13745,31 @@ function settingsRotationRows(wrap) {
     box.appendChild(warn);
     const need = el('div', 'thint', t('settings.rotationNeedsUpdate'));   // an older framework: why the rows take no edit
     box.appendChild(need);
-    return { tog, fields, warn, need };
+    const unread = el('div', 'thint', t('settings.rotationUnread'));   // the ask failed: nothing to do with the framework's age (#293)
+    unread.hidden = true;
+    box.appendChild(unread);
+    return { tog, fields, warn, need, unread };
   };
   /* `saved`: the field this repaint answers. A field that has focus and is not that one keeps what the operator is typing
      (its own change event saves it next); every other field shows the value in force. */
   const paint = (s, saved) => {
     if (!ui) ui = build(s);
-    if (!s) {
-      /* Not sent (an older framework): the rows stay in the page, disabled, and the line under them says why; a disabled
-         row sends nothing. A failed read after a setting painted keeps what is shown. */
+    if (!s || !s.fiveHour) {
+      /* No setting to show: the rows stay in the page, disabled, and the line under them says why; a disabled row sends
+         nothing. Main says why (#293): 'update' (the framework does not send it), 'unread' (the ask failed, or its answer
+         could not be read; a null is a failed call), 'empty' (no accounts listed: no line, it says nothing about the
+         framework). A failed read after a setting painted keeps what is shown. */
       if (last) return;
+      const why = s && s.state ? s.state : 'unread';
       ui.tog.disabled = true;
       for (const key of ['fiveHour', 'sevenDay']) ui.fields[key].inp.disabled = true;
       ui.warn.hidden = true;
-      ui.need.hidden = false;
+      ui.need.hidden = why !== 'update';
+      ui.unread.hidden = why !== 'unread';
       return;
     }
     ui.need.hidden = true;
+    ui.unread.hidden = true;
     ui.tog.checked = !!s.enabled.value;
     ui.tog.disabled = s.enabled.source === 'environment';
     for (const key of ['fiveHour', 'sevenDay']) {
@@ -13791,7 +13799,20 @@ function settingsRotationRows(wrap) {
   };
   const ask = () => Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
   void ask();
-  return ask;   // asked again, rows drawn disabled come alive once the framework sends the setting
+  /* Asked again only while the rows are disabled and still in the page (#293): the caller runs it when the framework's
+     status changes (an update landed), so the rows come alive without reopening Settings. */
+  return () => (last || box.isConnected === false ? Promise.resolve() : ask());
+}
+/* The open Settings tab's re-ask for the rotation rows (#293), run when the framework itself changed: its .aios-update hash
+   moved (an update landed). Not on every status post: the check repeats (focus, the poll, a failed check's retries), and
+   each re-ask would ask the framework again for nothing. */
+let settingsRotationAsk = null;
+let rotationFrameworkSeen = null;
+function rotationOnFramework(framework) {
+  const hash = (framework && framework.hash) || '';
+  const changed = rotationFrameworkSeen !== null && hash !== rotationFrameworkSeen;
+  rotationFrameworkSeen = hash;
+  if (changed && settingsRotationAsk) void settingsRotationAsk();
 }
 
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in
@@ -14565,7 +14586,7 @@ function openSettingsTab() {
     mkBtn(t('settings.logout'), () => void createPane({ name: 'logout', cmd: CLAUDE + ' /logout' }));
     mkBtn(t('settings.updateFramework'), () => void createPane(ritual('update', '/aios:update')));
     wrap.appendChild(acts);
-    settingsRotationRows(wrap);
+    settingsRotationAsk = settingsRotationRows(wrap);
 
     // ── Advanced ── the power-user drawer: session/permission utilities, logs, and the
     // Claude CLI command. Nothing here is needed for normal operation.
