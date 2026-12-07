@@ -558,7 +558,9 @@ test('a ritual launches as a named SESSION, never an anonymous terminal', () => 
     assert.ok(app.includes(`ritual('${r}'`), `${r} must go through the builder`);
   }
   const panel = fs.readFileSync('src/main/panelHost.ts', 'utf8');
-  assert.match(panel, /--name update '\/aios:update'/, 'the update pill launches a named session');
+  /* #259: the pill and the self-update type the same line, built in one place. */
+  assert.match(panel, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(/, 'the update pill uses the one builder');
+  assert.match(fs.readFileSync('src/core/frameworkPair.ts', 'utf8'), /--name update '\/aios:update'/, 'the update pill launches a named session');
 });
 
 test('no stray keyword was left dangling by an edit', () => {

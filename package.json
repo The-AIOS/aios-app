@@ -189,6 +189,11 @@
     "obsidian",
     "second-brain"
   ],
+  "aios": {
+    "requires": {
+      "framework": "v0.8.22"
+    }
+  },
   "overrides": {
     "js-yaml": "^4.3.2"
   }

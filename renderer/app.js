@@ -591,7 +591,16 @@ let xOn = layoutState.xOn !== false;
    softer) and repaints a frame behind. But the terminal is where the entire handoff happens, so a
    garbled one is catastrophic while softness is cosmetic. GPU stays one click away for anyone who
    prefers it and does not see corruption. */
-let termRenderer = layoutState.termRenderer === 'webgl' ? 'webgl' : 'dom';
+/* A SAVED 'webgl' COUNTS ONLY IF SOMEONE CHOSE IT (#306). saveLayout() stores termRenderer with every
+   layout change, so every install that moved a divider before 29 Aug saved the old 'webgl' default
+   without anyone choosing it, and the flip above never reached it. setTermRenderer() alone sets
+   termRendererChosen: a 'webgl' with that mark is a choice and stays; one without it is the old
+   default and reads as 'dom'. */
+function readTermRenderer(saved) {
+  return saved && saved.termRenderer === 'webgl' && saved.termRendererChosen === true ? 'webgl' : 'dom';
+}
+let termRenderer = readTermRenderer(layoutState);
+let termRendererChosen = layoutState.termRendererChosen === true;
 
 /* OPTION AS META, EXCEPT WHERE YOUR KEYBOARD TYPES A CHARACTER WITH IT.
    macOptionIsMeta stays on: it is what makes ⌥↵ (newline in Claude's composer), ⌥←/→ (word
@@ -648,12 +657,13 @@ function attachRenderer(p) {
 
 function setTermRenderer(v) {
   termRenderer = v === 'dom' ? 'dom' : 'webgl';
+  termRendererChosen = true;
   saveLayout();
   for (const q of liveTerms()) attachRenderer(q);
 }
 
 function saveLayout() {
-  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
+  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termRendererChosen, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
 }
 
 /* Every explicit layout choice (the title-bar menu, ⌘1–4) goes through here.
@@ -2878,7 +2888,19 @@ function paintCalendar() {
 }
 
 function renderPulseUpdate(m) {
-  updateRailStatus(m.state, m.framework || null, !!m.retrying, m.branch || '');
+  updateRailStatus(m.state, m.framework || null, !!m.retrying, m.branch || '', m.pair || null);
+  /* The other direction of the pair (#259): the framework's `pairs:` line asks for a newer App than
+     this one. Said once per required version, on this machine; the App's own update pill shows the
+     update when its feed has one. */
+  const need = m.pair && m.pair.appNeeds;
+  if (need) {
+    let said = null;
+    try { said = localStorage.getItem('pairAppNeedsSaid'); } catch { /* private mode: say it this once */ }
+    if (said !== need) {
+      try { localStorage.setItem('pairAppNeedsSaid', need); } catch { /* said this run at least */ }
+      toast(t('pair.appNeeds', { need, have: m.pair.app || '', where: `${t('menu.help')} → ${t('menu.checkUpdates')}` }));
+    }
+  }
   /* The framework status lives ONLY in the panel header (updateRailStatus above). The old footer
      badge duplicated it at the bottom, and the "Needs you" card duplicated it a third time —
      which is the argument that retired the card: the operator already had the update pill sitting
@@ -8038,7 +8060,7 @@ dragGuide.addEventListener('click', () => void spawnNamed('onboarding-aios'));
    word in the panel header (NOT a boxed icon button), clickable to run the update when
    one is available, else to re-check. This is the single update surface; the old panel
    footer copy is gone. */
-function updateRailStatus(state, fw, retrying = false, branch = '') {
+function updateRailStatus(state, fw, retrying = false, branch = '', pair = null) {
   const dot = railUpdate.querySelector('.pdot');
   const txt = railUpdate.querySelector('.pupdtext');
   /* WRITE ONLY WHAT CHANGED. This runs on every status post — and a failing check now posts every
@@ -8062,8 +8084,12 @@ function updateRailStatus(state, fw, retrying = false, branch = '') {
     setTitle(t('rail.updateTesting', { branch }));
     railUpdate.onclick = () => pulse.send({ type: 'recheck' });
   } else if (state === 'available') {
-    setText(t('pulse.updAvailable'));
-    setTitle(t('rail.updateAvailable'));
+    /* #259: the framework is older than the release this App pairs with. The pill says so, and one
+       click runs the update, the same command as ever. With Automatic updates on, main has already
+       run it once for this App version; this is what the operator sees after that, or with it off. */
+    const paired = pair && (pair.action === 'offer' || pair.action === 'run');
+    setText(t(paired ? 'pulse.updPaired' : 'pulse.updAvailable'));
+    setTitle(paired ? t('rail.updatePaired', { app: pair.app, framework: pair.required, installed: pair.installed }) : t('rail.updateAvailable'));
     railUpdate.onclick = () => pulse.cmd('aios.updateFramework');
   } else if (state === 'up-to-date') {
     setText(t('pulse.updUpToDate'));
@@ -14055,7 +14081,7 @@ function openSettingsTab() {
        immediately. Applies LIVE to every open terminal. */
     const rendSel = document.createElement('select');
     rendSel.className = 'tinput';
-    for (const [l, v] of [[t('renderer.gpu'), 'webgl'], [t('renderer.dom'), 'dom']]) {
+    for (const [l, v] of [[t('renderer.dom'), 'dom'], [t('renderer.gpu'), 'webgl']]) {
       const o = document.createElement('option'); o.textContent = l; o.value = v; rendSel.appendChild(o);
     }
     rendSel.value = termRenderer;
