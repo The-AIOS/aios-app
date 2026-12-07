@@ -305,6 +305,7 @@
   "settings.rotationFailed": "Could not save account rotation",
   "settings.rotationRange": "Use a whole number from {min} to {max}",
   "settings.rotationNeedsUpdate": "Update the framework to change this.",
+  "settings.rotationUnread": "The account list could not be read. Settings asks again when the framework changes.",
   "settings.openNotesIn": "Open files in",
   "settings.openNotesInHint": "How a note opens by default — rendered, or its raw markdown",
   "openNotesIn.rendered": "Rendered preview",

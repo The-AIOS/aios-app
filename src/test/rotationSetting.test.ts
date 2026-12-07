@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { readRotationSetting, readRotationAnswer, rotationSetArgs, readSwapRule } from '../main/swapOffer';
+import { readRotationSetting, readRotationAnswer, rotationSetArgs, readSwapRule, rotationShown } from '../main/swapOffer';
 
 const ROOT = path.join(__dirname, '..', '..');
 const SETTING = (over: Record<string, unknown> = {}) => ({
@@ -111,7 +111,7 @@ const UI = (over: Record<string, unknown> = {}) => ({
 });
 
 test('Settings: an older framework draws the rows disabled, with the hint; they come alive once the setting arrives', async () => {
-  let setting: unknown = null;
+  let setting: unknown = { state: 'update' };
   const m = await mount(() => setting);
   assert.equal(m.box.hidden, false, 'a setting never hides');
   assert.equal(m.inputs.length, 3, 'the switch and both limits are drawn');
@@ -218,4 +218,61 @@ test('Settings: the rows sit in the Account section, and their words exist in ev
     }
     assert.match(m['settings.rotationAtHint'], /\{min\}.*\{max\}/, `${loc}: the range is shown`);
   }
+});
+
+/* #293: why there is no setting is told apart, so only an answer from an older framework says to update it. */
+test('#293: the answer says why there is no setting: update, could not read, or no accounts', () => {
+  const setting = rotationShown(JSON.stringify([row('a@toy.test'), row('b@toy.test')]));
+  assert.equal((setting as { fiveHour?: unknown }).fiveHour !== undefined, true, 'a framework that sends it: the setting');
+  assert.deepEqual(rotationShown(JSON.stringify([row('a@toy.test', NONE)])), { state: 'update' }, 'rows without it: an older framework');
+  assert.deepEqual(rotationShown(null), { state: 'unread' }, 'the ask failed (Git Bash missing, a timeout)');
+  assert.deepEqual(rotationShown('not json'), { state: 'unread' }, 'an answer that cannot be read');
+  assert.deepEqual(rotationShown('{}'), { state: 'unread' }, 'not a list');
+  assert.deepEqual(rotationShown('[]'), { state: 'empty' }, 'no accounts: says nothing about the framework');
+  assert.deepEqual(rotationShown(JSON.stringify([row('a@toy.test'), row('b@toy.test', SETTING({ min: 60 }))])), { state: 'unread' }, 'rows that disagree');
+  assert.deepEqual(rotationShown(JSON.stringify([row('a@toy.test', { five_hour: 'x' })])), { state: 'unread' }, 'a setting that is sent but malformed');
+});
+
+test('#293 Settings: a failed or unreadable ask says it could not read, never to update', async () => {
+  for (const answer of [{ state: 'unread' }, null]) {
+    const m = await mount(answer);
+    const line = (k: string) => m.box.children.find((n) => n.textContent === k)!;
+    assert.equal(line('settings.rotationUnread').hidden, false, 'could not read: ' + JSON.stringify(answer));
+    assert.equal(line('settings.rotationNeedsUpdate').hidden, true, 'and not "update the framework"');
+    for (const n of m.inputs) assert.equal(n.disabled, true);
+  }
+  const thrown = await mount(() => { throw new Error('ipc'); });
+  assert.equal(thrown.box.children.find((n) => n.textContent === 'settings.rotationUnread')!.hidden, false, 'a thrown call too');
+});
+
+test('#293 Settings: no accounts listed shows neither line', async () => {
+  const m = await mount({ state: 'empty' });
+  const line = (k: string) => m.box.children.find((n) => n.textContent === k)!;
+  assert.equal(line('settings.rotationUnread').hidden, true);
+  assert.equal(line('settings.rotationNeedsUpdate').hidden, true);
+  for (const n of m.inputs) assert.equal(n.disabled, true, 'still nothing to edit');
+});
+
+test('#293 Settings: disabled rows are asked again when the framework changes, without reopening Settings', async () => {
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  assert.match(app, /settingsRotationAsk = settingsRotationRows\(wrap\);/, 'the Settings tab keeps the re-ask');
+  assert.match(app, /msg\.type === 'updateStatus'\) \{ renderPulseUpdate\(msg\); if \(settingsRotationAsk\) void settingsRotationAsk\(\); \}/,
+    'and runs it on each framework status post');
+  let reads = 0; let setting: unknown = { state: 'update' };
+  const m = await mount(() => { reads++; return setting; });
+  assert.equal(reads, 1);
+  await m.ask();
+  assert.equal(reads, 2, 'asked again while the rows are disabled');
+  setting = UI();
+  await m.ask();
+  for (const n of m.box.all().filter((x) => x.tag === 'input')) assert.equal(n.disabled, false, 'alive: ' + n.type);
+  await m.ask(); await m.ask();
+  assert.equal(reads, 3, 'once alive, a status post asks nothing');
+});
+
+test('#293 main: an older framework is "update", a failed ask with nothing shown yet is "unread"', () => {
+  const aios = fs.readFileSync(path.join(ROOT, 'src', 'main', 'aios.ts'), 'utf8');
+  assert.match(aios, /rotationCache = readRotationSetting\(ans\.out\); rotationView = rotationShown\(ans\.out\);/);
+  assert.match(aios, /if \(!rows\) \{ error = [^\n]*if \(!rotationCache\) rotationView = \{ state: 'unread' \}; \}/, 'a failed ask keeps a good setting, else says unread');
+  assert.match(aios, /rotationCache = null;\n\s*rotationView = \{ state: 'update' \};/, 'no _accounts.py: an older framework');
 });
