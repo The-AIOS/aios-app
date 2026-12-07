@@ -72,7 +72,7 @@ test('the packaged app-update.yml is read as written, a single name or a list', 
 });
 
 /** The whole lane check with its effects answered here. */
-function lane(o: { status?: string; subject?: string; yml?: string; updater?: (l: string[], f: string) => Promise<string | null> } = {}) {
+function lane(o: { status?: string; subject?: string; yml?: string; updater?: (l: string[], f: string) => Promise<unknown>; logs?: string[] } = {}) {
   const yml = o.yml ?? `provider: github\npublisherName:\n  - ${SUBJECT}\n`;
   const calls: string[] = [];
   return {
@@ -82,8 +82,8 @@ function lane(o: { status?: string; subject?: string; yml?: string; updater?: (l
       read: () => yml,
       exec: (cmd: string) => { assert.equal(cmd, 'powershell.exe'); return `${o.status ?? 'Valid'}|${o.subject ?? SUBJECT}`; },
       updaterVerify: o.updater ?? (async (_l: string[], f: string) => { calls.push(f); return null; }),
-      log: () => {},
-    }) as Promise<string[]>,
+      log: (m: string) => { o.logs?.push(m); },
+    }) as Promise<string[] & { accepted: number; skipped: number }>,
   };
 }
 
@@ -137,4 +137,42 @@ test("the lane's check is wired where the release cannot skip it", () => {
   assert.doesNotMatch(verify, /-notmatch 'Pulsar Labs'/, 'no substring match on a name: any subject containing it passed');
   // An unsigned build never gets past the lane at all (it fails closed in "Say plainly … and stop").
   assert.match(wf, /- name: Say plainly when this build is unsigned, and stop\n\s+if: env\.ESIGNER != 'yes'[\s\S]*?exit 1/);
+});
+
+/* #319: electron-updater answers null (its "accepted") when its PowerShell call cannot run, after logging "Ignoring
+   signature validation". That null is not the App accepting the file. */
+test("#319: a skipped updater check is a warning, not an acceptance; a real null still counts", async () => {
+  const logs: string[] = [];
+  const skipped = await lane({ updater: async () => ({ result: null, skipped: true }), logs }).go();
+  assert.deepEqual([...skipped], [], 'the Authenticode and publisher checks above passed, so it is not a failure');
+  assert.deepEqual([skipped.accepted, skipped.skipped], [0, 2], 'but nothing counted as the App accepting it');
+  assert.equal(logs.filter((m) => /^::warning::.*electron-updater's own check could not run here, so it is not counted as accepted/.test(m)).length, 2);
+  const real = await lane().go();
+  assert.deepEqual([real.accepted, real.skipped], [2, 0], 'a plain null is still its acceptance');
+  const wrapped = await lane({ updater: async () => ({ result: null, skipped: false }) }).go();
+  assert.deepEqual([wrapped.accepted, wrapped.skipped], [2, 0]);
+  assert.match((await lane({ updater: async () => ({ result: 'publisherNames: …', skipped: false }) }).go()).join('\n'), /electron-updater refuses it/);
+});
+
+test("#319: watchedUpdater tells a skipped check from a real one, by electron-updater's own log line", async () => {
+  const printed: string[] = [];
+  const skip = vp.watchedUpdater(async (_l: string[], _f: string, log: { warn: (m: string) => void }) => {
+    log.warn('Cannot execute Get-AuthenticodeSignature: x. Ignoring signature validation due to unsupported powershell version.');
+    return null;
+  }, (m: string) => printed.push(m));
+  assert.deepEqual(await skip([SUBJECT], 'a.exe'), { result: null, skipped: true });
+  assert.ok(printed.some((m) => /updater: .*Ignoring signature validation/.test(m)), 'its words are shown');
+  const ok = vp.watchedUpdater(async (_l: string[], _f: string, log: { warn: (m: string) => void }) => { log.warn('something else'); return null; }, () => {});
+  assert.deepEqual(await ok([SUBJECT], 'a.exe'), { result: null, skipped: false });
+  const no = vp.watchedUpdater(async () => 'refused', () => {});
+  assert.deepEqual(await no([SUBJECT], 'a.exe'), { result: 'refused', skipped: false }, 'a refusal is never a skip');
+  const fresh = vp.watchedUpdater(async (_l: string[], f: string, log: { warn: (m: string) => void }) => { if (f === 'a.exe') log.warn('Ignoring signature validation'); return null; }, () => {});
+  await fresh([SUBJECT], 'a.exe');
+  assert.deepEqual(await fresh([SUBJECT], 'b.exe'), { result: null, skipped: false }, 'per file: one skip does not mark the next');
+});
+
+test('#319: the final line counts what the App\'s own check accepted', () => {
+  const src = fs.readFileSync('scripts/verify-publisher.cjs', 'utf8');
+  assert.match(src, /the App's own check accepted \$\{problems\.accepted\}`\n\s*\+ \(problems\.skipped \? ` and could not run for \$\{problems\.skipped\}` : ''\)/);
+  assert.match(src, /updaterVerify: \(\(watched\) => \(list, file\) => watched\(list, path\.resolve\(file\)\)\)\(watchedUpdater\(verifySignature,/, 'main watches the real verifier');
 });

@@ -266,7 +266,19 @@ jobs:
             console.log(`${ok ? 'ok ' : 'BAD'} ${how}: ${file}: ${v.status} - ${v.subject}`);
             if (!ok) bad++;
           }
-          process.exit(bad ? 1 : 0);
+          // #319: electron-updater's own check, watched as the lane runs it, with Windows as the listed publisher: a real
+          // verdict (accepted), never counted as skipped.
+          const { verifySignature } = require('electron-updater/out/windowsExecutableCodeSignatureVerifier');
+          const watched = vp.watchedUpdater(verifySignature, (m) => console.log(m));
+          (async () => {
+            for (const file of process.argv.slice(2)) {
+              const r = await watched(['CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'], file);
+              const good = r.result == null && r.skipped === false;
+              console.log(`${good ? 'ok ' : 'BAD'} updater: ${file}: ${JSON.stringify(r)}`);
+              if (!good) bad++;
+            }
+            process.exit(bad ? 1 : 0);
+          })();
           '@ | Set-Content -Encoding utf8 proof.cjs
           $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
           node proof.cjs @files
