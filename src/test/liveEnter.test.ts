@@ -110,6 +110,29 @@ test('Backspace right after a fresh marker removes it', async () => {
   }
 });
 
+/* What RFC § 3.4 says of the edges, held to the code: a loose list, spaces before the caret, an empty quote line, the
+   indentation a task's marker leaves, and the line after a table ended in a list item. */
+test('the edges RFC § 3.4 describes', async () => {
+  const env = await load();
+  const keys = (src: string, ...ks: string[]) => {
+    let s = at(env, src);
+    for (const k of ks) s = settled(env, runKey(env, s, k).state);
+    return show(s);
+  };
+  assert.equal(keys('- a\n\n- b‸', 'Enter'), '- a\n\n- b\n\n- ‸', 'a loose list: a blank line before the new item');
+  assert.equal(keys('- a  ‸', 'Enter'), '- a\n- ‸', 'the spaces just before the caret are dropped');
+  assert.equal(keys('> q‸', 'Enter', 'Enter'), '> q\n>\n> ‸', 'an empty quote line: the first Enter continues the quote, leaving > above');
+  assert.equal(keys('> q‸', 'Enter', 'Enter', 'Enter'), '> q\n\n‸', 'and the second ends it');
+  assert.equal(keys('- a\n- [ ] ‸', 'Backspace'), '- a\n      ‸', 'a later task\'s marker turns into six spaces');
+  assert.equal(keys('- a\n- [ ] ‸', 'Backspace', 'Backspace'), '- a\n  ‸', 'each further Backspace steps the indentation back');
+  assert.equal(keys('- a\n- [ ] ‸', 'Backspace', 'Backspace', 'Backspace'), '- a\n‸', 'until it is gone');
+  assert.equal(keys('- a\n  - ‸', 'Backspace', 'Backspace'), '- a\n‸', 'a nested first item: its marker, then its indentation');
+  const inItem = '- item\n  | t | u |\n  |---|---|\n  | ‸ |  |';
+  assert.equal(keys(inItem, 'Enter'), '- item\n  | t | u |\n  |---|---|\n  ‸', 'a table ended in a list item: the caret at the item\'s indentation');
+  assert.equal(keys(inItem, 'Enter', 'Enter'), '- item\n  | t | u |\n  |---|---|\n  \n‸', 'a second Enter leaves that line holding only spaces');
+  assert.equal(keys('- | t | u |\n  |---|---|\n  | 5 | 6 |‸', 'Enter'), '- | t | u |\n  |---|---|\n  | 5 | 6 |\n  ‸', 'a table after a list marker: the list\'s Enter');
+});
+
 test('Shift+Enter is a plain line break in a list', async () => {
   const env = await load();
   for (const src of ['- a‸', '- [ ] t‸', '1. x‸', '> q‸', '- ‸', '- a  ‸']) {
