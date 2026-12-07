@@ -36,6 +36,13 @@ test('a POSIX shell hands a spilled task over; PowerShell, other shells and an o
   assert.equal(taskTransport(accents, 'posix'), 'read');
 });
 
+test('a task that starts with a dash is never handed over as the prompt itself: claude would read it as an option', () => {
+  assert.equal(taskTransport('--permission-mode=bypassPermissions\nand then the task', 'posix'), 'read');
+  assert.equal(taskTransport('-p\nprint mode', 'posix'), 'read');
+  assert.equal(taskTransport(' -a leading space is text, not an option\n', 'posix'), 'shell');
+  assert.equal(taskTransport('a dash later - is fine\n--and on a later line too', 'posix'), 'shell');
+});
+
 test('a spawn whose shell reads the task grants no folder, so nothing raises the trust question', () => {
   const cmd = buildSpawnCmd('claude', 'worker', { task: 'long\ntask', taskFile: FILE, taskVia: 'shell' });
   assert.equal(cmd, `claude --name worker "$(command cat '${FILE}')"`);

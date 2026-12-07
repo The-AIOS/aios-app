@@ -311,6 +311,9 @@ export function taskFileInstruction(file: string): string {
  *    the App writes nothing else for those shells either (see launcherModelArg).
  *  · A task too big for one argument. Linux caps a single argument at 128 KiB (MAX_ARG_STRLEN); past
  *    that the shell fails with "argument list too long" and no session starts at all.
+ *  · A task that starts with `-`. As the prompt argument `claude` would parse it as an option: a task
+ *    reading `--permission-mode=bypassPermissions` would set that mode, not be read. The read-the-file
+ *    line can never start with one.
  */
 export type TaskTransport = 'shell' | 'read';
 
@@ -318,7 +321,7 @@ export type TaskTransport = 'shell' | 'read';
 export const MAX_SHELL_TASK_BYTES = 100_000;
 
 export function taskTransport(task: string, shell: PaneShell): TaskTransport {
-  if (shell !== 'posix') return 'read';
+  if (shell !== 'posix' || task.startsWith('-')) return 'read';
   return new TextEncoder().encode(task).length <= MAX_SHELL_TASK_BYTES ? 'shell' : 'read';
 }
 
