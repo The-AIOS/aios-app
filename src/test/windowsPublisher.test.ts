@@ -128,8 +128,12 @@ test("the lane's check is wired where the release cannot skip it", () => {
   const verify = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Keep the installer'));
   assert.match(verify, /if: env\.ESIGNER == 'yes'/);
   assert.match(verify, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files/);
-  // Cleared in the step itself too: a run started by hand takes this workflow from main but the script from the tag.
-  assert.match(verify, /\$env:PSModulePath = \$null\n[\s\S]*node scripts\/verify-publisher\.cjs/, 'PSModulePath is cleared before the check runs');
+  // Windows PowerShell runs the step, so node (and the powershell.exe it starts) never inherits pwsh 7's module path. A run
+  // started by hand takes this workflow from main but the script from the tag, so the step must hold on its own.
+  assert.match(verify, /\n\s+shell: powershell\n/, 'the check runs under Windows PowerShell, not pwsh');
+  const upgrade = wf.slice(wf.indexOf('- name: Upgrade over the last published release'), wf.indexOf('- name: No arm64 binaries'));
+  assert.match(upgrade, /\n\s+shell: powershell\b/, 'the upgrade step runs the check too, under Windows PowerShell');
+  assert.match(upgrade, /node scripts\/verify-publisher\.cjs/);
   assert.doesNotMatch(verify, /-notmatch 'Pulsar Labs'/, 'no substring match on a name: any subject containing it passed');
   // An unsigned build never gets past the lane at all (it fails closed in "Say plainly … and stop").
   assert.match(wf, /- name: Say plainly when this build is unsigned, and stop\n\s+if: env\.ESIGNER != 'yes'[\s\S]*?exit 1/);
