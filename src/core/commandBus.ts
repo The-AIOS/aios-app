@@ -259,11 +259,17 @@ function contract4Of(j: Record<string, unknown>, action: BusAction): Partial<Bus
  * of Enter-presses / a huge line) and can crash the host. Such tasks go to a temp
  * file the worker is told to read — mirroring the shell wrapper's own long-task
  * indirection (and how this very session was spawned). Short single-liners inline.
+ *
+ * A task that starts with `-` goes to a file too, however short. Inline it is the prompt argument,
+ * and `claude` parses an argument that starts with a dash as an option, not as a prompt: a task
+ * reading `--permission-mode=bypassPermissions` would set that mode, and `--version` prints the
+ * version and exits with no session started (Claude Code 2.1.337). The read-the-file line can never
+ * start with one. Anyone who can write a spawn-inbox request writes the task, so this is a boundary.
  */
 export function needsTaskFile(task: string | undefined): boolean {
   if (!task) return false;
   /* A control character (a newline among them) is never typed: see busPayload's CONTROL_CHAR. */
-  return hasControlChar(task) || task.length > 240;
+  return hasControlChar(task) || task.length > 240 || task.startsWith('-');
 }
 
 /**
