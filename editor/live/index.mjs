@@ -13,6 +13,7 @@ import { OutsideFeed, operatorEdited } from './external.mjs';
 import { wikiLinks } from './wikilink.mjs';
 import { frontmatterAware, frontmatterBlock } from './frontmatter.mjs';
 import { codeLanguage, liveBlocks } from './blocks.mjs';
+import { nextCell, previousCell, tableEnter } from './tables.mjs';
 import { codeColours } from './code.mjs';
 import { linkClicks, linkSpans } from './links.mjs';
 import { liveTheme, setextPlain } from './theme.mjs';
@@ -56,8 +57,9 @@ const livePreview = ViewPlugin.fromClass(class {
   }
 }, { decorations: (p) => p.decorations });
 
-/* Tab writes two spaces where the cursor is, over a selection, as Source's Tab does (Shift-Tab too: Source checks only the key).
-   A read-only note leaves Tab to the browser, so the focus moves on, as Source's locked editor does. */
+/* Tab writes two spaces where the cursor is, over a selection, as Source's Tab does (Shift-Tab too: Source checks only the key),
+   except in a table, where Tab and Shift-Tab move between cells (tables.mjs). A read-only note leaves Tab to the browser, so
+   the focus moves on, as Source's locked editor does. */
 const insertTwoSpaces = ({ state, dispatch }) => {
   if (state.readOnly) return false;
   dispatch(state.update(state.replaceSelection('  '), { scrollIntoView: true, userEvent: 'input' }));
@@ -74,7 +76,8 @@ const writable = (command) => (target) => !target.state.readOnly && command(targ
    second item ends the list, where the stock command would turn the list loose and keep the marker. */
 const continueMarkup = writable(insertNewlineContinueMarkupCommand({ nonTightLists: false }));
 const deleteMarker = writable(deleteMarkupBackward);
-/* A plain line break: Enter anywhere else, and Shift+Enter everywhere, the escape hatch out of a list. */
+/* A plain line break: Enter off a table or a list, and Shift+Enter everywhere, the escape hatch out of either. A table
+   takes Enter first (tables.mjs): a new row below, or the end of the table on an empty last row. */
 const lineBreak = writable(insertNewline);
 
 /* Everywhere else keys write what they say, as Source's textarea does: Enter is a line break, Backspace one character.
@@ -83,10 +86,12 @@ const lineBreak = writable(insertNewline);
    they write nothing. */
 const keys = (save, step) => keymap.of([
   { key: 'Mod-s', run: () => { save(); return true; }, preventDefault: true },
+  { key: 'Tab', run: nextCell, shift: previousCell },
   { key: 'Tab', run: insertTwoSpaces, shift: insertTwoSpaces },
   { key: 'Alt-ArrowDown', run: () => { step(1); return true; }, preventDefault: true },
   { key: 'Alt-ArrowUp', run: () => { step(-1); return true; }, preventDefault: true },
-  { key: 'Enter', run: continueMarkup, shift: lineBreak },
+  { key: 'Enter', run: tableEnter, shift: lineBreak },
+  { key: 'Enter', run: continueMarkup },
   { key: 'Enter', run: lineBreak },
   { key: 'Backspace', run: deleteMarker, shift: deleteCharBackwardStrict, preventDefault: true },
   { key: 'Backspace', run: deleteCharBackwardStrict },

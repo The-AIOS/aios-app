@@ -114,15 +114,18 @@ These are working features of today's Edit mode and must not regress in either e
   Undo and Redo items with custom items that ask the renderer to undo/redo in the focused CodeMirror editor, and fall
   through to the native `webContents.undo()`/`redo()` when no CodeMirror editor has focus. Terminal, chat composer and
   ordinary inputs keep exactly today's behaviour; tested both ways.
-- Tab inserts indentation (two spaces today); editor zoom
+- Tab inserts indentation (two spaces today) outside a table; editor zoom
 
-**Lists, as in Obsidian (Live Preview only; Edit mode is unchanged).** In a list item, a task or a quote, Enter
-continues it on a new line: the same bullet and indentation, the next number, and an unchecked `- [ ] ` after a task.
-Enter on an item holding only its marker removes the marker and leaves the caret on that blank line (an empty nested
-item moves out one level instead). Backspace right after a marker removes it; a later item's marker becomes
-indentation first, and a second Backspace removes that. Shift+Enter is always a plain line break, and elsewhere Enter
-is a line break and Backspace deletes one character. Each key is one undo step, and on a read-only note none of them
-writes.
+**Lists and tables, as in Obsidian (Live Preview only; Edit mode is unchanged).** In a list item, a task or a quote,
+Enter continues it on a new line: the same bullet and indentation, the next number, and an unchecked `- [ ] ` after a
+task. Enter on an item holding only its marker removes the marker and leaves the caret on that blank line (an empty
+nested item moves out one level instead). Backspace right after a marker removes it; a later item's marker becomes
+indentation first, and a second Backspace removes that. In a table, which shows raw while the caret is in it, Enter
+adds an empty row (`|  |  |`, the header's columns and pipes) below the caret's row, or below the delimiter row from
+the header, and puts the caret in its first cell; Enter on an empty last row removes it and ends the table. Tab moves
+to the next cell's text and ⇧Tab to the previous cell's; Tab in the last cell adds a row. Shift+Enter is always a plain
+line break; elsewhere Enter is a line break, Backspace deletes one character and Tab writes two spaces. Each key is one
+undo step, and on a read-only note none of them writes.
 
 ## 4. Safety — the anti-goals, in priority order
 

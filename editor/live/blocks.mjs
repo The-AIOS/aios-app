@@ -39,6 +39,12 @@ export function codeLanguage(info) {
 const CONTAINERS = new Set(['Document', 'BulletList', 'OrderedList', 'ListItem']);
 const blank = (s) => /^[ \t]*$/.test(s);
 
+/** Whether `table` (a Table node) stands on lines of its own, with only indentation before it: the tables Live Preview
+    renders, and whose keys tables.mjs takes. A table in a quote or after a list marker stays plain text (§ 4.4). */
+export function onOwnLines(doc, table) {
+  return blank(doc.sliceString(doc.lineAt(table.from).from, table.from)) && table.to === doc.lineAt(table.to).to;
+}
+
 /**
  * The multi-line pieces to render, in document order: `{ from, to, kind }` with kind 'frontmatter' (plus `props`, `src`)
  * or 'table' (plus `model`, `src`), each covering whole lines and only when no line of it is in `activeLines`;
@@ -61,9 +67,9 @@ export function blockRanges(state, activeLines, from = 0, to = state.doc.length)
         const src = doc.sliceString(ref.from, ref.to);
         const fm = readFrontmatter(src);
         if (fm) out.push({ from: ref.from, to: ref.to, kind: 'frontmatter', props: fm.props, src });
-      } else if (ref.name === 'Table') {
+      } else if (ref.name === 'Table' && onOwnLines(doc, ref)) {
         const first = doc.lineAt(ref.from), last = doc.lineAt(ref.to);
-        if (blank(doc.sliceString(first.from, ref.from)) && ref.to === last.to && !touched(first.from, last.to)) {
+        if (!touched(first.from, last.to)) {
           out.push({ from: first.from, to: last.to, kind: 'table', model: tableModel(doc, ref.node, first.from), src: doc.sliceString(first.from, last.to) });
         }
       } else if (ref.name === 'FencedCode') fenced(doc, ref.node, touched, out);
