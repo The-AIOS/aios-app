@@ -68,6 +68,7 @@ import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
 import { holdLease, releaseLeaseId, releaseAll, createSenderLeases, leaseKey, leaseId } from './editingLease';   // RFC live-preview § 4.5
 import { soakNote, soakWrite, soakProblems, type EndTurn } from './liveSyncCheck';   // the Live Preview safety gate's soak (smoke)
 import { typingNote, typingProblems, median, percentile, TYPING_INSERTS, TYPING_PLACES, type CaretMiss } from './liveTypingCheck';   // the Live Preview typing budget (smoke)
+import { settle, zoomProblems, SETTLE_MS, type Settled, type ZoomReading } from './liveParityCheck';   // the live parity gate's waits and zoom verdict (smoke)
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -896,6 +897,9 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode });
     await sleep(250);
   };
+  /* What an edit, an undo or a redo left, read once the text has changed (up to the bound) rather than judged after a fixed
+     sleep. The checks that Undo changes nothing keep the menu's fixed wait: there is nothing to wait for. */
+  const changed = async <T>(read: () => Promise<T>, from: T): Promise<T> => (await settle(read, (v) => v !== from, SETTLE_MS, () => sleep(25))).value;
   const bad: string[] = [];
   try {
     await js(`(() => {
@@ -912,19 +916,19 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     await sleep(250);
     const start = await value();
     await key('Tab');
-    const tabbed = await value();
+    const tabbed = await changed(value, start);
     await menu('undo');
-    const tabUndone = await value();
+    const tabUndone = await changed(value, tabbed);
     say(`Tab: ${JSON.stringify(start)} → ${JSON.stringify(tabbed)} → menu Undo → ${JSON.stringify(tabUndone)}`);
     if (tabbed !== '  alpha\nbeta\n') bad.push(`Tab did not insert two spaces (${JSON.stringify(tabbed)})`);
     else if (tabUndone !== start) bad.push('menu Undo did not take back an edit CodeMirror made itself');
     await win.webContents.insertText('Q');
     await sleep(250);
-    const typed = await value();
+    const typed = await changed(value, tabUndone);
     await menu('undo');
-    const undone = await value();
+    const undone = await changed(value, typed);
     await menu('redo');
-    const redone = await value();
+    const redone = await changed(value, undone);
     say(`typed: ${JSON.stringify(typed)} → menu Undo → ${JSON.stringify(undone)} → menu Redo → ${JSON.stringify(redone)}`);
     if (typed === tabUndone) bad.push('typing did not reach the editor (the gate could not run)');
     else if (undone !== tabUndone) bad.push('menu Undo did not take back a typed character');
@@ -943,50 +947,54 @@ async function liveParitySmoke(win: BrowserWindow): Promise<SmokeLiveVerdict> {
     await win.webContents.insertText('xy');
     await sleep(250);
     const field = (): Promise<string> => js<string>(`document.getElementById('smokeField').value`);
-    const fTyped = await field();
+    const fTyped = await changed(field, '');
     await menu('undo');
-    const fUndone = await field();
+    const fUndone = await changed(field, fTyped);
     await menu('redo');
-    const fRedone = await field();
+    const fRedone = await changed(field, fUndone);
     const liveAfter = await value();
     say(`a plain field: ${JSON.stringify(fTyped)} → menu Undo → ${JSON.stringify(fUndone)} → menu Redo → ${JSON.stringify(fRedone)}; the editor still holds ${JSON.stringify(liveAfter)}`);
     if (fTyped !== 'xy' || fUndone !== '' || fRedone !== 'xy') bad.push('a plain field lost the browser\'s own undo and redo');
     if (liveAfter !== redone) bad.push('the field\'s undo reached the Live Preview editor');
 
+    /* Each read waits, frame by frame and up to the bound, for what it reads to settle by itself; the page does nothing else
+       meanwhile. A zoom restyles the text at once, and the change bar follows two frames on, once CodeMirror has measured the
+       zoomed line (theme.mjs): a hidden window can render seldom (CI's Linux run had not rendered two frames 300 ms on), so
+       a fixed sleep judged a bar that had not yet had its frames. settle and zoomProblems are liveParityCheck.ts's, tested. */
     const r = await js<Record<string, unknown>>(`(async () => {
       const o = {}, ed = window.__smokeLive, host = document.getElementById('smokeLive');
-      const frames = () => new Promise((r) => setTimeout(r, 300));
+      const settle = ${settle.toString()}, zoomProblems = ${zoomProblems.toString()};
+      /* One rendering frame (true), or 100 ms on a page that renders none (false): the bound decides when to stop. */
+      const frame = () => new Promise((r) => { setTimeout(() => r(false), 100); requestAnimationFrame(() => r(true)); });
+      const now = () => performance.now();
       o.find = ed.find('BETA', 0);
-      o.findMarks = host.querySelectorAll('.cm-lp-find-cur').length;
+      o.findMarks = await settle(() => host.querySelectorAll('.cm-lp-find-cur').length, (n) => n === 1, ${SETTLE_MS}, frame, now);
       ed.clearFind();
       ed.refreshGutter();
-      await frames();
-      o.bars = host.querySelectorAll('.cm-lp-chg').length;
-      o.ruler = host.querySelectorAll('.codeoverview .ovmark').length;
+      const counts = () => ({ bars: host.querySelectorAll('.cm-lp-chg').length, ruler: host.querySelectorAll('.codeoverview .ovmark').length });
+      o.counts = await settle(counts, (c) => c.bars === 1 && c.ruler === 1, ${SETTLE_MS}, frame, now);
       const measure = () => {
         const line = host.querySelector('.cm-line'), bar = host.querySelector('.cm-lp-chg');
         return { font: parseFloat(getComputedStyle(line).fontSize), line: line.getBoundingClientRect().height, bar: bar ? bar.getBoundingClientRect().height : 0 };
       };
       const was = edZoom;
       o.z0 = edZoom;
-      o.at0 = measure();
+      o.at0 = await settle(measure, (v) => Math.abs(v.bar - v.line) < 1.5, ${SETTLE_MS}, frame, now);
+      await frame();   // the frame that read it ends first, its ResizeObserver step too: the zoom plugin has its em width
       setEdZoom(was >= 1.4 ? was / 1.5 : was * 1.5);
       o.z1 = edZoom;
-      await frames();
-      o.at1 = measure();
+      o.at1 = await settle(measure, (v) => zoomProblems(o.z0, o.z1, o.at0.value, v).length === 0, ${SETTLE_MS}, frame, now);
       setEdZoom(was);
       return o;
     })()`);
-    say(`find=${JSON.stringify(r.find)} current-match marks=${r.findMarks}; change bars=${r.bars} ruler marks=${r.ruler}; zoom ${r.z0} → ${r.z1}: ${JSON.stringify(r.at0)} → ${JSON.stringify(r.at1)}`);
+    const findMarks = r.findMarks as Settled<number>, counts = r.counts as Settled<{ bars: number; ruler: number }>;
+    const at0 = r.at0 as Settled<ZoomReading>, at1 = r.at1 as Settled<ZoomReading>;
+    say(`find=${JSON.stringify(r.find)} current-match marks=${findMarks.value}; change bars=${counts.value.bars} ruler marks=${counts.value.ruler}; zoom ${r.z0} → ${r.z1}: ${JSON.stringify(at0.value)} → ${JSON.stringify(at1.value)} (read ${at1.frames} frames, ${at1.ms} ms after the zoom)`);
     const f = r.find as { count?: number; index?: number } | undefined;
-    if (!f || f.count !== 1 || f.index !== 0 || r.findMarks !== 1) bad.push('find did not select and mark the match');
-    if (r.bars !== 1 || r.ruler !== 1) bad.push('the change bar or the ruler mark is missing');
+    if (!f || f.count !== 1 || f.index !== 0 || findMarks.value !== 1) bad.push('find did not select and mark the match');
+    if (counts.value.bars !== 1 || counts.value.ruler !== 1) bad.push('the change bar or the ruler mark is missing');
     /* Against the zoom the window started at, whatever the operator's layout left it on. */
-    type Measure = { font: number; line: number; bar: number };
-    const at0 = r.at0 as Measure, at1 = r.at1 as Measure, ratio = Number(r.z1) / Number(r.z0);
-    if (!(Number.isFinite(ratio) && ratio !== 1)) bad.push(`the editor zoom did not change (${r.z0} → ${r.z1})`);
-    else if (!(Math.abs(at1.font - at0.font * ratio) < 0.5)) bad.push(`the editor zoom did not reach the text (${at0.font}px → ${at1.font}px at ×${ratio})`);
-    if (!(Math.abs(at1.bar - at1.line) < 1.5 && (at1.line > at0.line) === (ratio > 1))) bad.push('the change bar did not follow the zoomed line');
+    bad.push(...zoomProblems(Number(r.z0), Number(r.z1), at0.value, at1.value));
   } catch (e) {
     bad.push(String((e as Error)?.message ?? e));
   } finally {
