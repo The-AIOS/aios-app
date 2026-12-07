@@ -591,7 +591,16 @@ let xOn = layoutState.xOn !== false;
    softer) and repaints a frame behind. But the terminal is where the entire handoff happens, so a
    garbled one is catastrophic while softness is cosmetic. GPU stays one click away for anyone who
    prefers it and does not see corruption. */
-let termRenderer = layoutState.termRenderer === 'webgl' ? 'webgl' : 'dom';
+/* A SAVED 'webgl' COUNTS ONLY IF SOMEONE CHOSE IT (#306). saveLayout() stores termRenderer with every
+   layout change, so every install that moved a divider before 29 Aug saved the old 'webgl' default
+   without anyone choosing it, and the flip above never reached it. setTermRenderer() alone sets
+   termRendererChosen: a 'webgl' with that mark is a choice and stays; one without it is the old
+   default and reads as 'dom'. */
+function readTermRenderer(saved) {
+  return saved && saved.termRenderer === 'webgl' && saved.termRendererChosen === true ? 'webgl' : 'dom';
+}
+let termRenderer = readTermRenderer(layoutState);
+let termRendererChosen = layoutState.termRendererChosen === true;
 
 /* OPTION AS META, EXCEPT WHERE YOUR KEYBOARD TYPES A CHARACTER WITH IT.
    macOptionIsMeta stays on: it is what makes ⌥↵ (newline in Claude's composer), ⌥←/→ (word
@@ -648,12 +657,13 @@ function attachRenderer(p) {
 
 function setTermRenderer(v) {
   termRenderer = v === 'dom' ? 'dom' : 'webgl';
+  termRendererChosen = true;
   saveLayout();
   for (const q of liveTerms()) attachRenderer(q);
 }
 
 function saveLayout() {
-  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
+  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termRendererChosen, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
 }
 
 /* Every explicit layout choice (the title-bar menu, ⌘1–4) goes through here.
@@ -14064,7 +14074,7 @@ function openSettingsTab() {
        immediately. Applies LIVE to every open terminal. */
     const rendSel = document.createElement('select');
     rendSel.className = 'tinput';
-    for (const [l, v] of [[t('renderer.gpu'), 'webgl'], [t('renderer.dom'), 'dom']]) {
+    for (const [l, v] of [[t('renderer.dom'), 'dom'], [t('renderer.gpu'), 'webgl']]) {
       const o = document.createElement('option'); o.textContent = l; o.value = v; rendSel.appendChild(o);
     }
     rendSel.value = termRenderer;
