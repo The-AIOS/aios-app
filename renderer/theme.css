@@ -125,6 +125,13 @@ body.unfocused .cs-in, body.unfocused .cs-in *, body.unfocused .tickline:not(.ou
   --depth: 0 10px 26px -16px rgba(0,0,0,.6);
   --font: -apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
+  /* Code blocks: Reading's block ground (.mdview pre), and the highlight palette Live Preview's code blocks use
+     (editor/live/theme.mjs), the same hues as the .hljs rules below. Light values in body.light. */
+  --md-pre-bg: #0d0d10;
+  --code-string: #3ec77a; --code-number: #e8b75a; --code-title: #6cb0ff; --code-variable: #c792ea; --code-deletion: #ff6b5e;
+  /* Find in the open file (⌘F): every match, and the one the bar is on. One pair for every surface: ::highlight() over Reading
+     and Source, CodeMirror's marks in Live Preview (editor/live/theme.mjs). */
+  --find-hit: rgba(255, 214, 0, .30); --find-cur: rgba(255, 93, 77, .55); --find-cur-ink: #fff;
 }
 
 /* status helpers — set the local --sc (directly or via a .st-* modifier) and the class
@@ -466,6 +473,9 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 
 /* ── viewers ── */
 .pane.viewer { display: flex; flex-direction: column; }
+.vnotice { padding: 6px 16px; font-size: 12px; color: var(--subtle); background: var(--surface-2); border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.vnotice[hidden] { display: none; }
+.zv-b:disabled { color: var(--faint); cursor: not-allowed; }
 .vhead { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .vtitle { color: var(--ink); font-size: 12.5px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vcrumb { color: var(--subtle); font-weight: 400; }
@@ -485,6 +495,7 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .vbody.fill { overflow: hidden; display: flex; }
 .vbody.fill .htmlview { flex: 1; height: auto; }
 .srcview { color: var(--ink); font-family: var(--mono); font-size: calc(12px * var(--edzoom)); line-height: 1.6; padding: 16px 18px; margin: 0; white-space: pre-wrap; word-break: break-word; }
+.lpedit { width: 100%; height: 100%; }   /* Live Preview: the editor fills the viewer and scrolls itself (editor/live/theme.mjs) */
 .srcedit { width: 100%; height: 100%; box-sizing: border-box; background: transparent; color: var(--ink); border: 0; outline: none;
            resize: none; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; padding: 18px 20px; caret-color: var(--accent); }
 .imgview { max-width: 100%; padding: 16px; }
@@ -516,7 +527,7 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .mdview a, .mdview .wikilink { color: var(--accent-ink); text-decoration: none; cursor: pointer; }
 .mdview .wikilink:hover, .mdview a:hover { text-decoration: underline; }
 .mdview code { background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: .1em .38em; font-size: .86em; font-family: var(--mono); }
-.mdview pre { background: #0d0d10; border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; overflow-x: auto; box-shadow: var(--edge); }
+.mdview pre { background: var(--md-pre-bg); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; overflow-x: auto; box-shadow: var(--edge); }
 .mdview pre code { background: none; border: 0; padding: 0; }
 .mdview blockquote { border-left: 3px solid var(--accent); margin: 0; padding: 3px 0 3px 15px; color: var(--subtle); }
 .mdview table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
@@ -816,6 +827,8 @@ body.light {
   --chat-claude-bg: color-mix(in srgb, var(--ink) 3.5%, var(--surface));   /* light: tool rows, neutral */
   --chat-claude-line: var(--line);
   --chat-code-bg: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  --md-pre-bg: #f7f7f5;
+  --code-string: #1f9d57; --code-number: #a8740f; --code-title: #2f6fd0;
   --chat-tool-ink: var(--faint);
   --chat-code-head: color-mix(in srgb, var(--ink) 8%, var(--surface));
   --chat-out-bg: color-mix(in srgb, var(--ink) 3.5%, var(--surface));
@@ -864,7 +877,6 @@ body.light .pbtn.primary { color: #fff; }  /* white-on-coral Launch reads better
 body.light .pbtn.primary .pblabel { color: #fff; }
 /* (zone tones now come from --zone-edit / --zone-term, set per theme) */
 body.light .pane.termcard { background: #faf9f6; } /* terminals follow the theme */
-body.light .mdview pre { background: #f7f7f5; }
 body.light .modal-wrap { background: rgba(0,0,0,.25); }
 
 /* picker list + chips */
@@ -1615,12 +1627,14 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .zview::before { content: ''; position: absolute; top: 2px; left: 2px; width: 28px; height: 20px; border-radius: 7px; background: var(--accent);
                  box-shadow: 0 1px 2px var(--line-strong); transition: transform .18s ease; }
 .zview[data-mode="terminal"]::before { transform: translateX(28px); }
+.zview.vview[data-pos="1"]::before { transform: translateX(28px); }   /* the viewer's Reading | Live Preview | Source: the thumb by position */
+.zview.vview[data-pos="2"]::before { transform: translateX(56px); }
 .zview[hidden] { display: none; }
 .zview:not([hidden]) + .zexp { margin-left: 0; }   /* a hidden switch leaves the expand button its own auto margin */
 .vview { margin-left: 0; margin-right: 0; }   /* in a viewer's header: placed by the header's own flow */
 .zv-b { position: relative; z-index: 1; width: 28px; height: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
         border: 0; border-radius: 7px; background: transparent; color: var(--subtle); cursor: pointer; transition: color .18s ease; }
-.zv-b:hover:not(.on) { color: var(--ink); }
+.zv-b:hover:not(.on):not(:disabled) { color: var(--ink); }
 .zv-b.on { color: var(--chat-on-accent); cursor: default; }
 .zv-b:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .zview::before { transition: none; } }
@@ -1768,8 +1782,8 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .findbtn:hover { background: var(--surface-2); color: var(--ink); }
 /* The highlights themselves. `::highlight()` paints without touching the DOM, which is what makes
    this safe over rendered markdown and over the editor's glyph-aligned overlay. */
-::highlight(aios-find) { background: rgba(255, 214, 0, .30); }
-::highlight(aios-find-cur) { background: rgba(255, 93, 77, .55); color: #fff; }
+::highlight(aios-find) { background: var(--find-hit); }
+::highlight(aios-find-cur) { background: var(--find-cur); color: var(--find-cur-ink); }
 
 /* An ACTION row inside a checklist — no tick-box, and visibly a verb rather than an option. */
 .prow.act { color: var(--accent-ink); font-weight: 600; }

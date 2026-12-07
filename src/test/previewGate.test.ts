@@ -50,9 +50,9 @@ test('over the text limit it is large and is not read, even when it would decode
 
 test('main gates fs:read with it, and hands the renderer a flag rather than a string', () => {
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
-  const h = main.slice(main.indexOf("ipcMain.handle('fs:read'"), main.indexOf("ipcMain.handle('fs:read'") + 900);
+  const h = main.slice(main.indexOf("ipcMain.handle('fs:read'"), main.indexOf("ipcMain.handle('fs:read'") + 1400);
   const gate = h.indexOf('classifyForRead(abs)');
-  const read = h.indexOf("fs.readFileSync(abs, 'utf8')");
+  const read = h.indexOf('fs.readFileSync(abs)');
   assert.ok(gate >= 0 && read > gate, 'the classification happens BEFORE the read');
   assert.match(h, /kind === 'asset'\) return \{ path: abs, content: '' \}/, 'assets come back empty, never read');
   assert.match(h, /unreadable: c\.kind/, 'the unreadable kinds are named to the renderer');

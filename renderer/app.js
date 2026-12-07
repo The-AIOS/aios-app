@@ -213,6 +213,8 @@ const ICONS = {
   sync: '<path d="M21 12a9 9 0 0 0-9-9 9 9 0 0 0-6.4 2.6L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9 9 0 0 0 6.4-2.6L21 16"/><path d="M21 21v-5h-5"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   design: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  /* Live Preview: writing ON a page, beside `design`'s bare pencil (Source). The open frame is what tells them apart at 14px. */
+  pagePen: '<path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.6 3.6a1.9 1.9 0 0 1 2.8 2.8l-8.2 8.2-3.2.8.8-3.2Z"/>',
 };
 function icon(name, size = 14) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.file}</svg>`;
@@ -355,7 +357,7 @@ function applyTheme(mode) {
 }
 let SHOWWK = true; // calendar week numbers (Glass parity; Settings toggle repaints live)
 let KILLBEHAVIOR = 'ask'; // Glass parity: how the trash button behaves — ask | kill | capture (Settings changes it live)
-let OPENNOTESIN = 'rendered'; // Glass "Open files in": a note opens rendered (default) or as raw source
+let OPENNOTESIN = 'rendered'; // "Open files in": a note opens in Reading, Live Preview or Edit
 /* 0.17.1: how tabs size. 'scroll' (default, as before 0.17): each tab as wide as its name, up to 190px, and the strip scrolls.
    'shrink': 0.17's Chrome-style strip, every tab 150px, shrinking evenly, then compact. Operators did not like shrinking
    as the default, so it became a choice. */
@@ -1873,6 +1875,13 @@ function statusInfo(raw) {
    myself rechecking the same tabs again". Clicking past a tab on the way to another does not
    count as reading it, so a flicked-over result keeps its marker. Measured on the 2s pulse, so
    in practice a tab clears on the second tick it is watched. */
+/* The stale-rewrite net's window (RFC live-preview § 4.5): a change that lands within this long of a save may be a writer undoing it. */
+const STALE_WINDOW_MS = 3000;
+/* The previous save as the net's evidence: fresh (inside the window) or marked (a change landed inside it, other than the save's own
+   write coming back, and the screen has not taken it in). */
+function staleRecent(ls, now) {
+  return ls && (ls.landed || now - ls.at <= STALE_WINDOW_MS) ? { before: ls.before, after: ls.after } : undefined;
+}
 const SEEN_AFTER_MS = 3000;
 const UNSEEN_CLEAR_ON_CHOOSE_MS = 1000;   // a tab you clicked and stayed on for this long has been seen
 function paneWatched(id, p) {
@@ -5307,7 +5316,9 @@ function closePane(id) {
   const p = panes.get(id);
   if (!p) return;
   if (p.flushSave) p.flushSave();   // a note's waiting autosave is saved, not dropped, when its tab closes (#159)
+  if (p.dropLease) p.dropLease();   // RFC live-preview § 4.5
   if (p.unwatch) p.unwatch();   // #177: its file is no longer watched
+  if (p.dispose) p.dispose();   // a Live Preview editor's listeners go with its tab
   const z = zoneOf(p);
   if (p.ro) { try { p.ro.disconnect(); } catch { /* already gone */ } }
   if (p.gl) { try { p.gl.dispose(); } catch { /* already gone */ } }
@@ -5570,8 +5581,11 @@ window.addEventListener('keydown', (e) => {
    presentation layer the DOM never sees, which is the only safe option over live content.
    In edit mode the textarea ALSO gets a real selection, so typing continues where you searched
    and the native caret lands on the match; the overlay's scroll is already synced to it.
-   Cross-file search is deliberately NOT this: it needs a results list and its own surface. */
-const FIND = { q: '', hits: [], i: -1, host: null, ta: null };
+   Cross-file search is deliberately NOT this: it needs a results list and its own surface.
+   Live Preview is the exception: CodeMirror draws only the lines in view, so a DOM walk would miss every match off screen.
+   There the editor searches its own text (editor/live/find.mjs), marks and selects the match itself, and FIND keeps only the
+   count (`n`) and the index. */
+const FIND = { q: '', hits: [], i: -1, host: null, ta: null, cm: null, n: 0 };
 const hlAll = window.Highlight ? new Highlight() : null;
 const hlOne = window.Highlight ? new Highlight() : null;
 if (window.CSS && CSS.highlights && hlAll) { CSS.highlights.set('aios-find', hlAll); CSS.highlights.set('aios-find-cur', hlOne); }
@@ -5580,6 +5594,8 @@ if (window.CSS && CSS.highlights && hlAll) { CSS.highlights.set('aios-find', hlA
 function findHost() {
   const p = panes.get(active.main);
   if (!p || p.kind !== 'view' || !paneShown(p)) return null;
+  const cm = p.liveEditor?.();   // Live Preview: the editor's handle, which searches its whole text
+  if (cm) return { cm };
   // Order matters: edit mode wins when present, because that is what has focus.
   const ta = p.el.querySelector('.codeta');
   if (ta) return { host: p.el.querySelector('.codehl') || p.el, ta };
@@ -5599,6 +5615,13 @@ function textNodes(root) {
 
 function clearFindHighlights() {
   if (hlAll) { hlAll.clear(); hlOne.clear(); }
+  FIND.cm?.clearFind();
+}
+
+/* Live Preview's answer to a search or a step: the editor already selected and marked the match; the bar shows where it is. */
+function showCmFind(r) {
+  FIND.n = r.count; FIND.i = r.index;
+  paintFindCount();
 }
 
 function runFind(q) {
@@ -5607,7 +5630,9 @@ function runFind(q) {
   FIND.i = -1;
   clearFindHighlights();
   const h = findHost();
+  FIND.cm = h?.cm || null; FIND.n = 0;
   if (!h || !q) { paintFindCount(); return; }
+  if (h.cm) { showCmFind(h.cm.find(q, 0)); return; }
   FIND.host = h.host; FIND.ta = h.ta;
   const needle = q.toLowerCase();
   for (const node of textNodes(h.host)) {
@@ -5628,6 +5653,7 @@ function runFind(q) {
 }
 
 function stepFind(delta) {
+  if (FIND.cm) { showCmFind(FIND.cm.find(FIND.q, delta)); return; }
   if (!FIND.hits.length) return;
   FIND.i = (FIND.i + delta + FIND.hits.length) % FIND.hits.length;
   if (FIND.i < 0) FIND.i = 0;
@@ -5668,13 +5694,14 @@ function rangeOffset(root, r) {
 function paintFindCount() {
   const c = document.getElementById('findCount');
   if (!c) return;
-  c.textContent = !FIND.q ? '' : FIND.hits.length ? `${FIND.i + 1}/${FIND.hits.length}` : t('find.none');
-  c.classList.toggle('none', !!FIND.q && !FIND.hits.length);
+  const n = FIND.cm ? FIND.n : FIND.hits.length;
+  c.textContent = !FIND.q ? '' : n ? `${FIND.i + 1}/${n}` : t('find.none');
+  c.classList.toggle('none', !!FIND.q && !n);
 }
 
 function closeFind() {
   clearFindHighlights();
-  FIND.q = ''; FIND.hits = []; FIND.i = -1;
+  FIND.q = ''; FIND.hits = []; FIND.i = -1; FIND.cm = null; FIND.n = 0;
   const bar = document.getElementById('findBar');
   if (bar) bar.remove();
 }
@@ -5909,6 +5936,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   const pre = el('pre', 'codehl hljs');
   const code = document.createElement('code'); pre.appendChild(code);
   const ta = document.createElement('textarea'); ta.className = 'codeta'; ta.spellcheck = false; ta.value = initial;
+  if (hooks.readOnly) ta.readOnly = true;   // a note that cannot survive a save: shown, selectable, never edited and never saved
   ta.setAttribute('wrap', 'off');
   wrap.append(pre, ta);
   /* UNCOMMITTED-CHANGE BARS. A 3px column at the left edge, NOT a real gutter: this editor is
@@ -6007,7 +6035,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   };
   const sync = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; paintGutter(); };
   let lastSeen = ta.value;
-  const onEdited = () => { lastSeen = ta.value; hl(); hooks.onInput(ta.value); };
+  const onEdited = () => { if (hooks.readOnly) return; lastSeen = ta.value; hl(); hooks.onInput(ta.value); };
   ta.addEventListener('input', onEdited);
   /* UNDO DOES NOT RELIABLY ANNOUNCE ITSELF. Typing fired `input`, the autosave ran, and the git
      gutter refreshed from disk — so the markers tracked typing and deletion correctly. ⌘Z did
@@ -6028,12 +6056,14 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   }, 250);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && hooks.readOnly) return;   // a locked editor takes no Tab insert and no ⌘S; ⌥↓/⌥↑ write nothing and stay
+    if ((e.metaKey || e.ctrlKey) && e.key === 's' && hooks.readOnly) { e.preventDefault(); return; }
     if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart, en = ta.selectionEnd; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 2; hl(); hooks.onInput(ta.value); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); hooks.onSave(ta.value); }
     // ⌥↓ / ⌥↑ — next / previous uncommitted change
     else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
   });
-  ta.addEventListener('blur', () => hooks.onBlur(ta.value));
+  ta.addEventListener('blur', () => { if (!hooks.readOnly) hooks.onBlur(ta.value); });
   hl();
   void refreshGutter();
   wrap.refreshGutter = refreshGutter;   // the viewer re-reads git after a save
@@ -6661,9 +6691,9 @@ async function openViewer(p) {
   const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
-  let mode = renderable && OPENNOTESIN !== 'source' ? 'rendered' : 'source';
+  let mode = !renderable ? 'source' : file.editable === false ? 'rendered' : OPENNOTESIN === 'source' ? 'source' : OPENNOTESIN === 'live' && MD_EXT.test(name) ? 'live' : 'rendered';   // a read-only note with a Reading view opens in it; one without stays in a locked editor
   let saveTimer = null;
-  const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); };
+  const setDirty = (on) => { if (on && file.editable === false) return; paneObj.dirty = on; tab.classList.toggle('dirty', on); void window.glassShell.docLease?.(file.path, on); };   // RFC live-preview § 4.5: every edit renews the editing lease, saved releases it
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
      unconditional write put the editor's old copy back over their change. Two texts: `base` is what this note descends
      from on disk; `file.content` is what the operator sees NOW, saved or not, and every mode paints from it (so switching
@@ -6671,24 +6701,38 @@ async function openViewer(p) {
      unchanged → mine, changed elsewhere → the merge of both, changed on the same lines → nothing written and the operator
      chooses: keep my changes, or use the version on disk. Whichever version is not kept is saved beside the note as a new
      file first, so nothing anyone wrote is lost. Saves run one at a time; line endings are main's business (the editor's
-     textarea speaks LF). `editorRef` is the Edit-mode editor while it is on screen. */
+     textarea speaks LF). `editorRef` is the editor on screen, Edit's or Live Preview's (both give value() and replaceText()). */
   const toEditor = (v) => String(v).replace(/\r\n/g, '\n');
   let base = file.content;
   let editorRef = null;
   let saveChain = Promise.resolve();
+  let lastSave = null;   // { at, before, after } of the latest successful save: the stale-rewrite net's evidence (§ 4.5)
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
   const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
   async function saveNow(content, prefer) {
+    if (file.editable === false) return null;   // read-only: a save would change lines the operator never touched
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
-    const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
+    const before = base;
+    const ls = lastSave;   // captured before the await: lastSave may have changed by the time the result arrives
+    const recent = prefer ? undefined : staleRecent(ls, Date.now());   // an operator's answer (prefer) never carries it
+    const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer, undefined, recent).catch(() => null);
     if (r && r.ok) {
-      if (shownNow() !== content) { base = content; return r; }   // typed since: what's on screen descends from what was sent; the next save merges the rest
+      const typedSince = shownNow() !== content;
+      /* The ancestor is the disk the save merged onto, not the editor's base. Typed since AND merged an outside write: the screen
+         keeps `content`, which lacks the merged lines, so the disk is no ancestor of it; the base the save was sent with is. */
+      lastSave = { at: Date.now(), before: typedSince && r.merged ? before : typeof r.disk === 'string' ? r.disk : before, after: r.content };
+      if (typedSince) {   // typed since: what's on screen descends from what was sent; the next save merges the rest
+        paneObj.typedDuringSave = (paneObj.typedDuringSave || 0) + 1;   // counted for the live sync smoke, which must reach this branch
+        base = content;
+        return r;
+      }
       base = file.content = r.content;
       setDirty(false);
       if (r.merged) { if (editorRef) editorRef.replaceText(toEditor(r.content)); else paint(); }   // the agent's lines in place, caret kept
       return r;
     }
+    if (r && r.conflict && r.stale && ls) { base = ls.before; lastSave = null; setDirty(true); void askConflict('viewer.conflict.staleBody'); return r; }   // the disk undid the last save: ask from its pre-save base
     if (r && r.conflict) { setDirty(true); void askConflict(); return r; }
     setDirty(true);
     toast(t('viewer.saveFailed', { name }));
@@ -6698,13 +6742,13 @@ async function openViewer(p) {
      never closes one the operator is typing in), and if another dialog takes over while it is open, it is asked again
      afterwards rather than answered for them. Asked even if the tab was closed meanwhile: the answer still saves. Whichever
      version is not kept is copied beside the note first (by main, in the same step, for "keep mine"). */
-  async function askConflict() {
+  async function askConflict(bodyKey = 'viewer.conflict.body') {
     if (paneObj.asking) return;
     paneObj.asking = true;
     let pick = null;
     while (pick === null) {
       while (document.querySelector('.modal-wrap')) await new Promise((r) => setTimeout(r, 400));
-      pick = await choiceModal(t('viewer.conflict.title', { name }), t('viewer.conflict.body'), [
+      pick = await choiceModal(t('viewer.conflict.title', { name }), t(bodyKey), [
         { key: 'theirs', label: t('viewer.conflict.takeTheirs') },
         { key: 'mine', label: t('viewer.conflict.keepMine') },
       ]);
@@ -6715,8 +6759,8 @@ async function openViewer(p) {
       const copy = disk === null ? null : await window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
       paneObj.asking = false;
       if (!copy) { toast(t('viewer.saveFailed', { name })); return; }   // nothing decided; the tab stays unsaved and is saved on close
-      base = file.content = disk; setDirty(false);
-      if (editorRef) editorRef.replaceText(toEditor(disk)); else paint();
+      lastSave = null; setDirty(false);
+      showDiskRead(f);   // the disk may not be holdable: the fresh read's flag applies
       toast(t('viewer.conflict.keptMineCopy', { copy: xBase(copy) }));
       return;
     }
@@ -6724,37 +6768,88 @@ async function openViewer(p) {
     const r = await save(null, 'mine');
     if (r && r.ok && r.copy) toast(t('viewer.conflict.keptTheirsCopy', { copy: xBase(r.copy) }));
   }
-  /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
-     leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
-  paneObj.onDiskMaybeChanged = async () => {
-    if (paneObj.dirty || paneObj.asking || !editable) return;
-    const f = await window.glassShell.fsRead(file.path).catch(() => null);
-    if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
+  /* A note the editor cannot hold byte for byte is read-only (RFC live-preview § 4.2): Reading, the other mode buttons off with the
+     reason as their tooltip, and a notice under the header. The first paint and a clean reload both come through here, with
+     the read that says whether the note is editable. */
+  const notice = document.createElement('div');
+  notice.className = 'vnotice'; notice.hidden = true;
+  el.insertBefore(notice, body);
+  const lockedBtns = [];   // the mode buttons other than Reading
+  let syncSwitch = () => {};
+  function applyReadOnly(f) {
+    file.editable = f.editable; file.reason = f.reason;
+    const ro = file.editable === false;
+    const why = ro ? t(file.reason === 'encoding' ? 'viewer.readOnlyEncoding' : 'viewer.readOnlyLineEndings') : '';
+    notice.hidden = !ro; notice.textContent = why;
+    for (const b of lockedBtns) { b.disabled = ro; b.title = ro ? why : b.getAttribute('aria-label'); }
+    if (ro && renderable) mode = 'rendered';
+    syncSwitch();
+  }
+  /* The disk's text is now what is on screen (a clean reload, or "use the version on disk"): apply the fresh read's editable flag,
+     then show the text. Unchanged editability replaces the editor's text in place; a change repaints, because the editor's lock
+     is built with it. #177: a reading view keeps its place (a rendered HTML page is a sandboxed frame the window cannot scroll,
+     so it reloads from its top). */
+  function showDiskRead(f) {
     base = file.content = f.content;
-    if (editorRef) { editorRef.replaceText(toEditor(f.content)); return; }
-    /* #177: a reading view keeps its place. (A rendered HTML page is a sandboxed frame the window
-       cannot scroll, so it reloads from its top.) */
+    const wasEditable = file.editable !== false;
+    applyReadOnly(f);   // an agent may have made the note holdable or not
+    if (editorRef && (f.editable !== false) === wasEditable) { editorRef.replaceText(toEditor(f.content)); return; }
     const top = body.scrollTop;
     paint();
     body.scrollTop = top;
+  }
+  /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
+     leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
+  paneObj.onDiskMaybeChanged = async () => {
+    /* The net's mark (RFC live-preview § 4.5): a change that lands within the window marks the last save, so the save that merges
+       it carries the net however long the operator types on. Set before any await (a save may go out during the read), then
+       the read decides it: the save's own write coming back, or a disk the screen already descends from, is no change. */
+    const marked = lastSave && Date.now() - lastSave.at <= STALE_WINDOW_MS ? lastSave : null;
+    if (marked) marked.landed = true;
+    if (!marked && (paneObj.dirty || paneObj.asking || !editable)) return;   // unsaved edits: the next save merges this change
+    const f = await window.glassShell.fsRead(file.path).catch(() => null);
+    if (marked && f && typeof f.content === 'string') marked.landed = f.content !== base && f.content !== marked.after;
+    if (!f || typeof f.content !== 'string' || paneObj.dirty || paneObj.asking || !editable) return;
+    if (f.content === base && (f.editable === false) === (file.editable === false)) return;   // nothing changed, not even whether it can be edited
+    /* A writer that read the note before our save and wrote it back right after it: the screen's last edit is missing from
+       the disk. Showing the disk in place would lose it silently, so ask (RFC live-preview § 4.5). */
+    const ls = lastSave;
+    const stale = !!ls && Date.now() - ls.at <= STALE_WINDOW_MS && await window.glassShell.fsIsStaleRewrite(ls.before, ls.after, f.content).catch(() => false);
+    if (paneObj.dirty || paneObj.asking || lastSave !== ls) return;   // typed, or another call got here first, during the await: the screen is theirs
+    if (stale) {
+      lastSave = null;   // asked once
+      base = ls.before; setDirty(true);   // the screen keeps the saved text; "keep mine" merges both from the pre-save base
+      void askConflict('viewer.conflict.staleBody');
+      return;
+    }
+    if (lastSave) lastSave.landed = false;   // the screen takes the change in: nothing is left for a save to merge
+    showDiskRead(f);
   };
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
   void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
   paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  /* Closing the tab: a Live Preview editor lets go of its listeners (its text stays readable for the save still to come). */
+  paneObj.dispose = () => { editorRef?.destroy?.(); };
+  /* The Live Preview editor on screen, or null: find (⌘F) and Edit › Undo/Redo ask it, not the DOM. */
+  paneObj.liveEditor = () => (mode === 'live' ? editorRef : null);
+  /* Closing the tab: the lease goes once the save chain (flushSave's save included) has settled, not before. */
+  paneObj.dropLease = () => { void saveChain.then(() => window.glassShell.docLease?.(file.path, false)).catch(() => null); };
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
   paneObj.flushSave = (quitting) => {
+    if (file.editable === false) return;   // read-only: nothing of ours to write
     if (!saveTimer && !paneObj.dirty) return;   // dirty with no timer: a save that failed or was decided against still gets saved
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (!quitting) { void save(null); return; }
     /* Quitting: the window will not wait for the save chain, so send now, outside it. A question still open: keep the text on
        screen beside the note, the note itself untouched. */
     if (paneObj.asking) void window.glassShell.fsWriteConflictCopy(file.path, shownNow()).catch(() => null);
-    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true).catch(() => null);   // a conflict keeps the text beside the note
+    else void window.glassShell.fsSaveMerged(file.path, base, shownNow(), undefined, true, staleRecent(lastSave, Date.now())).catch(() => null);   // a conflict keeps the text beside the note
   };
 
   if (renderable && editable) {
-    /* Rendered | Edit as ONE two-way switch, the same control as Chat | Terminal (0.14.0 round): an eye and a pencil on a
-       recessed track, the coral thumb on the chosen side; the words are the tooltips. */
+    /* Reading | Live Preview | Source as ONE switch, the same control as Chat | Terminal (0.14.0 round): an eye, a page being
+       written on and a pencil on a recessed track, the coral thumb on the chosen one; the words are the tooltips. Live Preview
+       is for notes only (RFC live-preview § 3.1): an HTML file keeps Reading | Source. */
     const seg = document.createElement('span');   // not el(): openViewer has its own local named el (a viewer-open threw on every file, 0.14.0 round)
     seg.className = 'zview vview';
     seg.setAttribute('role', 'radiogroup');
@@ -6769,12 +6864,17 @@ async function openViewer(p) {
       return b;
     };
     const bR = mk(t('viewer.rendered'), 'rendered', 'eye');
+    const bL = MD_EXT.test(name) ? mk(t('viewer.live'), 'live', 'pagePen') : null;
     const bS = mk(t('viewer.edit'), 'source', 'design');
+    lockedBtns.push(bS);
+    if (bL) lockedBtns.push(bL);
+    const order = [[bR, 'rendered'], [bL, 'live'], [bS, 'source']].filter(([b]) => b);
     const sync = () => {
-      seg.dataset.mode = mode === 'source' ? 'terminal' : 'chat';   // the thumb's two sides, shared with the Chat | Terminal switch
-      for (const [b, on] of [[bR, mode === 'rendered'], [bS, mode === 'source']]) { b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }
+      seg.dataset.pos = String(order.findIndex(([, m]) => m === mode));   // the thumb's place, left to right (theme.css .vview[data-pos])
+      for (const [b, m] of order) { b.classList.toggle('on', mode === m); b.setAttribute('aria-checked', String(mode === m)); }
     };
     sync();
+    syncSwitch = sync;
     head.appendChild(seg);
   }
   // HTML deliverables → download as a high-res PNG
@@ -6798,40 +6898,87 @@ async function openViewer(p) {
   rev.addEventListener('click', () => { void window.glassShell.revealInOS(file.path); });
   head.appendChild(rev);
 
+  /* The hooks both editing modes share: what is on screen is file.content, every edit marks the note dirty (which renews the
+     editing lease), and it saves 700 ms after typing stops, on ⌘S and on blur, through `after`, which goes through save(). */
+  const editHooks = (after) => ({
+    onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
+    onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
+    onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
+  });
+
+  /* The change stepper in the header, for both editing modes: ‹ › and a count that only exist while the file HAS uncommitted
+     changes (a "0 changes ‹ ›" control is noise on a clean file). The buttons call `stepChange`, the same path as ⌥↑/⌥↓; the
+     returned hooks are what the editor reports through. NOTE: `el` is SHADOWED in this function (line ~2122 declares a local
+     <div> named el), so the global el() helper is unreachable here. Calling it threw "el is not a function" before the viewer
+     rendered anything — every file, every type, silently blank. Build these with document.createElement directly rather than
+     reintroducing the trap. */
+  function changeStepper(stepChange) {
+    const mkEl = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text) n.textContent = text;
+      return n;
+    };
+    const chg = mkEl('span', 'chgnav'); chg.hidden = true;
+    const chgN = mkEl('span', 'chgcount');
+    const mk = (label, dir) => { const b2 = mkEl('button', 'chgbtn', label); b2.addEventListener('click', () => stepChange(dir)); return b2; };
+    chg.append(chgN, mk('‹', -1), mk('›', 1));
+    chg.title = t('viewer.changesTip');
+    head.appendChild(chg);
+    return {
+      onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
+      onStep: (i, n) => { chgN.textContent = i + '/' + n; },
+    };
+  }
+
   function paint() {
-    editorRef = null;   // set again below when Edit mode builds its editor
+    /* ⌘F open on the Live Preview editor being replaced (a mode switch, or a repaint): the bar lets go of it rather than step
+       a destroyed editor, and once this pane is painted it searches again in what the pane shows now. */
+    if (FIND.cm && FIND.cm === editorRef) {
+      FIND.cm = null; FIND.n = 0; FIND.i = -1;
+      queueMicrotask(() => { if (FIND.q && document.getElementById('findBar')) runFind(FIND.q); });
+    }
+    editorRef?.destroy?.(); editorRef = null;   // the editor being replaced lets go of its listeners; set again below by an editing mode
     body.replaceChildren();
     body.classList.toggle('fill', mode === 'rendered' && (HTML_EXT.test(name) || PDF_EXT.test(name)));
     for (const old of head.querySelectorAll('.chgnav')) old.remove();   // one stepper at most: every switch to Edit added another (0.14.0 round)
+    /* Live Preview (RFC live-preview § 3): the note's text in a CodeMirror editor that hides markdown syntax off the cursor's
+       lines. The same text, hooks and save() chain as Edit; a reload or a merged save updates it in place through editorRef. */
+    if (mode === 'live') {
+      const after = (v) => save(v).then(() => { try { editorRef?.refreshGutter?.(); } catch { /* gone */ } });   // the bars re-read git after a save, as Source's do
+      const host = document.createElement('div');
+      host.className = 'lpedit';
+      body.appendChild(host);
+      editorRef = window.AiosLive.create({
+        parent: host,
+        text: toEditor(file.content),
+        readOnly: file.editable === false,
+        ...editHooks(after),
+        /* Source's change bars, ruler and ‹ › stepper (RFC live-preview § 3.4), from the same git data. */
+        dirtyLines: () => window.glassShell.dirtyLines(file.path),
+        ...changeStepper((dir) => editorRef?.stepChange?.(dir)),
+        /* A link clicked off the cursor's line (RFC live-preview § 3.3): a wikilink opens its note exactly as Reading's does,
+           a web link opens in the browser, and any other address does nothing. The editor keeps its cursor and its text. */
+        onOpenLink: async (target, kind) => {   // the editor does not wait on it: a failed lookup or open is caught here
+          if (kind === 'wiki') {
+            const hit = await window.glassShell.resolveNote(target).catch(() => null);
+            if (hit) void openViewer(hit);
+            else toast(t('viewer.noNote', { name: target }));
+          } else if (kind === 'url' && /^https?:/i.test(target)) void window.glassShell.openExternal(target).catch(() => null);
+        },
+      });
+      editorRef.refreshGutter();
+      return;
+    }
     if (mode === 'source') {
       // source IS the editor — now syntax-highlighted (code-editor style): autosaves
       // 700ms after you stop typing, on blur, and on ⌘S.
       const after = (v) => save(v).then(() => { try { editor.refreshGutter?.(); } catch { /* gone */ } });
-      /* The change stepper lives in the viewer header and only exists when the file HAS
-         uncommitted changes — a "0 changes ‹ ›" control is noise on a clean file. */
-      /* NOTE: `el` is SHADOWED in this function (line ~2122 declares a local <div> named el),
-         so the global el() helper is unreachable here. Calling it threw "el is not a function"
-         before the viewer rendered anything — every file, every type, silently blank. Build
-         these with document.createElement directly rather than reintroducing the trap. */
-      const mkEl = (tag, cls, text) => {
-        const n = document.createElement(tag);
-        if (cls) n.className = cls;
-        if (text) n.textContent = text;
-        return n;
-      };
-      const chg = mkEl('span', 'chgnav'); chg.hidden = true;
-      const chgN = mkEl('span', 'chgcount');
-      const mk = (label, dir) => { const b2 = mkEl('button', 'chgbtn', label); b2.addEventListener('click', () => editor.stepChange?.(dir)); return b2; };
-      chg.append(chgN, mk('‹', -1), mk('›', 1));
-      chg.title = t('viewer.changesTip');
       const editor = buildCodeEditor(toEditor(file.content), langFor(name), {
-        onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
-        onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
-        onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
-        onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
-        onStep: (i, n) => { chgN.textContent = i + '/' + n; },
+        ...editHooks(after),
+        ...changeStepper((dir) => editor.stepChange?.(dir)),
+        readOnly: file.editable === false,
       }, file.path);
-      head.appendChild(chg);
       body.appendChild(editor);
       editorRef = editor;
       return;
@@ -6898,9 +7045,10 @@ async function openViewer(p) {
     // live task checkboxes — click toggles [ ]/[x] in the FILE (Obsidian-style)
     const boxes = md.querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box, i) => {
-      box.disabled = false;
+      box.disabled = file.editable === false;
       box.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (file.editable === false) return;
         let n = -1;
         const updated = file.content.replace(/^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\])/gm, (m, a, mark, b) => {
           n++;
@@ -6926,6 +7074,7 @@ async function openViewer(p) {
     body.appendChild(wrap);
   }
 
+  applyReadOnly(file);
   paint();
   setActive(id);
 }
@@ -8650,6 +8799,17 @@ window.glassShell.onIntent(async (m) => {
     case 'appScale':
       void stepAppScale(m.reset ? null : (Number(m.delta) || 0));
       return;
+    /* Edit › Undo / Redo (src/main/menu.ts editMenu). The browser's own command does not reliably reach a Live Preview
+       editor's history (its Redo never does), so the editor holding the focus answers from that history; anything else (a
+       terminal, the chat composer, a field, Source's textarea) gets the browser's own command from main, as before. */
+    case 'editUndo':
+    case 'editRedo': {
+      const cmd = m.kind === 'editUndo' ? 'undo' : 'redo';
+      const live = window.AiosLive?.focused?.();
+      if (live) live[cmd]();
+      else window.glassShell.editNative(cmd);
+      return;
+    }
     case 'recents':
       void openRecents();
       return;
@@ -14345,10 +14505,10 @@ function openSettingsTab() {
     };
     const eh = document.createElement('div'); eh.className = 'ttitle'; eh.textContent = t('settings.explorer'); wrap.appendChild(eh);
 
-    // "Open files in" (Glass cog parity): which mode a note opens in by default
+    // "Open files in" (Glass cog parity): which mode a note opens in by default, named with the viewer buttons' own strings
     const openSel = document.createElement('select');
     openSel.className = 'tinput';
-    for (const [l, v] of [[t('openNotesIn.rendered'), 'rendered'], [t('openNotesIn.source'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
+    for (const [l, v] of [[t('viewer.rendered'), 'rendered'], [t('viewer.live'), 'live'], [t('viewer.edit'), 'source']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; openSel.appendChild(o); }
     openSel.value = cfg.openNotesIn || 'rendered';
     openSel.addEventListener('change', async () => { await window.glassShell.setSetting('openNotesIn', openSel.value); OPENNOTESIN = openSel.value; toast(t('settings.saved')); });
     row(wrap, t('settings.openNotesIn'), openSel, t('settings.openNotesInHint'));

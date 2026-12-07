@@ -123,10 +123,12 @@ contextBridge.exposeInMainWorld('glassShell', {
   setSort: (folder: string, mode: string): Promise<{ master: string; overrides: Record<string, string> }> => ipcRenderer.invoke('fs:setSort', folder, mode),
   setMasterSort: (mode: string): Promise<{ master: string; overrides: Record<string, string> }> => ipcRenderer.invoke('fs:setMasterSort', mode),
   ptyCwd: (id: number): Promise<string | null> => ipcRenderer.invoke('pty:cwd', id),
-  fsRead: (p: string): Promise<{ path: string; content: string | null; unreadable?: 'binary' | 'large'; size?: number } | null> => ipcRenderer.invoke('fs:read', p),
+  fsRead: (p: string): Promise<{ path: string; content: string | null; unreadable?: 'binary' | 'large'; size?: number; editable?: boolean; reason?: 'lineEndings' | 'encoding' } | null> => ipcRenderer.invoke('fs:read', p),
   resolveNote: (name: string): Promise<string | null> => ipcRenderer.invoke('fs:resolveNote', name),
   resolveFile: (cand: string, base?: string): Promise<string | null> => ipcRenderer.invoke('fs:resolveFile', cand, base),
   dirtyLines: (abs: string): Promise<Array<[number, number]>> => ipcRenderer.invoke('fs:dirtyLines', abs),
+  /* Edit › Undo/Redo when no Live Preview editor has the focus: the browser's own command, from main (menu.ts editMenu). */
+  editNative: (cmd: 'undo' | 'redo'): void => ipcRenderer.send('edit:native', cmd),
   resolveFiles: (cands: string[], base?: string): Promise<{ open: Record<string, string>; reveal: Record<string, string> }> => ipcRenderer.invoke('fs:resolveFiles', cands, base),
   /* The chat's resolver: like resolveFiles (same cleaning, one batch) but inside the allowed roots only, folders count,
      and each hit says which it is. Kept apart so the terminal's {open, reveal} reply never changes shape. */
@@ -170,8 +172,10 @@ contextBridge.exposeInMainWorld('glassShell', {
   busComposing: (name: string, composing: boolean): void => { ipcRenderer.send('bus:composing', { name, composing }); },
   vaultRoot: (): Promise<string | null> => ipcRenderer.invoke('shell:vaultRoot'),
   fsWrite: (p: string, content: string): Promise<boolean> => ipcRenderer.invoke('fs:write', p, content),
+  /** The viewer's stale-rewrite net (RFC live-preview § 4.5): did a write right after my save drop what the save added? */
+  fsIsStaleRewrite: (before: string, saved: string, disk: string): Promise<boolean> => ipcRenderer.invoke('fs:isStaleRewrite', before, saved, disk),
   /** Save a note against the disk now (#159): merges an agent's change, or reports a conflict and writes nothing. */
-  fsSaveMerged: (p: string, base: string, mine: string, prefer?: 'mine', keepOnConflict?: boolean): Promise<{ ok: boolean; conflict?: boolean; disk?: string | null; content?: string; merged?: boolean; copy?: string | null }> => ipcRenderer.invoke('fs:saveMerged', p, base, mine, prefer, keepOnConflict),
+  fsSaveMerged: (p: string, base: string, mine: string, prefer?: 'mine', keepOnConflict?: boolean, recent?: { before: string; after: string }): Promise<{ ok: boolean; conflict?: boolean; stale?: boolean; disk?: string | null; content?: string; merged?: boolean; copy?: string | null }> => ipcRenderer.invoke('fs:saveMerged', p, base, mine, prefer, keepOnConflict, recent),
   /** A save conflict's other version, written beside the note as a new file that never overwrites anything (#159). */
   fsWriteConflictCopy: (p: string, content: string): Promise<string | null> => ipcRenderer.invoke('fs:writeConflictCopy', p, content),
   setupCheck: (): Promise<{ id: string; label: string; status: 'pass' | 'warn' | 'fail'; message: string; repairHint?: string; repairCmd?: string; canRepair: boolean }[]> => ipcRenderer.invoke('setup:check'),
@@ -284,6 +288,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   /* #75: start or stop recording one pane's raw output; resolves to the recording's path. */
   ptyRecord: (id: number, on: boolean, name: string, cols: number, rows: number): Promise<{ file: string }> => ipcRenderer.invoke('pty:record', { id, on, name, cols, rows }),
   fsUnwatchFile: (p: string): Promise<void> => ipcRenderer.invoke('fs:unwatchFile', p),
+  docLease: (p: string, dirty: boolean): Promise<void> => ipcRenderer.invoke('doc:lease', p, dirty),
   fsUnwatchAll: (): Promise<void> => ipcRenderer.invoke('fs:unwatchAll'),
   onFileChanged: (cb: (m: { path: string }) => void) => ipcRenderer.on('shell:fileChanged', (_e, m) => cb(m)),
   onRootsChanged: (cb: (m: { framework: string; vault: string }) => void) => ipcRenderer.on('shell:rootsChanged', (_e, m) => cb(m)),

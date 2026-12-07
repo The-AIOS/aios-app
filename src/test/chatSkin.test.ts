@@ -765,7 +765,7 @@ const gateHolds = (src: string): boolean => {
       && /path\.basename\(dir\) === `aios-smoke-chat-\$\{tag\}`/.test(g)
       && /path\.dirname\(tdir\) === projects/.test(g) && /isSymbolicLink\(\)/.test(g)
       && /chatSkinSetMode\('chat', \{ persist: false \}\)/.test(g) && /chatSkinSetMode\(\$\{JSON\.stringify\(priorMode\)\}, \{ persist: false \}\)/.test(g) && !/\.click\(\); return p\.view/.test(g) && /KeyboardEvent\('keydown', \{ key: 'Enter'/.test(g)
-      && /app\.exit\(ok && assets\.ok && chat\.status !== 'failed' \? 0 : 1\)/.test(src)
+      && /app\.exit\(ok && assets\.ok && live && chat\.status !== 'failed' \? 0 : 1\)/.test(src)
       && /smokeUserData = path\.join\(os\.tmpdir\(\), 'aios-smoke-userdata'\)/.test(src);
 };
 test('the real-session smoke gate: hidden window, skipped without claude, strict on request, always cleans up, deletes only what it can name', () => {
@@ -828,7 +828,7 @@ test('smoke: the chat-assets gate always runs, never skips, and a failure fails 
   assert.equal(gate(main.replace("o.hljs = !!(window.hljs && window.hljs.getLanguage && window.hljs.getLanguage('javascript'));", '')), false, 'control: a gate that does not look for the highlighter');
   assert.equal(gate(main.replace('if (ok && assets.ok) chat = await chatViewSmoke', 'if (ok) chat = await chatViewSmoke')), false, 'control: the real-session gate runs even when the assets gate failed');
   const live = (src: string, name: string): string => new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}\\n`).exec(src)?.[0] ?? '';
-  const proven = (src: string, name: string): boolean => /if \(chatAssetsProven\(out, label\)\) ok\(/.test(live(src, name));   // the packaged smoke of that platform only passes with the line
+  const proven = (src: string, name: string): boolean => /if \(chatAssetsProven\(out, label\) && liveEditorProven\(out, label\)\) ok\(/.test(live(src, name));   // the packaged smoke of that platform only passes with the line
   const pins = (src: string): boolean => /chat assets OK/.test(src) && /g\.assets/.test(src) && /AIOS_SMOKE_CHAT === '1' && g\.view !== 'ran'/.test(src)
     && /SMOKE_TIMEOUT_MS/.test(src) && /killTree\(p\)/.test(src)
     && proven(src, 'checkLiveLinux') && proven(src, 'checkLiveWindows');
@@ -836,7 +836,7 @@ test('smoke: the chat-assets gate always runs, never skips, and a failure fails 
   for (const fn of ['checkLiveLinux', 'checkLiveWindows']) {
     const f = live(verify, fn);
     assert.ok(f.length > 200, `${fn} was found`);
-    assert.equal(pins(verify.replace(f, f.replace('if (chatAssetsProven(out, label)) ok(', 'ok('))), false, `control: ${fn} passes without proving the chat assets`);
+    assert.equal(pins(verify.replace(f, f.replace('if (chatAssetsProven(out, label) && liveEditorProven(out, label)) ok(', 'ok('))), false, `control: ${fn} passes without proving the chat assets`);
   }
   assert.equal(pins(verify.replace('if (!g.assets) {', 'if (false) {').replace(/g\.assets/g, 'g.assetz')), false, 'control: verify:package passes without proving the chat assets');
   assert.equal(pins(verify.replace(/killTree\(p\)/g, "p.kill('SIGKILL')")), false, 'control: a harness kill that leaves the claude session behind');

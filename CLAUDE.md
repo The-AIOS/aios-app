@@ -22,11 +22,11 @@ Read [The-AIOS/aios → CONTRIBUTING.md](https://github.com/The-AIOS/aios/blob/m
 - **The pulse is native** (renderer/app.js renders PanelHost's feed — the iframe era ended 2026-06-11); `npm run sync-core` keeps the shared pure core flowing from `../aios-glass/src/core/`
 - **Action cards** in the pulse (Start · Daily · Quick · Workspaces · About you · Reports) reach parity with the extension's Home; each click reuses a renderer flow that already exists (pickers, ritual-in-primary, ingest, reports)
 - **Plugins** (`aios.ts` pluginCatalog/installedPlugins/knownMarketplaces → `openPluginsTab`): glass over `claude plugin`. Reads `~/.claude/plugins/{installed_plugins,known_marketplaces}.json`; installs/updates run the real CLI in a visible terminal. Catalog is the curated front shelf of the-aios.org/plugins (Partner Network: plugins + credentials); `status:'soon'` entries never offer a live install
-- Viewers render; **Obsidian edits** (editing is a later, deliberate gate)
+- Viewers render and edit: a Markdown note opens in **Rendered**, **Live Preview** (the default for new installs) or **Edit** (raw markdown), the names the viewer's buttons and Settings share; the App publishes an editing lease while the operator types, and agents wait on it once the framework's hook is installed; a note that can't survive a save opens read-only
 
 ## Commands
 - `npm start` — compile + launch
-- `npm run smoke` — SIX gates: window · pty · state · workbench · pulse · theme (also run against the packaged app)
+- `npm run smoke` — a fast group under one 25 s ceiling (window · pty · state · workbench · panel · theme · setup and viewer · chrome · update pill · shortcuts · animations · row actions · settings rebuild · header · restore · idle · boards · no renderer errors), then, if those pass, chat assets, and after it the Live Preview chain (editor bundle · live parity · live sync · live typing, each only after the one before passes) and chat view. Live sync and live typing need a fixture (`GLASS_FRAMEWORK_PATH`) and skip without one; `AIOS_SMOKE_STRICT=1` fails a skip (also run against the packaged app)
 - `npm test` — unit suite over a fixture vault
 - `npm run dist` — unsigned arm64 `.dmg`
 - `npm run sync-core` — refresh the shared pure core from aios-glass
