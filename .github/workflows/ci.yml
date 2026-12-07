@@ -197,6 +197,27 @@ jobs:
       # under it identically whether npm invoked it through cmd.exe, pwsh, or bash.
       - run: node --test --test-timeout=120000 "out/test/*.test.js"
 
+      # THE RELEASE LANE'S SIGNATURE READ, RUN FOR REAL (0.18.2). verify-publisher.cjs's authenticode(), through the
+      # same pwsh call the release lane makes, on Windows' own signed files. A unit test with a stubbed exec could not
+      # see that powershell.exe could not load Get-AuthenticodeSignature on this image; this can. explorer.exe carries
+      # its own Microsoft signature and must read Valid; notepad.exe is signed through a catalog, which not every
+      # Windows resolves, so it is only shown.
+      - name: The release lane's signature read works on this runner
+        run: |
+          node - <<'JS'
+          const vp = require('./scripts/verify-publisher.cjs');
+          const { execFileSync } = require('child_process');
+          const win = process.env.SystemRoot || 'C:\\Windows';
+          const own = vp.authenticode(win + '\\explorer.exe', execFileSync);
+          console.log(`explorer.exe: ${own.status} · ${own.subject}`);
+          const cat = vp.authenticode(win + '\\System32\\notepad.exe', execFileSync);
+          console.log(`notepad.exe (catalog-signed, shown only): ${cat.status} · ${cat.subject}`);
+          if (own.status !== 'Valid' || !/O=Microsoft Corporation/.test(own.subject)) {
+            console.error('::error::authenticode() did not read explorer.exe as Valid and signed by Microsoft');
+            process.exit(1);
+          }
+          JS
+
       # Build the nsis installer, then verify the SHIPPED tree — a PE .node, the ConPTY/winpty
       # helper set, and a launch of the packaged AIOS.exe --smoke. No xvfb: Windows runners have a
       # desktop session, and there is no chrome-sandbox to configure.

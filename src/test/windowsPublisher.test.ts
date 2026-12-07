@@ -129,6 +129,16 @@ test("electron-updater's null after 'Ignoring signature validation' is not count
   assert.equal(await no.verify([SUBJECT], 'c.exe'), 'publisherNames: …', 'a refusal still refuses');
 });
 
+test("Windows CI runs the lane's real signature read on the runner, not only a stub", () => {
+  const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+  const job = ci.slice(ci.indexOf('Windows build + packaged verify'), ci.indexOf('name: Secret scan'));
+  const at = job.indexOf("- name: The release lane's signature read works on this runner");
+  assert.ok(at > 0, 'the step is in the Windows job');
+  const step = job.slice(at);
+  assert.match(step, /require\('\.\/scripts\/verify-publisher\.cjs'\)[\s\S]*vp\.authenticode\([^)]*explorer\.exe', execFileSync\)/, 'it calls the real authenticode() with the real exec');
+  assert.match(step, /own\.status !== 'Valid'[\s\S]*process\.exit\(1\)/, 'and fails unless Windows says Valid');
+});
+
 test("the lane's check is wired where the release cannot skip it", () => {
   const wf = fs.readFileSync('.github/workflows/release-windows.yml', 'utf8');
   const verify = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Keep the installer'));
