@@ -234,3 +234,47 @@ jobs:
         uses: trufflesecurity/trufflehog@main
         with:
           extra_args: --results=verified,unknown
+
+  # The Windows release lane asks powershell.exe (5.1) for each file's Authenticode signature, started from node under a
+  # pwsh 7 step. That path never ran on a runner before 0.18.2's lane, and there it read "unknown". This job runs the same
+  # path against a file Windows itself signs, so a change to it is proven here, with no signing spent.
+  windows-authenticode:
+    name: Windows signature check (a file Windows signs)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - name: Diagnose (every variant, never fails)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          @'
+          const c = require('child_process');
+          const f = process.env.SystemRoot + '\\System32\\notepad.exe';
+          const q = `$s = Get-AuthenticodeSignature -LiteralPath '${f}'; "$($s.Status)|$($s.SignerCertificate.Subject)"`;
+          const imp = `try { Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; 'import ok' } catch { 'IMPORT FAILED: ' + $_.Exception.Message }; 'ps51 PSModulePath: ' + $env:PSModulePath`;
+          const byPath = `Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop; ` + q;
+          const run = (s, env) => { try { return c.execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', s], { encoding: 'utf8', env: env || process.env }).trim(); } catch (e) { return 'EXIT ' + e.status + ' ' + String(e.stdout || '') + String(e.stderr || ''); } };
+          const mode = process.argv[2];
+          console.log('node sees PSModulePath:', JSON.stringify(Object.keys(process.env).filter((k) => k.toUpperCase() === 'PSMODULEPATH').map((k) => process.env[k])));
+          if (mode === 'byPath') { console.log(run(byPath)); }
+          else if (mode === 'ps51Env') { const v = require('./scripts/verify-publisher.cjs'); console.log(JSON.stringify(v.authenticode(f, (a, b, o) => { try { return c.execFileSync(a, b, o); } catch (e) { return 'EXIT ' + e.status + ' ' + String(e.stdout || '') + String(e.stderr || ''); } }))); }
+          else { console.log(run(imp)); console.log(run(q)); }
+          '@ | Set-Content -Encoding utf8 diag.cjs
+          "pwsh PSModulePath: $env:PSModulePath"
+          "machine PSModulePath: $([Environment]::GetEnvironmentVariable('PSModulePath','Machine'))"
+          "== A inherited from pwsh (the tag's script)"; node diag.cjs plain
+          "== C main's script (ps51Env)"; node diag.cjs ps51Env
+          "== E explicit import by path, inherited env"; node diag.cjs byPath
+          $env:PSModulePath = $null
+          "== B cleared in pwsh (main's workflow line)"; node diag.cjs plain
+          $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+          "== D set to 5.1's own folder"; node diag.cjs plain
+      - name: Diagnose under Windows PowerShell (shell powershell)
+        shell: powershell
+        continue-on-error: true
+        run: |
+          "step PSModulePath: $env:PSModulePath"
+          "== F shell powershell, inherited"; node diag.cjs plain
