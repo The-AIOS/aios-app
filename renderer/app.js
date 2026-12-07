@@ -4765,7 +4765,12 @@ function dropPathsInto(id, p, paths) {
   if (p && p.view === 'chat' && p.chatSkin && p.chatSkin.input) { chatSkinInsertPaths(p.chatSkin, paths); return; }
   if (untypable(...paths)) return;   // a file name can hold a control character; quoting does not stop it
   noteOperatorKeys(p, 'drop');   // #81: a dropped path is a draft
-  window.glassShell.ptyWrite(id, paths.map(xQuote).join(' ') + ' ');
+  const text = paths.map(xQuote).join(' ') + ' ';
+  /* AS A PASTE (#292), through the terminal's own paste: when the program has turned bracketed paste on (Claude Code,
+     zsh, bash 5.1+), xterm wraps it in ESC[200~ … ESC[201~, so the program reads pasted text and never keys it binds.
+     term.paste() reaches the pty through onData, the same path as typing. */
+  if (p && p.term && typeof p.term.paste === 'function') p.term.paste(text);
+  else window.glassShell.ptyWrite(id, text);
 }
 function attachPaneDropTarget(p, id) {
   /* mousedown, not click: it fires before focus moves into xterm's textarea, so the marks update
@@ -7215,7 +7220,10 @@ function droppedPaths(ev) {
   const files = [...(dt.files || [])].map((f) => window.glassShell.pathForFile(f)).filter(Boolean);
   if (files.length) return Object.assign(tag(files, 'files'), { files: [...dt.files] });
   // Last resort: a URI list, which some sources give instead of File objects.
-  const list = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+  /* text/plain only beside a file (#292): Finder and Explorer put the file's URL there too, while text/plain ALONE is a
+     selection dragged from a browser or another app, which is not a path and is never typed into a session. */
+  const plainOk = [...(dt.types || [])].includes('Files');
+  const list = dt.getData('text/uri-list') || (plainOk ? dt.getData('text/plain') : '') || '';
   return tag(list.split(/\r?\n/).map((u) => u.trim()).filter((u) => u && !u.startsWith('#'))
     .map(fileUrlToPath), 'text');
 }
@@ -7273,7 +7281,9 @@ function attachDropZone(elm, onPath, opts = {}) {
      called preventDefault, and the browser rejected the drop: the zone lit up (that comes
      from the window-level dragenter) but nothing ever happened when you released.
      My synthetic test missed it because a hand-made dataTransfer has no protected mode. */
-  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'text/plain', 'Files'];
+  /* No 'text/plain' (#292): on its own it is a text selection, not a file. A file drag that also carries it is accepted
+     through 'Files' or our own type; droppedPaths reads text/plain only then. */
+  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'Files'];
   const ok = (ev) => {
     const types = [...(ev.dataTransfer?.types || [])];
     // Explicit refusal, not refusal-by-omission: a tab reorder must never be read as a path,
