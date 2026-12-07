@@ -306,6 +306,8 @@
   "settings.rotationRange": "Utilisez un nombre entier de {min} à {max}",
   "settings.rotationNeedsUpdate": "Mettez le framework à jour pour modifier ce réglage.",
   "settings.rotationUnread": "La liste des comptes n’a pas pu être lue. Les Réglages la redemandent quand le framework change.",
+  "update.alreadyOpen": "Une session de mise à jour est déjà ouverte.",
+  "update.restoredReplaced": "La session de mise à jour restaurée a été fermée : la nouvelle lance la mise à jour.",
   "settings.openNotesIn": "Ouvrir les fichiers en",
   "settings.openNotesInHint": "Comment une note s’ouvre par défaut : rendue, ou en markdown brut",
   "openNotesIn.rendered": "Aperçu rendu",

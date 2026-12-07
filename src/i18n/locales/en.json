@@ -306,6 +306,8 @@
   "settings.rotationRange": "Use a whole number from {min} to {max}",
   "settings.rotationNeedsUpdate": "Update the framework to change this.",
   "settings.rotationUnread": "The account list could not be read. Settings asks again when the framework changes.",
+  "update.alreadyOpen": "An update session is already open.",
+  "update.restoredReplaced": "The restored update session was closed: the new one runs the update.",
   "settings.openNotesIn": "Open files in",
   "settings.openNotesInHint": "How a note opens by default — rendered, or its raw markdown",
   "openNotesIn.rendered": "Rendered preview",

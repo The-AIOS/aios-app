@@ -8470,7 +8470,34 @@ async function closeTabsByName(m) {
   }
 }
 
+/* ONE UPDATE SESSION (#312). The pill and the self-update both open `claude --name update '/aios:update'`. A session restored
+   under that name (from an earlier click) then shared the name with the new run: two tabs reading "update", and once both
+   were live the bus refused the name. So before the new run starts, a LIVE update session is revealed instead (it is the
+   update the operator already has), and a restored one that was never resumed (a placeholder, no process) is closed: the
+   new run replaces it. */
+const isUpdateRequest = (m) => m.name === 'update' && /'\/aios:update'/.test(String(m.cmd || ''));
+function updateSessionSlot(list) {
+  let live = null;
+  const placeholders = [];
+  for (const [id, q] of list) {
+    if (!q || q.name !== 'update') continue;
+    if (q.kind === 'restore') placeholders.push(id);
+    else if (q.kind === 'term' && !q.exited && live == null) live = id;
+  }
+  return { live, placeholders };
+}
+
+/** True when the update request is already answered by a live update session (revealed); placeholders are closed. */
+function settleUpdateSlot() {
+  const slot = updateSessionSlot(panes);
+  if (slot.live != null) { setActive(slot.live); toast(t('update.alreadyOpen')); return true; }
+  for (const id of slot.placeholders) closePane(id);
+  if (slot.placeholders.length) toast(t('update.restoredReplaced'));
+  return false;
+}
+
 window.glassShell.onIntent(async (m) => {
+  if (m.kind === 'terminal' && isUpdateRequest(m) && settleUpdateSlot()) return;   // #312: one session named update
   switch (m.kind) {
     case 'terminal': {
       // cwd: a bus request's validated directory (main/busCwd); absent = the framework root.
