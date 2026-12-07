@@ -116,6 +116,14 @@ These are working features of today's Edit mode and must not regress in either e
   ordinary inputs keep exactly today's behaviour; tested both ways.
 - Tab inserts indentation (two spaces today); editor zoom
 
+**Lists, as in Obsidian (Live Preview only; Edit mode is unchanged).** In a list item, a task or a quote, Enter
+continues it on a new line: the same bullet and indentation, the next number, and an unchecked `- [ ] ` after a task.
+Enter on an item holding only its marker removes the marker and leaves the caret on that blank line (an empty nested
+item moves out one level instead). Backspace right after a marker removes it; a later item's marker becomes
+indentation first, and a second Backspace removes that. Shift+Enter is always a plain line break, and elsewhere Enter
+is a line break and Backspace deletes one character. Each key is one undo step, and on a read-only note none of them
+writes.
+
 ## 4. Safety — the anti-goals, in priority order
 
 The operator ranked the first four as deal-breakers, **losing text worst**. § 4.5 serves the first.

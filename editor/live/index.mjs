@@ -5,7 +5,7 @@ import { EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, drawSelection, keymap } from '@codemirror/view';
 import { deleteCharBackwardStrict, history, historyKeymap, insertNewline, redo, standardKeymap, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { html } from '@codemirror/lang-html';
 import { activeLinesOf, hiddenRanges } from './hide.mjs';
 import { TaskWidget, taskClicks } from './tasks.mjs';
@@ -64,17 +64,32 @@ const insertTwoSpaces = ({ state, dispatch }) => {
   return true;
 };
 
-/* Keys write what they say, as Source's textarea does: Enter is a line break and Backspace one character. CodeMirror's own
-   Enter adds indentation and drops a blank line's spaces, its Backspace deletes a whole indent unit, and the markdown keymap
-   continues list markup: all text the operator did not type (§ 4.2). ⌥↓/⌥↑ step through the uncommitted changes, as in
-   Source, read-only or not: they write nothing. */
+/** `command`, except on a read-only note, where it does nothing and leaves the key to the next binding. */
+const writable = (command) => (target) => !target.state.readOnly && command(target);
+
+/* Lists as in Obsidian (§ 3.4): in a list item, a task or a quote, Enter continues it (the same bullet and indentation, the
+   next number, a task unchecked), and on an item holding only its marker it removes the marker and ends the list. Backspace
+   right after a marker removes it. Both are CodeMirror's own markdown commands, bound here rather than through markdown()'s
+   keymap (addKeymap: false below) so that a read-only note takes neither. With nonTightLists: false, Enter on an empty
+   second item ends the list, where the stock command would turn the list loose and keep the marker. */
+const continueMarkup = writable(insertNewlineContinueMarkupCommand({ nonTightLists: false }));
+const deleteMarker = writable(deleteMarkupBackward);
+/* A plain line break: Enter anywhere else, and Shift+Enter everywhere, the escape hatch out of a list. */
+const lineBreak = writable(insertNewline);
+
+/* Everywhere else keys write what they say, as Source's textarea does: Enter is a line break, Backspace one character.
+   CodeMirror's own Enter adds indentation and drops a blank line's spaces, and its Backspace deletes a whole indent unit:
+   text the operator did not ask for (§ 4.2). ⌥↓/⌥↑ step through the uncommitted changes, as in Source, read-only or not:
+   they write nothing. */
 const keys = (save, step) => keymap.of([
   { key: 'Mod-s', run: () => { save(); return true; }, preventDefault: true },
   { key: 'Tab', run: insertTwoSpaces, shift: insertTwoSpaces },
   { key: 'Alt-ArrowDown', run: () => { step(1); return true; }, preventDefault: true },
   { key: 'Alt-ArrowUp', run: () => { step(-1); return true; }, preventDefault: true },
-  { key: 'Enter', run: insertNewline, shift: insertNewline },
-  { key: 'Backspace', run: deleteCharBackwardStrict, shift: deleteCharBackwardStrict, preventDefault: true },
+  { key: 'Enter', run: continueMarkup, shift: lineBreak },
+  { key: 'Enter', run: lineBreak },
+  { key: 'Backspace', run: deleteMarker, shift: deleteCharBackwardStrict, preventDefault: true },
+  { key: 'Backspace', run: deleteCharBackwardStrict },
   { mac: 'Ctrl-h', run: deleteCharBackwardStrict },
   ...historyKeymap,
   ...standardKeymap,
@@ -86,7 +101,8 @@ const keys = (save, step) => keymap.of([
 const noteHtml = html({ matchClosingTags: false, autoCloseTags: false });
 
 /* The note's markdown (§ 3.3): GFM, plus wikilinks, frontmatter kept out of the parse, and fenced code parsed in its
-   language (blocks.mjs: only the parsers, so no language adds an input handler either). Pasting a URL stays a paste. */
+   language (blocks.mjs: only the parsers, so no language adds an input handler either). Pasting a URL stays a paste. Its
+   keymap is left out: the two list commands it binds are in `keys` above, where a read-only note is checked. */
 const noteMarkdown = frontmatterAware(markdown({
   base: markdownLanguage,
   extensions: [frontmatterBlock, wikiLinks, setextPlain],

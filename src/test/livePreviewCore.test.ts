@@ -415,25 +415,36 @@ test('a file drop is declined; a text drop is left to the editor', async () => {
   assert.equal(wired(src.replace('    fileDrops,\n', '')), false, 'negative control');
 });
 
-test('Enter is a plain line break and Backspace removes one character', async () => {
+/* Enter continues a list, a task or a quote, and Backspace right after a marker removes it (liveEnter.test.ts). Everywhere
+   else the keys write what they say, as Source's textarea does; Shift+Enter does so everywhere, lists included. */
+test('Shift+Enter is a plain line break, Enter off a list adds no indentation, and Backspace on ordinary text removes one character', async () => {
   const { st, view, md, cmd, live } = await load();
-  /** The key run as the view runs it: the bindings for it in the order the editor's keymaps give them, until one handles it. */
+  /** The key run as the view runs it: the bindings for it in the order the editor's keymaps give them, until one handles it.
+      `Shift-<key>` runs a binding's `shift` command. */
   const press = (s: any, key: string) => {
+    const shift = key.startsWith('Shift-'), name = shift ? key.slice(6) : key;
     let out = s;
     const target = { state: s, dispatch: (tr: any) => { out = tr.state; } };
-    for (const b of s.facet(view.keymap).flat()) if (b.key === key && b.run && b.run(target)) return out.doc.toString();
+    for (const b of s.facet(view.keymap).flat()) {
+      const run = shift ? b.shift : b.run;
+      if (b.key === name && run && run(target)) return out.doc.toString();
+    }
     return s.doc.toString();
   };
   const at = (doc: string, pos = doc.length, extensions?: unknown) =>
     (extensions ? st.EditorState.create({ doc, selection: { anchor: pos }, extensions }) : live.liveState(doc).update({ selection: { anchor: pos } }).state);
-  for (const line of ['- a', '  - b', '1. x', '- [ ] t', '> q', '    code', 'trailing  ', '\t- tab']) {
-    assert.equal(press(at(line), 'Enter'), line + '\n', `Enter after ${JSON.stringify(line)}: no list markup, no indentation, spaces kept`);
+  for (const line of ['- a', '  - b', '1. x', '- [ ] t', '> q', '- ', '    code', 'trailing  ', '\t- tab']) {
+    assert.equal(press(at(line), 'Shift-Enter'), line + '\n', `Shift+Enter after ${JSON.stringify(line)}: no list markup, no indentation, spaces kept`);
+  }
+  for (const line of ['    code', 'trailing  ', '\t- tab', '# Heading', '  indented text']) {
+    assert.equal(press(at(line), 'Enter'), line + '\n', `Enter after ${JSON.stringify(line)}: not a list, so a line break, no indentation, spaces kept`);
   }
   assert.equal(press(at('ab', 1), 'Enter'), 'a\nb', 'mid-line: the line splits, nothing else');
-  assert.equal(press(at('- a', 3, [md.markdown(), view.keymap.of(cmd.defaultKeymap)]), 'Enter'), '- a\n- ', 'negative control: markdown()\'s keymap continues the list');
-  for (const [doc, pos, want] of [['    x', 4, '   x'], ['ab', 2, 'a'], ['- [ ] ', 6, '- [ ]'], ['- ', 2, '-'], ['a\nb', 2, 'ab']] as const) {
+  assert.equal(press(at('  x', 3, [md.markdown(), view.keymap.of(cmd.defaultKeymap)]), 'Enter'), '  x\n  ', 'negative control: the default Enter indents');
+  for (const [doc, pos, want] of [['    x', 4, '   x'], ['ab', 2, 'a'], ['- a', 3, '- '], ['- [ ] t', 7, '- [ ] '], ['a\nb', 2, 'ab']] as const) {
     assert.equal(press(at(doc, pos), 'Backspace'), want, `Backspace at ${pos} of ${JSON.stringify(doc)}: one character`);
   }
+  assert.equal(press(at('- ', 2), 'Shift-Backspace'), '-', 'Shift+Backspace stays one character, after a marker too');
   assert.equal(press(at('    x', 4, view.keymap.of(cmd.defaultKeymap)), 'Backspace'), '  x', 'negative control: the default Backspace deletes an indent unit');
 });
 
