@@ -204,6 +204,15 @@ and one branch per open PR.
   staged, and installs on the next quit. Zero in-app UI required for the happy
   path; a "restart to update" affordance folds into the Needs-you inbox card
   later (batch G).
+- **Each platform checks an update differently before it installs it.** macOS: the code signature (above).
+  Windows: the installer's Authenticode signature must be Valid and its signer must match, key for key, a DN in
+  `build.win.signtoolOptions.publisherName` (package.json), which the build writes into `app-update.yml`. Linux: the
+  App checks and offers the download from the releases page, and never downloads or installs an update itself
+  (`src/core/updateMode.ts`), because a Linux package in the feed carries only a checksum from the same release.
+- **Renewing the Windows certificate.** The list is a list so a new certificate can be added before it signs anything.
+  If the renewed certificate's subject differs in any of CN, O, L or C, ship a release that lists **both** DNs, signed
+  with the old certificate, before the first release signed with the new one. Otherwise every installed App refuses
+  that release as an update. The lane (`scripts/verify-publisher.cjs`) refuses a build whose signer is not listed.
 - **One Release per version is the feed** — electron-updater polls the newest
   Release and reads its `latest-mac.yml`. We deliberately do **not** copy Buzz's
   separate rolling `-latest` release: that is a Tauri-updater idiom; the

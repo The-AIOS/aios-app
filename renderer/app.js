@@ -4308,6 +4308,9 @@ function showUpdatePill(version, state = 'ready', pct = null) {
     pill.className = 'updpill';
     acts.appendChild(pill);   // last child = rightmost in the title bar
     pill.addEventListener('click', async () => {
+      /* Linux (core/updateMode.ts): the App offers the download and never installs it. The click opens the releases
+         page, a fixed address in main; nothing is installed and nothing closes. */
+      if (pill.dataset.state === 'offer') { await window.glassShell.updaterOpenDownload(); return; }
       if (pill.dataset.state !== 'ready') return;   // still downloading — nothing to install yet
       const v = pill.dataset.version || '';
       // Confirm, because this closes live terminals. Session restore (#28) softened the cost —
@@ -4337,7 +4340,10 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   const downloading = state === 'downloading';
   pill.classList.toggle('downloading', downloading);
   pill.disabled = downloading;
-  if (downloading) {
+  if (state === 'offer') {
+    pill.textContent = t('update.pillOffer');
+    pill.title = t('update.tipOffer', { version: version || '' });
+  } else if (downloading) {
     /* A percentage only appears once electron-updater reports one. Rendering "0%" before the
        first progress event would claim precision we do not have, and a download that stalls at
        a fabricated 0 is worse than one that simply says it is running. */
@@ -4422,6 +4428,7 @@ if (window.glassShell.onUpdater) {
       tellUpdaterUnattended();
     }
     else if (channel === 'available') showUpdatePill((payload || {}).version, 'downloading');
+    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer');
     else if (channel === 'progress') {
       /* Progress can arrive without a version in the payload, and it must not blank the one
          'available' already gave us — the tooltip names the version being fetched. */
@@ -8656,7 +8663,7 @@ window.glassShell.onIntent(async (m) => {
            connection problem sends the operator to check their wifi for a structural limitation. */
         if (r && r.dev) { toast(t('update.devBuild', { version: r.current })); return; }
         if (!r || !r.ok) { toast(t('update.checkFailed')); return; }
-        if (r.version && r.version !== r.current) toast(t('update.found', { version: r.version }));
+        if (r.version && r.version !== r.current) toast(t(r.offer ? 'update.foundOffer' : 'update.found', { version: r.version }));
         else toast(t('update.upToDate', { version: r.current }));
       })();
       return;
@@ -8816,7 +8823,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'brain'], [3, 'term'], [4, 'folder'], [5, 'wrench'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'term'], [3, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.2: framework, terminal, update safety)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -8861,7 +8868,7 @@ function openWhatsNewTab() {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
