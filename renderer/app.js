@@ -8467,6 +8467,8 @@ window.glassShell.onIntent(async (m) => {
       const id = await createPane({ name: m.name || 'terminal', cmd: m.cmd, cwd: typeof m.cwd === 'string' ? m.cwd : undefined, background: busBackground(m), bus: m.bus === true });   // bus: #182's trust watch
       // group: a bus spawn/resume asked for a tab group by name (core/commandBus parseGroup).
       if (id && typeof m.group === 'string' && m.group) tgJoinByName(id, m.group, typeof m.color === 'string' ? m.color : '');   // #190: the colour, only for a new group
+      // #313: the self-update run is marked only once its session opened; a refused pane (setup gate, a held name) is not.
+      if (typeof m.pairRun === 'string' && m.pairRun) { try { window.glassShell.pairRunOpened(m.pairRun, !!id); } catch { /* main not ready */ } }
       return;
     }
     case 'toggleChatView': void chatSkinToggleMode(); return;
