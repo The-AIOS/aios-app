@@ -130,9 +130,13 @@ jobs:
         if: env.ESIGNER == 'yes'
         shell: pwsh
         run: |
-          # powershell.exe (5.1), which the check starts, must not inherit pwsh 7's module path: with it, it cannot load
-          # Microsoft.PowerShell.Security and every file reads "unknown" (0.18.2's lane). electron-updater clears it too.
-          $env:PSModulePath = $null
+          # The check comes from the same commit as this workflow. A run started by hand builds the tag but takes the
+          # workflow from main, so a fix to the check reaches a release already tagged (0.18.2). The App is built above
+          # and this file is not packaged; on a tag push the commit is the tag itself and nothing changes.
+          git fetch --quiet --depth 1 origin "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { throw "cannot fetch the workflow's commit $env:GITHUB_SHA" }
+          git show "$($env:GITHUB_SHA):scripts/verify-publisher.cjs" > scripts/verify-publisher.cjs
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the check from $env:GITHUB_SHA" }
           $files = @('dist\win-unpacked\AIOS.exe') + (Get-ChildItem dist\*.exe | ForEach-Object { $_.FullName })
           node scripts/verify-publisher.cjs dist\win-unpacked @files
           if ($LASTEXITCODE -ne 0) { throw "the Windows build is not signed by a listed publisher, or the App's own check refuses it" }

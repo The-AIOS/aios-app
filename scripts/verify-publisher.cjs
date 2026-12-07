@@ -58,21 +58,12 @@ function packagedPublishers(appUpdateYml) {
   return p == null ? [] : (Array.isArray(p) ? p : [p]).map(String);
 }
 
-/** The environment for powershell.exe, without PSModulePath. Windows PowerShell 5.1 started from PowerShell 7 (the
- *  lane's `shell: pwsh` steps) inherits 7's module path, cannot load its own Microsoft.PowerShell.Security, and so
- *  never runs Get-AuthenticodeSignature: every file read "unknown" in the 0.18.2 lane. electron-updater clears the
- *  same variable before its own call (electron-builder#7127); this check does what the App does. Windows keys are
- *  case-insensitive, so every spelling goes. */
-function ps51Env(env) {
-  const e = { ...env };
-  for (const k of Object.keys(e)) if (k.toUpperCase() === 'PSMODULEPATH') delete e[k];
-  return e;
-}
-
-/** Windows' verdict on one file: status and signer subject. */
+/** Windows' verdict on one file: status and signer subject, read by PowerShell 7 (`pwsh`), as the 0.18.1 lane read it.
+ *  Windows PowerShell 5.1 (`powershell.exe`) cannot load Microsoft.PowerShell.Security on the windows-2025 runner image,
+ *  with or without PSModulePath: every file read "unknown" in 0.18.2's lane, twice. */
 function authenticode(file, exec) {
   const ps = `$s = Get-AuthenticodeSignature -LiteralPath '${String(file).replace(/'/g, "''")}'; "$($s.Status)|$($s.SignerCertificate.Subject)"`;
-  const out = String(exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: ps51Env(process.env) })).trim();
+  const out = String(exec('pwsh', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' })).trim();
   const i = out.indexOf('|');
   return i < 0 ? { status: out, subject: '' } : { status: out.slice(0, i), subject: out.slice(i + 1) };
 }
@@ -110,24 +101,52 @@ async function verify({ pkg, unpacked, files, read, exec, updaterVerify, log }) 
   return problems;
 }
 
+/** electron-updater's own check, watched. When its PowerShell call fails it logs "Ignoring signature validation" and
+ *  answers null, its "accepted", without having checked anything. That null is not counted as the App accepting the
+ *  file: it is said as a warning, and the Authenticode and publisher check above stands alone for that file. */
+function watchedUpdater(verifySignature, print) {
+  const state = { ran: 0, skipped: 0, last: false };
+  const logger = {
+    info: () => {}, debug: () => {},
+    error: (m) => print(`  updater: ${m}`),
+    warn: (m) => { print(`  updater: ${m}`); if (/Ignoring signature validation/i.test(String(m))) state.last = true; },
+  };
+  return {
+    state,
+    verify: async (list, file) => {
+      state.last = false;
+      const r = await verifySignature(list, file, logger);
+      if (r == null && state.last) {
+        state.skipped++;
+        print(`::warning::${file}: electron-updater's own check could not run here (its PowerShell call failed), so it is not counted as accepted`);
+      } else if (r == null) state.ran++;
+      return r;
+    },
+  };
+}
+
 async function main(argv) {
   const [unpacked, ...files] = argv;
   if (!unpacked) { console.error('usage: node scripts/verify-publisher.cjs <dist/win-unpacked> <file> [<file> …]'); return 2; }
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const { verifySignature } = require('electron-updater/out/windowsExecutableCodeSignatureVerifier');
-  const quiet = { info: () => {}, warn: (m) => console.log(`  updater: ${m}`), error: (m) => console.log(`  updater: ${m}`), debug: () => {} };
+  const updater = watchedUpdater(verifySignature, (m) => console.log(m));
   const problems = await verify({
     pkg, unpacked, files,
     read: (p) => fs.readFileSync(p, 'utf8'),
     exec: childProcess.execFileSync,
-    updaterVerify: (list, file) => verifySignature(list, path.resolve(file), quiet),
+    updaterVerify: (list, file) => updater.verify(list, path.resolve(file)),
     log: (m) => console.log(m),
   });
   for (const p of problems) console.error(`::error::${p}`);
-  if (!problems.length) console.log(`ok: ${files.length} file(s) signed by a listed publisher, and the App's own check accepts each`);
+  if (!problems.length) {
+    const { ran, skipped } = updater.state;
+    console.log(`ok: ${files.length} file(s) signed by a listed publisher; the App's own check accepted ${ran}`
+      + (skipped ? ` and could not run for ${skipped}` : ''));
+  }
   return problems.length ? 1 : 0;
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(e); process.exit(1); });
 
-module.exports = { configuredPublishers, subjectMatches, packagedPublishers, ps51Env, authenticode, checkFile, verify, main };
+module.exports = { configuredPublishers, subjectMatches, packagedPublishers, authenticode, watchedUpdater, checkFile, verify, main };

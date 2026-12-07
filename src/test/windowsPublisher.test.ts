@@ -80,7 +80,7 @@ function lane(o: { status?: string; subject?: string; yml?: string; updater?: (l
     go: () => vp.verify({
       pkg, unpacked: 'dist/win-unpacked', files: ['dist/win-unpacked/AIOS.exe', 'dist/AIOS-x64.exe'],
       read: () => yml,
-      exec: (cmd: string) => { assert.equal(cmd, 'powershell.exe'); return `${o.status ?? 'Valid'}|${o.subject ?? SUBJECT}`; },
+      exec: (cmd: string) => { assert.equal(cmd, 'pwsh'); return `${o.status ?? 'Valid'}|${o.subject ?? SUBJECT}`; },
       updaterVerify: o.updater ?? (async (_l: string[], f: string) => { calls.push(f); return null; }),
       log: () => {},
     }) as Promise<string[]>,
@@ -102,25 +102,31 @@ test('the lane refuses: not Valid, another signer, a packaged list that differs,
   assert.match((await lane({ updater: async () => { throw new Error('powershell gone'); } }).go()).join('\n'), /verifier failed: powershell gone/);
 });
 
-test('powershell.exe gets no PSModulePath, in any spelling: inherited from pwsh 7 it cannot load Get-AuthenticodeSignature', () => {
-  /* 0.18.2's lane: the verify step runs in pwsh, the check starts powershell.exe 5.1, and with 7's module path
-     inherited every file read "unknown". electron-updater clears the variable for the App's own check
-     (electron-builder#7127); the lane must do the same, or a correctly signed build cannot ship. */
-  assert.deepEqual(vp.ps51Env({ PATH: 'p', PSModulePath: 'C:\\pwsh7\\Modules', psmodulepath: 'x' }), { PATH: 'p' });
-  const before = process.env.PSModulePath;
-  process.env.PSModulePath = 'C:\\Program Files\\PowerShell\\7\\Modules';
-  try {
-    let seen: Record<string, string> | undefined;
-    const v = vp.authenticode('dist/AIOS-x64.exe', (cmd: string, _a: string[], opts: { env: Record<string, string> }) => {
-      assert.equal(cmd, 'powershell.exe'); seen = opts.env; return `Valid|${SUBJECT}`;
-    });
-    assert.deepEqual(v, { status: 'Valid', subject: SUBJECT });
-    assert.ok(seen, 'the call passes an explicit environment');
-    assert.ok(!Object.keys(seen!).some((k) => k.toUpperCase() === 'PSMODULEPATH'), 'and it has no PSModulePath');
-    assert.ok(seen!.PATH !== undefined || seen!.Path !== undefined, 'everything else is kept');
-  } finally {
-    if (before === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = before;
-  }
+test("Authenticode is read by pwsh, never powershell.exe: 5.1 cannot load it on the runner image", () => {
+  /* 0.18.2's lane, twice: powershell.exe could not load Microsoft.PowerShell.Security on windows-2025, with or without
+     PSModulePath, and every file read "unknown". The 0.18.1 lane read signatures in pwsh and that worked. */
+  let seen = '';
+  const v = vp.authenticode('dist/AIOS-x64.exe', (cmd: string) => { seen = cmd; return `Valid|${SUBJECT}`; });
+  assert.equal(seen, 'pwsh');
+  assert.deepEqual(v, { status: 'Valid', subject: SUBJECT });
+  const src = fs.readFileSync('scripts/verify-publisher.cjs', 'utf8');
+  assert.doesNotMatch(src, /exec\('powershell\.exe'/, 'no call to Windows PowerShell 5.1');
+});
+
+test("electron-updater's null after 'Ignoring signature validation' is not counted as the App accepting the file", async () => {
+  const out: string[] = [];
+  const skips = vp.watchedUpdater(async (_l: string[], _f: string, log: { warn: (m: string) => void }) => {
+    log.warn('Cannot execute Get-AuthenticodeSignature: x. Ignoring signature validation due to unsupported powershell version.');
+    return null;
+  }, (m: string) => out.push(m));
+  assert.equal(await skips.verify([SUBJECT], 'a.exe'), null, 'the lane still ships on the Authenticode check above');
+  assert.deepEqual([skips.state.ran, skips.state.skipped], [0, 1]);
+  assert.ok(out.some((m) => /::warning::a\.exe: electron-updater's own check could not run here/.test(m)));
+  const real = vp.watchedUpdater(async () => null, () => {});
+  await real.verify([SUBJECT], 'b.exe');
+  assert.deepEqual([real.state.ran, real.state.skipped], [1, 0]);
+  const no = vp.watchedUpdater(async () => 'publisherNames: …', () => {});
+  assert.equal(await no.verify([SUBJECT], 'c.exe'), 'publisherNames: …', 'a refusal still refuses');
 });
 
 test("the lane's check is wired where the release cannot skip it", () => {
@@ -128,8 +134,9 @@ test("the lane's check is wired where the release cannot skip it", () => {
   const verify = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Keep the installer'));
   assert.match(verify, /if: env\.ESIGNER == 'yes'/);
   assert.match(verify, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files/);
-  // Cleared in the step itself too: a run started by hand takes this workflow from main but the script from the tag.
-  assert.match(verify, /\$env:PSModulePath = \$null\n[\s\S]*node scripts\/verify-publisher\.cjs/, 'PSModulePath is cleared before the check runs');
+  // A run started by hand takes this workflow from main but builds the tag: the check must come from the workflow's commit.
+  assert.match(verify, /git fetch --quiet --depth 1 origin "\$env:GITHUB_SHA"[\s\S]*git show "\$\(\$env:GITHUB_SHA\):scripts\/verify-publisher\.cjs" > scripts\/verify-publisher\.cjs[\s\S]*node scripts\/verify-publisher\.cjs/,
+    "the check is taken from the workflow's own commit before it runs");
   assert.doesNotMatch(verify, /-notmatch 'Pulsar Labs'/, 'no substring match on a name: any subject containing it passed');
   // An unsigned build never gets past the lane at all (it fails closed in "Say plainly … and stop").
   assert.match(wf, /- name: Say plainly when this build is unsigned, and stop\n\s+if: env\.ESIGNER != 'yes'[\s\S]*?exit 1/);
