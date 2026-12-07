@@ -305,6 +305,8 @@
   "settings.rotationFailed": "Δεν ήταν δυνατή η αποθήκευση της εναλλαγής λογαριασμών",
   "settings.rotationRange": "Χρησιμοποιήστε έναν ακέραιο από {min} έως {max}",
   "settings.rotationNeedsUpdate": "Ενημέρωσε το framework για να το αλλάξεις.",
+  "update.alreadyOpen": "Μια συνεδρία ενημέρωσης είναι ήδη ανοιχτή.",
+  "update.restoredReplaced": "Η συνεδρία ενημέρωσης που επανήλθε έκλεισε: η νέα εκτελεί την ενημέρωση.",
   "settings.openNotesIn": "Άνοιγμα αρχείων ως",
   "settings.openNotesInHint": "Πώς ανοίγει μια σημείωση από default — σε προεπισκόπηση ή ο κώδικας markdown",
   "openNotesIn.rendered": "Προεπισκόπηση",

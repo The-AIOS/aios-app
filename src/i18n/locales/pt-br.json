@@ -305,6 +305,8 @@
   "settings.rotationFailed": "Não foi possível salvar a rotação de contas",
   "settings.rotationRange": "Use um número inteiro de {min} a {max}",
   "settings.rotationNeedsUpdate": "Atualize o framework para mudar isso.",
+  "update.alreadyOpen": "Já há uma sessão de atualização aberta.",
+  "update.restoredReplaced": "A sessão de atualização restaurada foi fechada: a nova executa a atualização.",
   "settings.openNotesIn": "Abrir arquivos em",
   "settings.openNotesInHint": "Como uma nota abre por padrão — renderizada, ou o markdown cru",
   "openNotesIn.rendered": "Visualização renderizada",

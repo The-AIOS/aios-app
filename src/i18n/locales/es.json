@@ -305,6 +305,8 @@
   "settings.rotationFailed": "No se pudo guardar la rotación de cuentas",
   "settings.rotationRange": "Usá un número entero de {min} a {max}",
   "settings.rotationNeedsUpdate": "Actualiza el framework para cambiar esto.",
+  "update.alreadyOpen": "Ya hay una sesión de actualización abierta.",
+  "update.restoredReplaced": "Se cerró la sesión de actualización restaurada: la nueva ejecuta la actualización.",
   "settings.openNotesIn": "Abrir archivos en",
   "settings.openNotesInHint": "Cómo se abre una nota por defecto — renderizada, o su markdown crudo",
   "openNotesIn.rendered": "Vista renderizada",
