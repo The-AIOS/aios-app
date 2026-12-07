@@ -60,6 +60,9 @@ try {
   if (prevTag) throw new Error('explicit ref given');
   const tags = execFileSync('git', ['tag', '--sort=-v:refname'], { encoding: 'utf8' })
     .split('\n').map((t) => t.trim()).filter(Boolean)
+    /* Releases only. `-v:refname` sorts v0.18.2-beta.1 ABOVE v0.18.2, so without this a stable cut compared itself with
+       its own beta (and a beta.2 with beta.1) and failed whenever the copy carried over, which is the normal case. */
+    .filter((t) => /^v\d+\.\d+\.\d+$/.test(t))
     .filter((t) => t !== `v${version}`);
   prevTag = tags[0] || '';
 } catch { /* no git, or no tags — fall through to the pass below */ }

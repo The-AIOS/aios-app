@@ -36,3 +36,16 @@ export function publishedByAnotherLane(release: { isDraft: boolean; assets: stri
   const have = new Set(release.assets);
   return REQUIRED_MANIFESTS.every((m) => have.has(m));
 }
+
+/**
+ * How the gate publishes a tag (#259's beta). A release tag (`v0.18.1`) goes public as the LATEST
+ * release, which is the one electron-updater's stable feed reads (`releases/latest`). A pre-release
+ * tag (`v0.18.2-beta.1`) goes public as a PRE-RELEASE and is never marked latest, so no stable install
+ * is offered it; only a machine where it is installed by hand runs it. Any other shape is refused:
+ * the gate never guesses which of the two a tag is.
+ */
+export function publishArgs(tag: string): string[] | null {
+  if (/^v\d+\.\d+\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--latest'];
+  if (/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--prerelease', '--latest=false'];   // only -beta.N, as the refusal says
+  return null;
+}

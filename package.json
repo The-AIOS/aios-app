@@ -1,7 +1,7 @@
 {
   "name": "aios-app",
   "productName": "AIOS",
-  "version": "0.18.1",
+  "version": "0.18.2",
   "desktopName": "aios.desktop",
   "description": "AIOS App — the one-for-all AIOS desktop application. Glass, not engine.",
   "license": "GPL-2.0-or-later",
@@ -165,6 +165,9 @@
         "sign": "./scripts/sign-windows.cjs",
         "signingHashAlgorithms": [
           "sha256"
+        ],
+        "publisherName": [
+          "CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY"
         ]
       },
       "target": [
@@ -204,6 +207,11 @@
     "obsidian",
     "second-brain"
   ],
+  "aios": {
+    "requires": {
+      "framework": "v0.8.22"
+    }
+  },
   "overrides": {
     "js-yaml": "^4.3.2"
   }

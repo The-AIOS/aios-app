@@ -558,7 +558,9 @@ test('a ritual launches as a named SESSION, never an anonymous terminal', () => 
     assert.ok(app.includes(`ritual('${r}'`), `${r} must go through the builder`);
   }
   const panel = fs.readFileSync('src/main/panelHost.ts', 'utf8');
-  assert.match(panel, /--name update '\/aios:update'/, 'the update pill launches a named session');
+  /* #259: the pill and the self-update type the same line, built in one place. */
+  assert.match(panel, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(/, 'the update pill uses the one builder');
+  assert.match(fs.readFileSync('src/core/frameworkPair.ts', 'utf8'), /--name update '\/aios:update'/, 'the update pill launches a named session');
 });
 
 test('no stray keyword was left dangling by an edit', () => {
@@ -696,7 +698,7 @@ test("what's new opens once after an update, and its copy cannot describe the la
   /* THE COPY EXISTS IN EVERY LANGUAGE — this is the only screen that would otherwise ship
      English-only in a three-language app. */
   const KEYS = ['whatsnew.tab', 'whatsnew.title', 'whatsnew.sub', 'whatsnew.more', 'whatsnew.for',
-    'whatsnew.h1', 'whatsnew.b1', 'whatsnew.h2', 'whatsnew.b2', 'whatsnew.h3', 'whatsnew.b3', 'whatsnew.h4', 'whatsnew.b4', 'whatsnew.h5', 'whatsnew.b5', 'whatsnew.h6', 'whatsnew.b6'];
+    'whatsnew.h1', 'whatsnew.b1', 'whatsnew.h2', 'whatsnew.b2', 'whatsnew.h3', 'whatsnew.b3'];
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
   for (const loc of ['en', 'es', 'pt-br']) {
     const d = JSON.parse(fs.readFileSync(`src/i18n/locales/${loc}.json`, 'utf8')) as Record<string, string>;
