@@ -295,6 +295,71 @@ export function taskFileInstruction(file: string): string {
 }
 
 /**
+ * How a task that spilled to a file (needsTaskFile) reaches the session.
+ *
+ *  · 'shell': the pane's shell reads the file into the prompt argument (shellReadArg). The session
+ *    starts with the task itself as its first prompt and is granted nothing.
+ *  · 'read': the session is told to read the file and is granted its folder with `--add-dir` (aios#231).
+ *
+ * WHY 'shell' EXISTS. Claude Code asks "Is this a directory you created or one you trust?" for every
+ * folder a launch adds that it has not seen, and every handoff folder is new by design: one fresh
+ * private folder per file. The bus opens its tabs in the background, so a spawn or resume with a long
+ * task sat on that question with nobody at the pane: no registry entry, no transcript, unreachable
+ * by `send` and `kill`, and logged as fulfilled. Trusting ~/.aios/run once (canonical aios#323) only
+ * helps an operator who has done it. A session that is granted nothing has nothing to be asked about,
+ * and it can read less than before: not even its own handoff folder.
+ *
+ * 'read' stays where the shell cannot hand the text over intact:
+ *  · Windows. The pane's shell is Windows PowerShell 5.1, which passes an argument to a native program
+ *    by wrapping it in quotes without escaping the quotes inside, so a task containing `"` arrives
+ *    split into pieces. Every Windows task already spills to a file for the same reason.
+ *  · A shell that is not POSIX (paneShellKind 'other': fish, nu, csh). `"$( )"` is POSIX syntax, and
+ *    the App writes nothing else for those shells either (see launcherModelArg).
+ *  · A task too big for one argument. Linux caps a single argument at 128 KiB (MAX_ARG_STRLEN); past
+ *    that the shell fails with "argument list too long" and no session starts at all.
+ *  · A task that starts with `-`. As the prompt argument `claude` would parse it as an option: a task
+ *    reading `--permission-mode=bypassPermissions` would set that mode, not be read. The read-the-file
+ *    line can never start with one.
+ */
+export type TaskTransport = 'shell' | 'read';
+
+/** The largest task, in UTF-8 bytes, handed over as one argument. Well under Linux's 128 KiB per argument. */
+export const MAX_SHELL_TASK_BYTES = 100_000;
+
+export function taskTransport(task: string, shell: PaneShell): TaskTransport {
+  if (shell !== 'posix' || task.startsWith('-')) return 'read';
+  return new TextEncoder().encode(task).length <= MAX_SHELL_TASK_BYTES ? 'shell' : 'read';
+}
+
+/**
+ * The prompt argument that has the pane's POSIX shell read `file` before `claude` starts. Inside
+ * `"$( )"` the output is neither split nor globbed, and `$`, backticks and quotes in it are not
+ * expanded again, so the task arrives as one argument exactly as written; only trailing newlines
+ * are dropped. `command` skips an alias or function named `cat`: an interactive zsh expands
+ * aliases inside `$( )`, and a `cat` aliased to a pager or highlighter would rewrite the task.
+ */
+export function shellReadArg(file: string): string {
+  return `"$(command cat ${shq(file)})"`;
+}
+
+/** The text the session receives as its first prompt, which is what the bus records as typed. */
+export function firstPromptText(text: string | undefined, taskFile?: string, via?: TaskTransport): string | undefined {
+  return taskFile && via !== 'shell' ? taskFileInstruction(taskFile) : text;
+}
+
+/**
+ * The prompt word of a launch, already quoted for the shell, and the task file whose folder the launch
+ * must grant (only when the session reads the file itself). `via` defaults to 'read', the behaviour
+ * before 'shell' existed. Every other word is quoted in the pane's dialect (#254).
+ */
+function launchPrompt(text: string | undefined, taskFile: string | undefined, via: TaskTransport | undefined, shell: TypedShell): { word?: string; grantFile?: string } {
+  const q = (w: string): string => quoteFor(w, shell);
+  if (taskFile && via === 'shell') return { word: shellReadArg(taskFile) };
+  if (taskFile) return { word: q(taskFileInstruction(taskFile)), grantFile: taskFile };
+  return text && text.trim() ? { word: q(text) } : {};
+}
+
+/**
  * The `--add-dir` arguments of a launch, unquoted: one flag per directory the request granted, then
  * the task file's folder (aios#231). All of them go straight after the binary — the flag is variadic,
  * so the token after the last one must be a flag, never the prompt.
@@ -337,17 +402,17 @@ function launchAddDirArgs(addDirs: string[] | undefined, taskFile: string | unde
 export function buildResumeCmd(
   claudeCmd: string,
   sessionId: string,
-  opts: { prompt?: string; taskFile?: string; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
+  opts: { prompt?: string; taskFile?: string; taskVia?: TaskTransport; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
 ): string {
   const q = (w: string): string => quoteFor(w, opts.shell ?? 'posix');
   /* QUOTED, even though resumeTarget already refuses an unsafe id. The id is a FILENAME read
      off disk, and this string is typed into a live shell — one guard is a policy, two is a
      boundary. Quoting also keeps the command correct if the id format ever widens. */
+  const p = launchPrompt(opts.prompt, opts.taskFile, opts.taskVia, opts.shell ?? 'posix');
   /* aios#231: --add-dir first, straight after the binary — it is variadic (see core/addDir.ts). */
-  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(q), '--resume', q(sessionId)];
+  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, p.grantFile).map(q), '--resume', q(sessionId)];
   for (const a of opts.extraArgs ?? []) parts.push(q(a));   // contract 4: --effort / --settings
-  const prompt = opts.taskFile ? taskFileInstruction(opts.taskFile) : opts.prompt;
-  if (prompt && prompt.trim()) parts.push(q(prompt));
+  if (p.word) parts.push(p.word);
   return parts.join(' ');
 }
 
@@ -383,17 +448,17 @@ export function launcherModelArg(id: string, shell: PaneShell): string {
 export function buildSpawnCmd(
   claudeCmd: string,
   name: string,
-  opts: { task?: string; model?: string; envModelWins?: PaneShell; taskFile?: string; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
+  opts: { task?: string; model?: string; envModelWins?: PaneShell; taskFile?: string; taskVia?: TaskTransport; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
 ): string {
   const q = (w: string): string => quoteFor(w, opts.shell ?? 'posix');
   const model = opts.model && opts.model.trim() ? opts.model.trim() : undefined;
-  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, opts.taskFile).map(q)];   // aios#231, variadic: first
+  const p = launchPrompt(opts.task, opts.taskFile, opts.taskVia, opts.shell ?? 'posix');
+  const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, p.grantFile).map(q)];   // aios#231, variadic: first
   /* Quoted only when it holds more than plain word characters ([1m]): a bare `[` is a glob to zsh. Quoted
      for the pane's dialect (#254); with envModelWins, written the way the wrapper writes it (#235). */
   if (model) parts.push('--model', opts.envModelWins ? launcherModelArg(model, opts.envModelWins) : (/^[A-Za-z0-9._-]+$/.test(model) ? model : q(model)));
   parts.push('--name', name);
   for (const a of opts.extraArgs ?? []) parts.push(q(a));   // contract 4: --effort / --settings
-  const prompt = opts.taskFile ? taskFileInstruction(opts.taskFile) : opts.task;
-  if (prompt && prompt.trim()) parts.push(q(prompt));
+  if (p.word) parts.push(p.word);
   return parts.join(' ');
 }
