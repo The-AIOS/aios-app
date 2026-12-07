@@ -178,11 +178,14 @@ is what makes the race common.
 - **The App publishes an editing lease** while a note has unsaved changes: `~/.aios/editing/<id>.json` holding
   `{ "contract": 1, "path": "<real path>", "pid": <App pid>, "until": <epoch ms> }`. `<id>` is the first 16 hex
   characters of the SHA-256 of the real path; the framework is often reached through a symlink, so the real path is
-  the only key both sides agree on. The lease is written when the note turns dirty. Its `until` moves to now + 3 s,
-  at most once a second, while the note stays dirty. The file is removed when the note is saved, the tab closes or the
-  App quits. A lease whose `pid` isn't running, or whose `until` has passed, is void, so a crash holds an agent back
-  for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the contract number, as it does for the
-  spawn inbox. Tests point it elsewhere with `AIOS_EDITING_DIR`.
+  the only key both sides agree on. On macOS and Windows the path is normalised to Unicode NFC and then lowercased
+  before it is hashed (their file systems ignore case, and a name may arrive in either Unicode form); on Linux it is
+  hashed unchanged. The lease is written when the note turns dirty. Each edit while it stays dirty moves `until` to
+  now + 3 s, at most once a second; no timer does, so a dirty note with no edit for 3 s (its save waiting on a
+  question, or failed) lets agents through, and § 4.1's merge covers what they write. The file is removed when the
+  note is saved, the tab closes or the App quits. A lease whose `pid` isn't running, or whose `until` has passed, is
+  void, so a crash holds an agent back for 3 s at most. The App keeps `~/.aios/editing/README.md` stamped with the
+  contract number, as it does for the spawn inbox. Tests point it elsewhere with `AIOS_EDITING_DIR`.
 - **Agents honour it** (a framework PR, in The-AIOS/aios):
   - a Claude Code `PreToolUse` hook on `Edit`, `MultiEdit` and `Write` refuses a write to a leased note, and tells the
     agent: *"The operator is typing in this note. Wait a few seconds, read it again, then retry."*
