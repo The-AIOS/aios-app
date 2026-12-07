@@ -143,10 +143,14 @@ test("the lane's check is wired where the release cannot skip it", () => {
    signature validation". That null is not the App accepting the file. */
 test("#319: a skipped updater check is a warning, not an acceptance; a real null still counts", async () => {
   const logs: string[] = [];
-  const skipped = await lane({ updater: async () => ({ result: null, skipped: true }), logs }).go();
-  assert.deepEqual([...skipped], [], 'the Authenticode and publisher checks above passed, so it is not a failure');
-  assert.deepEqual([skipped.accepted, skipped.skipped], [0, 2], 'but nothing counted as the App accepting it');
-  assert.equal(logs.filter((m) => /^::warning::.*electron-updater's own check could not run here, so it is not counted as accepted/.test(m)).length, 2);
+  let n = 0;
+  const one = await lane({ updater: async () => (n++ === 0 ? { result: null, skipped: true } : null), logs }).go();
+  assert.deepEqual([...one], [], 'one file skipped: the Authenticode and publisher checks above passed, so it is a warning, not a failure');
+  assert.deepEqual([one.accepted, one.skipped], [1, 1], 'and the skipped one is not counted as accepted');
+  assert.equal(logs.filter((m) => /^::warning::.*electron-updater's own check could not run here, so it is not counted as accepted/.test(m)).length, 1);
+  const all = await lane({ updater: async () => ({ result: null, skipped: true }) }).go();
+  assert.match(all.join('\n'), /could not run for any of the 2 file\(s\): nothing shows the App would accept this release/, 'every file skipped: the lane stops');
+  assert.deepEqual([all.accepted, all.skipped], [0, 2]);
   const real = await lane().go();
   assert.deepEqual([real.accepted, real.skipped], [2, 0], 'a plain null is still its acceptance');
   const wrapped = await lane({ updater: async () => ({ result: null, skipped: false }) }).go();

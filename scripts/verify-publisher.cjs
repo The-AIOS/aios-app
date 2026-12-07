@@ -118,6 +118,11 @@ async function verify({ pkg, unpacked, files, read, exec, updaterVerify, log }) 
     if (result != null) problems.push(`${file}: electron-updater refuses it: ${String(result).split('\n')[0]}`);
     else problems.accepted++;
   }
+  /* One skipped file is a warning; ALL of them skipped means nothing proved the App's own check would accept this
+     release, so the lane stops. */
+  if (files.length && problems.skipped === files.length) {
+    problems.push(`electron-updater's own check could not run for any of the ${files.length} file(s): nothing shows the App would accept this release`);
+  }
   return problems;
 }
 
