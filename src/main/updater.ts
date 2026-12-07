@@ -1,4 +1,4 @@
-import { app, ipcMain, BrowserWindow, powerMonitor, Notification } from 'electron';
+import { app, ipcMain, BrowserWindow, powerMonitor, Notification, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,6 +11,7 @@ import { heldSendCount } from './commandBus';
 import { installStep, mayAutoInstall, SAMPLE_MS, NEVER_QUIET_WARN_MS } from '../core/autoInstall';
 import { shouldNotifyUpdate, parseNotified } from '../core/updateNotice';
 import { formatUpdaterLine, shouldRotateUpdaterLog, quitInstallPlan, ownsQuitInstall } from '../core/updaterLog';
+import { updateMode, applyUpdateMode, offerUrl } from '../core/updateMode';
 import { t } from '../i18n';
 
 /**
@@ -102,7 +103,7 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     try {
       const r = await autoUpdater.checkForUpdates();
       const v = r && r.updateInfo ? r.updateInfo.version : '';
-      return { ok: true, version: v || '', current: app.getVersion() };
+      return { ok: true, version: v || '', current: app.getVersion(), offer: updateMode(process.platform) === 'offer' };
     } catch (e) { return { ok: false, message: String((e as Error)?.message ?? e), current: app.getVersion() }; }
   });
 
@@ -136,8 +137,11 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   const ownQuit = ownsQuitInstall(process.platform) && typeof nsis.install === 'function';
   const quitState = { downloaded: false, triggered: false, version: '' };
 
-  autoUpdater.autoDownload = true;              // fetch in the background…
-  autoUpdater.autoInstallOnAppQuit = !ownQuit;  // …install on the next quit (no forced restart)
+  /* Linux only offers the download (src/core/updateMode.ts): nothing is fetched, nothing installs on quit, and the
+     pill opens the releases page. macOS and Windows fetch in the background and install on the next quit. */
+  const mode = applyUpdateMode(autoUpdater, process.platform, ownQuit);   // install: fetch in the background, install on the next quit
+  const offered = { version: '' };                                          // offer: the version main last offered, read by openDownload
+  ulog('info', mode === 'offer' ? 'updates on this platform: check and offer the download, never install' : 'updates: download and install on quit');
 
   const emit = send;
 
@@ -161,7 +165,10 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     },
   } as never;
   autoUpdater.on('checking-for-update', () => emit('checking'));
-  autoUpdater.on('update-available', (info) => emit('available', { version: info.version }));
+  autoUpdater.on('update-available', (info) => {
+    if (mode === 'offer') offered.version = String(info.version || '');
+    emit(mode === 'offer' ? 'offer' : 'available', { version: info.version });
+  });
   autoUpdater.on('update-not-available', () => emit('none'));
   autoUpdater.on('download-progress', (p) => emit('progress', { percent: Math.round(p.percent) }));
   autoUpdater.on('update-downloaded', (info) => {
@@ -181,8 +188,19 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   ipcMain.handle('updater:check', () => autoUpdater.checkForUpdates());
   // Mark the quit BEFORE installing: quitAndInstall closes the windows first, and a window that
   // hides on close (macOS) would otherwise swallow the install. See quitState.ts.
-  const install = (): void => { markQuitting(); autoUpdater.quitAndInstall(); };
+  const install = (): void => {
+    if (mode === 'offer') { ulog('warn', 'install refused: this platform only offers the download'); return; }
+    markQuitting(); autoUpdater.quitAndInstall();
+  };
   ipcMain.handle('updater:quitAndInstall', install);
+  /* The offered download: a release page built in core/updateMode.ts from the repository and the version main itself
+     was offered (a plain X.Y.Z, else the latest release page). The renderer passes nothing; https only. */
+  ipcMain.handle('updater:openDownload', () => {
+    const url = offerUrl(offered.version);
+    if (!/^https:\/\//.test(url)) return false;
+    void shell.openExternal(url);
+    return true;
+  });
   unattended.install = install;
 
   if (ownQuit) {

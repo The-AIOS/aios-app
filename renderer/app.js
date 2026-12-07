@@ -4286,6 +4286,9 @@ function showUpdatePill(version, state = 'ready', pct = null) {
     pill.className = 'updpill';
     acts.appendChild(pill);   // last child = rightmost in the title bar
     pill.addEventListener('click', async () => {
+      /* Linux (core/updateMode.ts): the App offers the download and never installs it. The click opens the releases
+         page, a fixed address in main; nothing is installed and nothing closes. */
+      if (pill.dataset.state === 'offer') { await window.glassShell.updaterOpenDownload(); return; }
       if (pill.dataset.state !== 'ready') return;   // still downloading — nothing to install yet
       const v = pill.dataset.version || '';
       // Confirm, because this closes live terminals. Session restore (#28) softened the cost —
@@ -4315,7 +4318,10 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   const downloading = state === 'downloading';
   pill.classList.toggle('downloading', downloading);
   pill.disabled = downloading;
-  if (downloading) {
+  if (state === 'offer') {
+    pill.textContent = t('update.pillOffer');
+    pill.title = t('update.tipOffer', { version: version || '' });
+  } else if (downloading) {
     /* A percentage only appears once electron-updater reports one. Rendering "0%" before the
        first progress event would claim precision we do not have, and a download that stalls at
        a fabricated 0 is worse than one that simply says it is running. */
@@ -4400,6 +4406,7 @@ if (window.glassShell.onUpdater) {
       tellUpdaterUnattended();
     }
     else if (channel === 'available') showUpdatePill((payload || {}).version, 'downloading');
+    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer');
     else if (channel === 'progress') {
       /* Progress can arrive without a version in the payload, and it must not blank the one
          'available' already gave us — the tooltip names the version being fetched. */
@@ -8630,7 +8637,7 @@ window.glassShell.onIntent(async (m) => {
            connection problem sends the operator to check their wifi for a structural limitation. */
         if (r && r.dev) { toast(t('update.devBuild', { version: r.current })); return; }
         if (!r || !r.ok) { toast(t('update.checkFailed')); return; }
-        if (r.version && r.version !== r.current) toast(t('update.found', { version: r.version }));
+        if (r.version && r.version !== r.current) toast(t(r.offer ? 'update.foundOffer' : 'update.found', { version: r.version }));
         else toast(t('update.upToDate', { version: r.current }));
       })();
       return;
