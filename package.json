@@ -147,6 +147,9 @@
         "sign": "./scripts/sign-windows.cjs",
         "signingHashAlgorithms": [
           "sha256"
+        ],
+        "publisherName": [
+          "CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY"
         ]
       },
       "target": [
