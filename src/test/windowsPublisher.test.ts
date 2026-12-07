@@ -102,11 +102,34 @@ test('the lane refuses: not Valid, another signer, a packaged list that differs,
   assert.match((await lane({ updater: async () => { throw new Error('powershell gone'); } }).go()).join('\n'), /verifier failed: powershell gone/);
 });
 
+test('powershell.exe gets no PSModulePath, in any spelling: inherited from pwsh 7 it cannot load Get-AuthenticodeSignature', () => {
+  /* 0.18.2's lane: the verify step runs in pwsh, the check starts powershell.exe 5.1, and with 7's module path
+     inherited every file read "unknown". electron-updater clears the variable for the App's own check
+     (electron-builder#7127); the lane must do the same, or a correctly signed build cannot ship. */
+  assert.deepEqual(vp.ps51Env({ PATH: 'p', PSModulePath: 'C:\\pwsh7\\Modules', psmodulepath: 'x' }), { PATH: 'p' });
+  const before = process.env.PSModulePath;
+  process.env.PSModulePath = 'C:\\Program Files\\PowerShell\\7\\Modules';
+  try {
+    let seen: Record<string, string> | undefined;
+    const v = vp.authenticode('dist/AIOS-x64.exe', (cmd: string, _a: string[], opts: { env: Record<string, string> }) => {
+      assert.equal(cmd, 'powershell.exe'); seen = opts.env; return `Valid|${SUBJECT}`;
+    });
+    assert.deepEqual(v, { status: 'Valid', subject: SUBJECT });
+    assert.ok(seen, 'the call passes an explicit environment');
+    assert.ok(!Object.keys(seen!).some((k) => k.toUpperCase() === 'PSMODULEPATH'), 'and it has no PSModulePath');
+    assert.ok(seen!.PATH !== undefined || seen!.Path !== undefined, 'everything else is kept');
+  } finally {
+    if (before === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = before;
+  }
+});
+
 test("the lane's check is wired where the release cannot skip it", () => {
   const wf = fs.readFileSync('.github/workflows/release-windows.yml', 'utf8');
   const verify = wf.slice(wf.indexOf('- name: Verify the Windows signatures'), wf.indexOf('- name: Keep the installer'));
   assert.match(verify, /if: env\.ESIGNER == 'yes'/);
   assert.match(verify, /node scripts\/verify-publisher\.cjs dist\\win-unpacked @files/);
+  // Cleared in the step itself too: a run started by hand takes this workflow from main but the script from the tag.
+  assert.match(verify, /\$env:PSModulePath = \$null\n[\s\S]*node scripts\/verify-publisher\.cjs/, 'PSModulePath is cleared before the check runs');
   assert.doesNotMatch(verify, /-notmatch 'Pulsar Labs'/, 'no substring match on a name: any subject containing it passed');
   // An unsigned build never gets past the lane at all (it fails closed in "Say plainly … and stop").
   assert.match(wf, /- name: Say plainly when this build is unsigned, and stop\n\s+if: env\.ESIGNER != 'yes'[\s\S]*?exit 1/);
