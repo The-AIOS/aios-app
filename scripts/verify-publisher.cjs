@@ -58,10 +58,21 @@ function packagedPublishers(appUpdateYml) {
   return p == null ? [] : (Array.isArray(p) ? p : [p]).map(String);
 }
 
+/** The environment for powershell.exe, without PSModulePath. Windows PowerShell 5.1 started from PowerShell 7 (the
+ *  lane's `shell: pwsh` steps) inherits 7's module path, cannot load its own Microsoft.PowerShell.Security, and so
+ *  never runs Get-AuthenticodeSignature: every file read "unknown" in the 0.18.2 lane. electron-updater clears the
+ *  same variable before its own call (electron-builder#7127); this check does what the App does. Windows keys are
+ *  case-insensitive, so every spelling goes. */
+function ps51Env(env) {
+  const e = { ...env };
+  for (const k of Object.keys(e)) if (k.toUpperCase() === 'PSMODULEPATH') delete e[k];
+  return e;
+}
+
 /** Windows' verdict on one file: status and signer subject. */
 function authenticode(file, exec) {
   const ps = `$s = Get-AuthenticodeSignature -LiteralPath '${String(file).replace(/'/g, "''")}'; "$($s.Status)|$($s.SignerCertificate.Subject)"`;
-  const out = String(exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' })).trim();
+  const out = String(exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: ps51Env(process.env) })).trim();
   const i = out.indexOf('|');
   return i < 0 ? { status: out, subject: '' } : { status: out.slice(0, i), subject: out.slice(i + 1) };
 }
@@ -119,4 +130,4 @@ async function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(e); process.exit(1); });
 
-module.exports = { configuredPublishers, subjectMatches, packagedPublishers, authenticode, checkFile, verify, main };
+module.exports = { configuredPublishers, subjectMatches, packagedPublishers, ps51Env, authenticode, checkFile, verify, main };
