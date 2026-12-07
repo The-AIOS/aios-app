@@ -256,8 +256,19 @@ test('#293 Settings: no accounts listed shows neither line', async () => {
 test('#293 Settings: disabled rows are asked again when the framework changes, without reopening Settings', async () => {
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   assert.match(app, /settingsRotationAsk = settingsRotationRows\(wrap\);/, 'the Settings tab keeps the re-ask');
-  assert.match(app, /msg\.type === 'updateStatus'\) \{ renderPulseUpdate\(msg\); if \(settingsRotationAsk\) void settingsRotationAsk\(\); \}/,
-    'and runs it on each framework status post');
+  assert.match(app, /msg\.type === 'updateStatus'\) \{ renderPulseUpdate\(msg\); rotationOnFramework\(msg\.framework\); \}/,
+    'and hands each framework status post to the re-ask');
+  /* Only a changed framework re-asks: a status post repeats (focus, the poll, a failed check's retries). */
+  const fn = /let settingsRotationAsk = null;\nlet rotationFrameworkSeen = null;\nfunction rotationOnFramework\(framework\) \{[\s\S]*?\n\}/.exec(app)![0];
+  let asks = 0;
+  const onFw = new Function(`${fn.replace('let settingsRotationAsk = null;', 'let settingsRotationAsk = () => { asks(); };')}\nreturn rotationOnFramework;`.replace('asks()', 'globalThis.__asks()'))() as (f: unknown) => void;
+  (globalThis as Record<string, unknown>).__asks = () => { asks++; };
+  onFw({ hash: 'aaa' }); onFw({ hash: 'aaa' }); onFw({ hash: 'aaa' });
+  assert.equal(asks, 0, 'the first post and its repeats ask nothing');
+  onFw({ hash: 'bbb' });
+  assert.equal(asks, 1, 'an update landed (the hash moved): asked once');
+  onFw({ hash: 'bbb' });
+  assert.equal(asks, 1);
   let reads = 0; let setting: unknown = { state: 'update' };
   const m = await mount(() => { reads++; return setting; });
   assert.equal(reads, 1);

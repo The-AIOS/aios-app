@@ -989,7 +989,7 @@ function renderPulse(msg) {
     window.glassShell.paneSessions([...panes.values()].map((p) => p.sessionId).filter(Boolean));
   }   // #24.2b tab state, on the same 2s pulse
   else if (msg.type === 'month') renderPulseMonth(msg.data);
-  else if (msg.type === 'updateStatus') { renderPulseUpdate(msg); if (settingsRotationAsk) void settingsRotationAsk(); }   // #293
+  else if (msg.type === 'updateStatus') { renderPulseUpdate(msg); rotationOnFramework(msg.framework); }   // #293
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
@@ -13793,8 +13793,17 @@ function settingsRotationRows(wrap) {
      status changes (an update landed), so the rows come alive without reopening Settings. */
   return () => (last || box.isConnected === false ? Promise.resolve() : ask());
 }
-/* The open Settings tab's re-ask for the rotation rows, run on each framework status post (#293). */
+/* The open Settings tab's re-ask for the rotation rows (#293), run when the framework itself changed: its .aios-update hash
+   moved (an update landed). Not on every status post: the check repeats (focus, the poll, a failed check's retries), and
+   each re-ask would ask the framework again for nothing. */
 let settingsRotationAsk = null;
+let rotationFrameworkSeen = null;
+function rotationOnFramework(framework) {
+  const hash = (framework && framework.hash) || '';
+  const changed = rotationFrameworkSeen !== null && hash !== rotationFrameworkSeen;
+  rotationFrameworkSeen = hash;
+  if (changed && settingsRotationAsk) void settingsRotationAsk();
+}
 
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in
    Claude's settings) or one language for every session. Changing the App's language only ASKS whether Claude should
