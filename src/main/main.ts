@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
-import { decideSave } from '../core/saveMerge';
+import { decideSaveOnDisk, isStaleRewrite } from '../core/saveMerge';
+import { holdable } from '../core/holdable';
 import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
@@ -64,6 +65,7 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { nameStartedBy, heldElsewhere } from '../core/nameHolder';
+import { holdLease, releaseLeaseId, releaseAll, createSenderLeases, leaseKey, leaseId } from './editingLease';   // RFC live-preview § 4.5
 
 /**
  * Glass Shell — walking skeleton. Window + the shared Glass panel + ONE real
@@ -1521,6 +1523,25 @@ ipcMain.handle('fs:watchFile', (e, p: string) => {
     return true;
   } catch { return false; }
 });
+/* RFC live-preview § 4.5: a note with unsaved changes holds an editing lease so agents wait. Only files the viewer may read.
+   Holders are counted per lease (the note's real path), so a pane that goes clean never removes the lease another pane,
+   holding the same note under another spelling, still needs. */
+const senderLeases = createSenderLeases();
+const leaseWatched = new Set<number>();
+ipcMain.handle('doc:lease', (e, p: string, dirty: boolean) => {
+  const abs = resolveIn(String(p || ''));
+  if (!abs) return;
+  const id = e.sender.id;
+  if (!dirty) { const key = leaseKey(abs); if (senderLeases.release(id, key, abs)) releaseLeaseId(key); return; }
+  if (!leaseWatched.has(id)) {
+    leaseWatched.add(id);
+    /* a closed window releases only what it asked for; other windows' leases stay */
+    e.sender.once('destroyed', () => { leaseWatched.delete(id); for (const q of senderLeases.drop(id)) releaseLeaseId(q); });
+  }
+  const key = holdLease(abs, Date.now());
+  if (key) senderLeases.hold(id, key, abs);
+});
+app.on('will-quit', releaseAll);
 ipcMain.handle('fs:unwatchFile', (e, p: string) => {
   const key = watchKey(e.sender.id, String(p || ''));
   const cur = fileWatches.get(key);
@@ -1987,7 +2008,12 @@ ipcMain.handle('fs:read', (_e, relOrAbs: string) => {
     const c = classifyForRead(abs);
     if (c.kind === 'asset') return { path: abs, content: '' };
     if (c.kind !== 'text') return { path: abs, content: null, unreadable: c.kind, size: c.size };
-    return { path: abs, content: fs.readFileSync(abs, 'utf8') };
+    /* The bytes once: `holdable` judges them and the same buffer is decoded, so what is judged is what is shown. A note the editor
+       cannot hold byte for byte (mixed line endings, bytes that are not UTF-8) opens read-only (RFC live-preview § 4.2). */
+    const bytes = fs.readFileSync(abs);
+    const h = holdable(bytes);
+    const content = bytes.toString('utf8');   // a BOM stays in the text, as reading it as utf8 always did
+    return h.ok ? { path: abs, content, editable: true } : { path: abs, content, editable: false, reason: h.reason };
   } catch { return null; }
 });
 ipcMain.handle('aios:lists', () => ({
@@ -2125,7 +2151,7 @@ ipcMain.handle('fs:write', (_e, relOrAbs: string, content: string) => {
 /* A save conflict's other version (#159), written beside the note as a NEW file named
    "<name> (conflict YYYY-MM-DD HH-MM)<ext>", so nothing anyone wrote is lost. Created exclusively ('wx'): it never
    overwrites a file, a numbered name is tried instead. The App never deletes it; the operator does. Returns its path. */
-function writeConflictCopy(abs: string, content: string): string | null {
+function writeConflictCopy(abs: string, content: string | Uint8Array): string | null {
   const ext = path.extname(abs);
   const stem = abs.slice(0, abs.length - ext.length);
   const d = new Date();
@@ -2138,23 +2164,30 @@ function writeConflictCopy(abs: string, content: string): string | null {
   }
   return null;
 }
+/* The viewer's stale-rewrite net asks here: the renderer cannot import the merge code (RFC live-preview § 4.5). */
+ipcMain.handle('fs:isStaleRewrite', (_e, before: unknown, saved: unknown, disk: unknown) =>
+  typeof before === 'string' && typeof saved === 'string' && typeof disk === 'string' && isStaleRewrite(before, saved, disk));
 /* The viewer's save (#159): decided against the disk NOW, not the copy the editor read. `base` is the text the editor
    started from; if an agent changed the note since, both changes are merged, or nothing is written and the renderer asks.
    `prefer: 'mine'` is the operator's "Keep my changes": the disk's version is copied beside the note IN THIS SAME STEP,
-   from the very text the merge reads, so an agent write landing in between cannot fall between the copy and the note.
-   The plain fs:write stays for writers that own their file outright (the Designer). */
-ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown) => {
+   from the very bytes the merge reads (byte for byte, so bytes that are not UTF-8 survive in the copy), so an agent write
+   landing in between cannot fall between the copy and the note. A disk the editor cannot hold byte for byte is never merged
+   into without that answer (decideSaveOnDisk). The plain fs:write stays for writers that own their file outright (the Designer). */
+ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: string, prefer?: unknown, keepOnConflict?: unknown, recent?: unknown) => {
   const abs = resolveIn(relOrAbs);
   if (!abs || typeof base !== 'string' || typeof mine !== 'string') return { ok: false };
-  let disk: string | null = null;
-  try { disk = fs.readFileSync(abs, 'utf8'); } catch { disk = null; }
+  let bytes: Buffer | null = null;
+  try { bytes = fs.readFileSync(abs); } catch { bytes = null; }
   const keepMine = prefer === 'mine';
-  const d = decideSave(base, mine, disk, keepMine ? 'mine' : undefined);
+  const r = recent as { before?: unknown; after?: unknown } | null | undefined;
+  const rec = r && typeof r.before === 'string' && typeof r.after === 'string' ? { before: r.before, after: r.after } : undefined;
+  const { decision: d, disk } = decideSaveOnDisk(base, mine, bytes, keepMine ? 'mine' : undefined, rec);
   /* Quitting, nobody is there to answer: on a conflict the operator's text is kept beside the note instead (never lost). */
-  if ('conflict' in d) return { ok: false, conflict: true, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };
+  if ('conflict' in d) return { ok: false, conflict: true, stale: 'stale' in d, disk, copy: keepOnConflict === true ? writeConflictCopy(abs, mine) : null };
   let copy: string | null = null;
-  if (keepMine && disk !== null && disk !== base && disk !== d.write) {
-    copy = writeConflictCopy(abs, disk);
+  /* A disk that is not holdable is always copied: its text can equal the base or mine while its bytes do not. */
+  if (keepMine && bytes !== null && ((disk !== base && disk !== d.write) || !holdable(bytes).ok)) {
+    copy = writeConflictCopy(abs, bytes);
     if (!copy) return { ok: false };   // no copy, no decision: nothing is overwritten
   }
   try {
@@ -2162,7 +2195,7 @@ ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: strin
     const tmp = abs + '.glass-tmp';
     fs.writeFileSync(tmp, d.write);
     fs.renameSync(tmp, abs);
-    return { ok: true, content: d.write, merged: d.write !== mine, copy };
+    return { ok: true, content: d.write, merged: d.write !== mine, copy, disk };   // disk: what the save merged onto (the stale-rewrite net's ancestor)
   } catch { return { ok: false }; }
 });
 /* "Use the version on disk": the operator's own text is kept beside the note first. */
