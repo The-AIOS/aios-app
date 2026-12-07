@@ -3,7 +3,9 @@
    row) and puts the caret in its first cell; on an empty last row it removes the row instead, which ends the table. Tab
    moves to the start of the next cell's text and ⇧Tab to the previous cell's; Tab past the last cell adds a row. A new row
    has the header's column count and its pipes: `|  |  |`. Each key is one transaction, so one undo step; moving the caret
-   writes nothing. On a read-only note, or off a table Live Preview renders, a key is left to the next binding (index.mjs). */
+   writes nothing. A selection inside one table is kept: the keys act from its end (⇧Tab from its start), whichever way it
+   was dragged. On a read-only note, off a table Live Preview renders, or for a selection reaching out of its table, a key is
+   left to the next binding (index.mjs), which replaces a selection as anywhere else. */
 import { ensureSyntaxTree } from '@codemirror/language';
 import { onOwnLines } from './blocks.mjs';
 
@@ -35,7 +37,9 @@ function caretIn(text, cell) {
 }
 
 /** The table the line at `pos` is in, if Live Preview renders it: its header, delimiter and last lines, its indentation,
-    and the header's column count and pipes. Null off one, or if the parse cannot reach the line below in time. */
+    and the header's column count and pipes. Null off one, or if the parse cannot reach the line below in time. A table in
+    a fenced or indented code block is null too: the tree reaches into a block's language, and if that language were ever
+    markdown, the table inside would be the block's text, not the note's. */
 function tableAt(state, pos) {
   const { doc } = state;
   const line = doc.lineAt(pos), textAt = line.from + indentOf(line.text);
@@ -43,8 +47,11 @@ function tableAt(state, pos) {
   /* Parsed past the line below: whether this row is the table's last depends on that line. */
   const tree = ensureSyntaxTree(state, line.number < doc.lines ? doc.line(line.number + 1).to : doc.length, 50);
   if (!tree) return null;
-  let table = tree.resolveInner(textAt, 1);
-  while (table && table.name !== 'Table') table = table.parent;
+  let table = null;
+  for (let n = tree.resolveInner(textAt, 1); n; n = n.parent) {
+    if (n.name === 'FencedCode' || n.name === 'CodeBlock') return null;   // above the table too: the walk goes to the top
+    if (!table && n.name === 'Table') table = n;
+  }
   if (!table || !onOwnLines(doc, table)) return null;
   const header = doc.lineAt(table.from);
   const { cells, leading, trailing } = cellsOf(header.text);
@@ -72,14 +79,25 @@ function* cellsFrom(state, t, n, dir) {
   }
 }
 
+/** Where a key acts, and its table: the caret, or for a selection with both ends in one table its end (`end` true: Enter
+    and Tab) or its start (⇧Tab), so that the way it was dragged changes nothing. Null on a read-only note, off a table, or
+    for a selection reaching out of its table: the key is left to the next binding then. */
+function place(state, end) {
+  if (state.readOnly) return null;
+  const { from, to } = state.selection.main;
+  const pos = end ? to : from;
+  const t = tableAt(state, pos);
+  if (!t) return null;
+  if (from !== to && tableAt(state, end ? from : to)?.header.from !== t.header.from) return null;
+  return { t, pos };
+}
+
 /** Enter in a table: a new row below the caret's (below the delimiter row from the header or the delimiter row); on an
     empty last row, the row removed and the caret left on its line, now after the table (its indentation kept). */
 export const tableEnter = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
-  const { head } = state.selection.main;
-  const t = tableAt(state, head);
-  if (!t) return false;
-  const line = state.doc.lineAt(head);
+  const p = place(state, true);
+  if (!p) return false;
+  const { t } = p, line = state.doc.lineAt(p.pos);
   if (line.number > t.delimiter.number && line.number === t.last.number && /^[ \t|]*$/.test(line.text)) {
     const from = line.text.startsWith(t.indent) ? line.from + t.indent.length : line.from;
     dispatch(state.update({ changes: { from, to: line.to }, selection: { anchor: from }, scrollIntoView: true, userEvent: 'input' }));
@@ -91,24 +109,22 @@ export const tableEnter = ({ state, dispatch }) => {
 
 /** Tab in a table: the caret to the next cell's text, or past the last cell a new row. */
 export const nextCell = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
-  const { head } = state.selection.main;
-  const t = tableAt(state, head);
-  if (!t) return false;
+  const p = place(state, true);
+  if (!p) return false;
+  const { t, pos } = p;
   let next = null;
-  for (const c of cellsFrom(state, t, state.doc.lineAt(head).number, 1)) if (c.from > head) { next = c; break; }
+  for (const c of cellsFrom(state, t, state.doc.lineAt(pos).number, 1)) if (c.from > pos) { next = c; break; }
   dispatch(next ? state.update({ selection: { anchor: next.at }, scrollIntoView: true, userEvent: 'select' }) : addRow(state, t, t.last));
   return true;
 };
 
 /** ⇧Tab in a table: the caret to the previous cell's text; in the header's first cell it stays. */
 export const previousCell = ({ state, dispatch }) => {
-  if (state.readOnly) return false;
-  const { head } = state.selection.main;
-  const t = tableAt(state, head);
-  if (!t) return false;
-  for (const c of cellsFrom(state, t, state.doc.lineAt(head).number, -1)) {
-    if (c.to < head) { dispatch(state.update({ selection: { anchor: c.at }, scrollIntoView: true, userEvent: 'select' })); break; }
+  const p = place(state, false);
+  if (!p) return false;
+  const { t, pos } = p;
+  for (const c of cellsFrom(state, t, state.doc.lineAt(pos).number, -1)) {
+    if (c.to < pos) { dispatch(state.update({ selection: { anchor: c.at }, scrollIntoView: true, userEvent: 'select' })); break; }
   }
   return true;
 };

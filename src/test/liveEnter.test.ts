@@ -245,13 +245,67 @@ test('Tab in the last cell of the last row adds a row and moves into it', async 
   }
 });
 
-test('a selection in a table: Enter and Tab act from its end and keep the selected text', async () => {
+/** `doc` in the editor's state with [from, to] selected: dragged forwards (the head at `to`) or backwards. */
+const selected = (env: Env, doc: string, from: number, to: number, back: boolean) =>
+  settled(env, env.live.liveState(doc).update({ selection: back ? { anchor: to, head: from } : { anchor: from, head: to } }).state);
+
+test('a selection in one table: Enter and Tab act from its end, ⇧Tab from its start, either way it was dragged, and keep its text', async () => {
   const env = await load();
-  const s = settled(env, env.live.liveState('| a | b |\n|---|---|\n| foo | bar |').update({ selection: { anchor: 22, head: 25 } }).state);
-  assert.equal(s.sliceDoc(22, 25), 'foo');
-  assert.equal(show(runKey(env, s, 'Enter').state), '| a | b |\n|---|---|\n| foo | bar |\n| ‸ |  |', 'Enter: a row below, foo kept');
-  assert.equal(show(runKey(env, s, 'Tab').state), '| a | b |\n|---|---|\n| foo | ‸bar |', 'Tab: the next cell, foo kept');
-  assert.equal(show(runKey(env, s, 'Shift-Tab').state), '| a | ‸b |\n|---|---|\n| foo | bar |', '⇧Tab: the previous cell, foo kept');
+  const doc = '| a | b |\n|---|---|\n| foo | bar |\n| baz | qux |';
+  const at = (text: string) => doc.indexOf(text);
+  for (const back of [false, true]) {
+    const dir = back ? 'dragged backwards' : 'dragged forwards';
+    const foo = selected(env, doc, at('foo'), at('foo') + 3, back);
+    assert.equal(foo.sliceDoc(foo.selection.main.from, foo.selection.main.to), 'foo');
+    assert.equal(show(runKey(env, foo, 'Enter').state), '| a | b |\n|---|---|\n| foo | bar |\n| ‸ |  |\n| baz | qux |', `${dir}, Enter: a row below, foo kept`);
+    assert.equal(show(runKey(env, foo, 'Tab').state), '| a | b |\n|---|---|\n| foo | ‸bar |\n| baz | qux |', `${dir}, Tab: the next cell, foo kept`);
+    assert.equal(show(runKey(env, foo, 'Shift-Tab').state), '| a | ‸b |\n|---|---|\n| foo | bar |\n| baz | qux |', `${dir}, ⇧Tab: the previous cell, foo kept`);
+    const rows = selected(env, doc, at('bar'), at('baz') + 3, back);
+    assert.equal(show(runKey(env, rows, 'Enter').state), doc + '\n| ‸ |  |', `${dir}, across two rows, Enter: a row below the last of them`);
+    assert.equal(show(runKey(env, rows, 'Tab').state), '| a | b |\n|---|---|\n| foo | bar |\n| baz | ‸qux |', `${dir}, across two rows, Tab: the cell after its end`);
+    assert.equal(show(runKey(env, rows, 'Shift-Tab').state), '| a | b |\n|---|---|\n| ‸foo | bar |\n| baz | qux |', `${dir}, across two rows, ⇧Tab: the cell before its start`);
+  }
+});
+
+test('a selection reaching out of a table is replaced as anywhere else, either way it was dragged', async () => {
+  const env = await load();
+  const note = 'intro\n\n| a | b |\n|---|---|\n| foo | bar |\n\npara text';
+  const two = '| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| 2 |';
+  for (const [doc, from, to, what] of [
+    [note, note.indexOf('bar'), note.indexOf('para') + 4, 'from a cell into the paragraph below'],
+    [note, note.indexOf('intro') + 2, note.indexOf('a |'), 'from the paragraph above into the header'],
+    [two, two.indexOf('1'), two.indexOf('2'), 'from one table into another'],
+  ] as const) {
+    for (const back of [false, true]) {
+      for (const [key, insert] of [['Enter', '\n'], ['Tab', '  '], ['Shift-Tab', '  ']] as const) {
+        const want = doc.slice(0, from) + insert + CARET + doc.slice(to);
+        assert.equal(show(runKey(env, selected(env, doc, from, to, back), key).state), want,
+          `${what}, ${back ? 'dragged backwards' : 'dragged forwards'}: ${key} replaces the selection`);
+      }
+    }
+  }
+});
+
+/* Live Preview parses no fence's language as markdown today (blocks.mjs), but the tree reaches into a fence's language, so
+   one that did would put a Table node inside the fence. A fence parsed as markdown here stands in for it. */
+test('a table inside a code block never takes the table keys, even when the block is parsed as markdown', async () => {
+  const env = await load();
+  const st = await cm('state');
+  const tables = await importEsm('editor/live/tables.mjs');
+  const nested = env.md.markdown({ base: env.md.markdownLanguage, codeLanguages: (info: string) => (info === 'md' ? env.md.markdownLanguage : null) });
+  const state = (src: string) => settled(env, st.EditorState.create({ doc: src.replace(CARET, ''), selection: { anchor: src.indexOf(CARET) }, extensions: nested }));
+  const inFence = state('```md\n| a | b |\n|---|---|\n| 1 | 2‸ |\n```');
+  const names: string[] = [];
+  for (let n = env.lang.syntaxTree(inFence).resolveInner(inFence.selection.main.head, -1); n; n = n.parent) names.push(n.name);
+  assert.ok(names.includes('Table') && names.includes('FencedCode'), `control: the tree has a table inside the fence (${names.join(' < ')})`);
+  const run = (s: any, name: string) => { let n = 0; const handled = tables[name]({ state: s, dispatch: () => { n++; } }); return { handled, n }; };
+  for (const name of ['tableEnter', 'nextCell', 'previousCell']) {
+    assert.deepEqual(run(inFence, name), { handled: false, n: 0 }, `${name}: a table in a fence is the fence's text`);
+    assert.equal(run(state('| a | b |\n|---|---|\n| 1 | 2‸ |'), name).handled, true, `negative control: ${name} takes the same table outside a fence`);
+  }
+  assert.deepEqual(run(state('    | a | b |\n    |---|---|\n    | 1 | 2‸ |'), 'tableEnter'), { handled: false, n: 0 }, 'an indented code block is not a table either');
+  assert.match(fs.readFileSync('editor/live/tables.mjs', 'utf8'), /if \(n\.name === 'FencedCode' \|\| n\.name === 'CodeBlock'\) return null;/,
+    'the walk from the caret up to the top rejects a code block above the table');
 });
 
 test('Tab outside a table still writes two spaces, and so does ⇧Tab; a table shown raw in a quote is not a table here', async () => {
