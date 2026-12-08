@@ -45,6 +45,33 @@ any build author:
   - Apple ID + **app-specific password** + Team ID, or
   - an **App Store Connect API key** (Issuer ID + Key ID + `.p8`).
 
+## Signing the setup scripts (Windows, #265)
+
+`scripts/setup/phase1-prerequisites.ps1` and `scripts/setup/install-tool.ps1` are committed **signed**, with the
+certificate that signs `AIOS.exe`. The App runs either one only when Windows says its signature is Valid and carries
+our thumbprint (`src/core/setupSignature.ts`), so an edit to either file that is committed without re-signing breaks
+Setup on Windows, and the Windows CI lane fails the PR first.
+
+- **When:** whenever either script's content changes, as the last change to it before review; never at a release.
+  Every PR touching them is re-signed before it merges.
+- **Who:** the certificate's owner, on their own machine (the eSigner credentials never leave it):
+
+  ```bash
+  CODE_SIGN_TOOL_DIR=/path/to/unzipped/CodeSignTool \
+  ES_USERNAME=… ES_PASSWORD=… ES_CREDENTIAL_ID=… ES_TOTP_SECRET=… \
+  node scripts/sign-setup-scripts.mjs
+  ```
+
+  Java 11 or later on PATH. Two signings from the eSigner plan per run. The eSigner password and TOTP secret reach
+  CodeSignTool as command-line arguments: never printed, but visible to `ps` from any local account while it runs, so
+  run it only on your own single-user machine. Commit both files as they are: `.gitattributes`
+  keeps their bytes (no line-ending conversion).
+- **The release lane verifies, never signs:** "The setup scripts carry our signature" runs before the installer is
+  packed, and again on the copies inside the packed tree.
+- **A renewed certificate** (the current one is valid until 2027-11-05): re-sign both scripts with it and change
+  `SETUP_SIGNER_THUMBPRINT` plus the thumbprint in `ci.yml` and `release-windows.yml`, in one release. The scripts ship
+  inside the App that checks them, so the pin and the signature always change together.
+
 ## Path A — local signed build (fastest; for handing a fresh user a build today)
 
 On this Mac, once the Developer-ID cert is in the login keychain:

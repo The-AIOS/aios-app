@@ -187,6 +187,23 @@ jobs:
             else { Write-Host "$f parses clean" }
           }
           if ($bad) { exit 1 }
+      # #265: the App runs its two setup scripts only when Windows says they carry OUR signature
+      # (src/core/setupSignature.ts). Asked on every PR, so an edit committed without re-signing fails
+      # here, before review, and never on an operator's machine. Verify only: nothing here signs.
+      - name: The setup scripts carry our signature
+        shell: pwsh
+        run: |
+          $want = 'FB5094ACEA1A03FB3D2CB1C6D560409B4CE17185'   # src/core/setupSignature.ts, SETUP_SIGNER_THUMBPRINT
+          $bad = $false
+          foreach ($f in @('scripts/setup/phase1-prerequisites.ps1', 'scripts/setup/install-tool.ps1')) {
+            $s = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $f)
+            "{0}: {1} · {2}" -f $f, $s.Status, $s.SignerCertificate.Thumbprint
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $want) {
+              $bad = $true
+              Write-Host "::error file=$f::$f does not carry our signature ($($s.Status)); the owner re-signs it (RELEASING.md, Signing the setup scripts)"
+            }
+          }
+          if ($bad) { exit 1 }
       # And the POSIX sibling, for the same reason — bash ships on the runner.
       - name: The .sh setup script must at least parse
         run: bash -n scripts/setup/phase1-prerequisites.sh && echo "phase1-prerequisites.sh parses clean"

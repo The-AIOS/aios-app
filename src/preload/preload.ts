@@ -226,7 +226,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   modelOptions: (): Promise<{ label: string; value: string }[]> => ipcRenderer.invoke('claude:modelOptions'),
   recommendedModel: (): Promise<{ label: string; value: string }> => ipcRenderer.invoke('claude:recommendedModel'),
   rankPinnedModel: (pinned: string): Promise<string> => ipcRenderer.invoke('claude:rankPinnedModel', pinned),
-  phase1Script: (): Promise<string> => ipcRenderer.invoke('aios:phase1'),
+  phase1Script: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:phase1'),   // #265: a refusal is words
   trustDir: (dir: string): Promise<boolean> => ipcRenderer.invoke('aios:trustDir', dir),
   prepareSetupCwd: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
   bannerScript: (m: { ok: string; okSub: string; fail: string; failSub: string }): Promise<string> => ipcRenderer.invoke('aios:banner', m),
