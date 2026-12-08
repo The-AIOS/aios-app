@@ -8,7 +8,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import {
   verifyUpdateSignature, judge, parseVerdict, subjectMatches, verdictArgs, withoutModulePath, installSignatureCheck,
-  isUncheckedRefusal, UNCHECKED_REFUSAL, ASKED, type Run, type RunResult,
+  isUncheckedRefusal, UNCHECKED_REFUSAL, asked, windowsPowerShell, type Run, type RunResult,
 } from '../core/updateSignature';
 
 const OURS = 'CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY';
@@ -86,10 +86,17 @@ test('the programs are asked without PSModulePath, in any spelling, and with the
     assert.deepEqual(Object.keys(c.env).filter((k) => k.toUpperCase() === 'PSMODULEPATH'), []);
     assert.equal(c.env.Path, 'C:\\Windows', 'nothing else is dropped');
   }
-  assert.deepEqual(ASKED.map((a) => a.exe), ['powershell.exe', 'pwsh']);
+  assert.deepEqual(asked({ SystemRoot: 'C:\\Windows' }).map((a) => a.exe), ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'pwsh'], 'Windows PowerShell by its full path, never the search path');
+  assert.equal(windowsPowerShell({ SYSTEMROOT: 'D:\\WINNT\\' }), 'D:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'any spelling, no doubled separator');
+  assert.equal(windowsPowerShell({}), 'powershell.exe', 'no SystemRoot at all: the bare name');
   const args = verdictArgs("C:\\it's\\x.exe");
   assert.deepEqual(args.slice(0, 5), ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-Command']);
   assert.match(args[5], /Get-AuthenticodeSignature -LiteralPath 'C:\\it''s\\x\.exe';/, 'single-quoted, its quote doubled');
+  /* PowerShell also ends a single-quoted string at the typographic quotes, so each is doubled too: a user name like O’Brien. */
+  for (const q of ['\u2018', '\u2019', '\u201a', '\u201b']) {
+    const a5 = verdictArgs(`C:\\Users\\O${q}Brien\\x.exe`)[5];
+    assert.ok(a5.includes(`-LiteralPath 'C:\\Users\\O${q}${q}Brien\\x.exe';`), `U+${q.charCodeAt(0).toString(16)} doubled`);
+  }
   assert.deepEqual(withoutModulePath({ A: '1', PSMODULEPATH: 'x' }), { A: '1' });
 });
 

@@ -313,15 +313,22 @@ jobs:
             r = await us.verifyUpdateSignature(['CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY'], file, base);
             expect('another publisher: refused on the verdict', typeof r === 'string' && /not a listed publisher/.test(r) && !us.isUncheckedRefusal(r));
             logs.length = 0;
-            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), us.ASKED[1]] });
+            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), us.asked(process.env)[1]] });
             expect('Windows PowerShell cannot run: PowerShell 7 answers, accepted', r === null && logs.some((m) => /^update signature \(PowerShell 7\): accepted: Valid/.test(m)));
             r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), none('PowerShell 7', 'pwsh.exe')] });
             expect('neither can run: refused, as unchecked', typeof r === 'string' && us.isUncheckedRefusal(r));
+            /* A download path holding a typographic quote, as under a user name like O’Brien: still read, still accepted. */
+            logs.length = 0;
+            r = await us.verifyUpdateSignature(MS, process.argv[3], base);
+            expect(`a path holding \u2019 (${process.argv[3]}): accepted`, r === null && logs.some((m) => /^update signature \(Windows PowerShell\): accepted: Valid/.test(m)));
             /* For contrast, never fails the job: Windows PowerShell asked with this process's module path kept. */
             const raw = await us.nodeRun('powershell.exe', us.verdictArgs(file), process.env, us.TIMEOUT_MS);
             console.log(`contrast, PSModulePath kept: verdict ${JSON.stringify(us.parseVerdict(raw.stdout))}; stderr: ${raw.stderr.trim().split(/\r?\n/)[0] || '-'}`);
             process.exit(bad ? 1 : 0);
           })();
           '@ | Set-Content -Encoding utf8 proof318.cjs
-          node proof318.cjs "$env:SystemRoot\System32\notepad.exe"
+          $odd = Join-Path $env:RUNNER_TEMP "O$([char]0x2019)Brien"
+          New-Item -ItemType Directory -Force -Path $odd | Out-Null
+          Copy-Item "$env:SystemRoot\System32\notepad.exe" (Join-Path $odd 'notepad.exe')
+          node proof318.cjs "$env:SystemRoot\System32\notepad.exe" (Join-Path $odd 'notepad.exe')
           if ($LASTEXITCODE -ne 0) { throw "the App's own update signature check did not decide as it should on a file Windows signs" }

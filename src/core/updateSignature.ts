@@ -16,11 +16,14 @@
  *     The refusal starts with UNCHECKED_REFUSAL, so the updater can offer the release page instead (src/main/updater.ts).
  *
  * The programs run without a shell (execFile), so the file path is never read by cmd.exe; inside the PowerShell
- * command it is a single-quoted literal with its quotes doubled.
+ * command it is a single-quoted literal with every quote PowerShell reads as one doubled (' and ‘ ’ ‚ ‛, the
+ * shared quoteFor in core/spawnShell): the download path holds the Windows user name, which can hold one.
+ * Windows PowerShell is started from System32 by its full path (%SystemRoot%), never found through the search path.
  */
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { parseDn } from 'builder-util-runtime';
+import { quoteFor } from './spawnShell';
 
 /** Every refusal for lack of a verdict starts with this. */
 export const UNCHECKED_REFUSAL = 'the signature could not be checked';
@@ -31,11 +34,21 @@ export type Run = (exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutM
 
 export interface Verdict { status: string; subject: string; path: string }
 
-/** Who is asked, in order. */
-export const ASKED: ReadonlyArray<{ label: string; exe: string }> = [
-  { label: 'Windows PowerShell', exe: 'powershell.exe' },
-  { label: 'PowerShell 7', exe: 'pwsh' },
-];
+export interface Asked { label: string; exe: string }
+
+/** Windows PowerShell's own path under %SystemRoot%; the bare name only when the environment names no SystemRoot. */
+export function windowsPowerShell(env: NodeJS.ProcessEnv): string {
+  const root = Object.entries(env).find(([k, v]) => k.toUpperCase() === 'SYSTEMROOT' && v)?.[1];
+  return root ? `${root.replace(/[\\/]+$/, '')}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` : 'powershell.exe';
+}
+
+/** Who is asked, in order: Windows PowerShell by its full path, then PowerShell 7, whose place varies, by name. */
+export function asked(env: NodeJS.ProcessEnv): Asked[] {
+  return [
+    { label: 'Windows PowerShell', exe: windowsPowerShell(env) },
+    { label: 'PowerShell 7', exe: 'pwsh' },
+  ];
+}
 
 export const TIMEOUT_MS = 20_000;
 
@@ -48,7 +61,7 @@ export function withoutModulePath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /** The PowerShell command: one JSON line with the status name, the signer's subject and the path Windows read. */
 export function verdictCommand(file: string): string {
-  const lit = `'${String(file).replace(/'/g, "''")}'`;
+  const lit = quoteFor(String(file), 'powershell');
   return '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
     `$s = Get-AuthenticodeSignature -LiteralPath ${lit}; ` +
     'ConvertTo-Json -Compress @{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject; path = [string]$s.Path }';
@@ -90,12 +103,12 @@ export function judge(v: Verdict, file: string, publisherNames: readonly string[
 /** The check electron-updater calls. Never throws: a failure to ask is a refusal, never an acceptance. */
 export async function verifyUpdateSignature(
   publisherNames: readonly string[], file: string,
-  deps: { run: Run; env: NodeJS.ProcessEnv; log: (level: 'info' | 'warn', m: string) => void; asked?: typeof ASKED },
+  deps: { run: Run; env: NodeJS.ProcessEnv; log: (level: 'info' | 'warn', m: string) => void; asked?: Asked[] },
 ): Promise<string | null> {
   if (!publisherNames.length) return `${UNCHECKED_REFUSAL}: the App lists no publisher to check it against`;
   const env = withoutModulePath(deps.env);
   const why: string[] = [];
-  for (const { label, exe } of deps.asked ?? ASKED) {
+  for (const { label, exe } of deps.asked ?? asked(deps.env)) {
     let r: RunResult;
     try { r = await deps.run(exe, verdictArgs(file), env, TIMEOUT_MS); }
     catch (e) { r = { ok: false, stdout: '', stderr: '', error: (e as Error)?.message || String(e) }; }
