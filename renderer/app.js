@@ -4206,6 +4206,7 @@ function setActive(id) {
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
   if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
      rather than collapsing the split. Collapsing would make every tab click destroy the
@@ -5335,12 +5336,23 @@ function closePane(id) {
   paintZoneView();   // the last Claude pane in the main pane takes its switch with it
 }
 
+/* #317: the address a browser tab is saved and reopened with: an absolute http(s) URL, else ''. The same rule the
+   New tab menu applies when it opens one, so a restart never brings back anything else (file:, javascript:, data:). */
+function browserRestoreUrl(u) {
+  const s = String(u || '').trim();
+  if (!/^https?:\/\//i.test(s) || s.length > 4096) return '';
+  try { const x = new URL(s); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; }
+}
+
 // In-app browser pane (#14): open a URL in a tab (Electron <webview>) instead of
 // the external browser — the Manual + any operator-opened URL. Modeled on the view
 // pane; kind 'browser' so closePane skips ptyKill. Isolated persistent partition.
-function openBrowserPane(url, label) {
+/* `background` (#317, a restart reopening the tab): the tab is placed without taking focus, and its page loads only
+   when the tab is first opened (setActive wakes it), like a restored session, so a restart never fires a burst of
+   page loads. Returns the pane id. */
+function openBrowserPane(url, label, { background = false } = {}) {
   for (const [id, pane] of panes) {
-    if (pane.kind === 'browser' && pane.url === url) { setActive(id); return; }
+    if (pane.kind === 'browser' && pane.url === url) { if (!background) setActive(id); return id; }
   }
   const id = 'b' + (++viewSeq);
   const el = document.createElement('div');
@@ -5354,17 +5366,26 @@ function openBrowserPane(url, label) {
   acts.appendChild(ext); head.appendChild(acts);
   const body = document.createElement('div'); body.className = 'vbody';
   const wv = document.createElement('webview');
-  wv.setAttribute('src', url);
+  if (!background) wv.setAttribute('src', url);
   wv.setAttribute('partition', 'persist:aios-browser');
   wv.style.cssText = 'flex:1;width:100%;height:100%;border:0;';
   body.appendChild(wv);
   el.append(head, body);
   const tab = makeTab(id, label || 'browser', 'html');
   const paneObj = { kind: 'browser', name: label || 'browser', el, tab, url };
+  /* #317: the page the tab shows NOW, so a restart reopens where the operator was: its last URL, never its history. */
+  const follow = (e) => {
+    const at = e && e.isMainFrame !== false ? browserRestoreUrl(e.url) : '';
+    if (at && at !== paneObj.at) { paneObj.at = at; persistSessions(); }
+  };
+  wv.addEventListener('did-navigate', follow);
+  wv.addEventListener('did-navigate-in-page', follow);
+  if (background) paneObj.wake = () => { paneObj.wake = null; wv.setAttribute('src', url); };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
-  homePane(id, paneObj, { fresh: true });
-  setActive(id);
+  homePane(id, paneObj, { fresh: !background });
+  if (!background) setActive(id);
+  return id;
 }
 
 /* Re-flow xterm AND tell the pty its new size. Fitting without resizing the pty leaves the
@@ -6153,6 +6174,20 @@ function resumeAsTabs(picked) {
    ENDED (its pty exited) is left out; one the operator CLOSED leaves the list with its tab. */
 /* (state declared beside `panes` — see the note there) */
 
+/* #317: the App's own pages a restart reopens, each through the opener the menu uses. Home and What's New are not
+   here: they open on their own. Anything else answers null and is never saved. */
+function restorablePage(path) {
+  switch (path) {
+    case '::settings': return openSettingsTab;
+    case '::setup': return openSetupTab;
+    case '::plugins': return openPluginsTab;
+    case '::designer': return openDesignerTab;
+    case '::shortcuts': return openShortcutsTab;
+    case '::nextsteps': return openNextStepsTab;
+    default: return null;
+  }
+}
+
 function sessionsSnapshot() {
   const sessions = [];
   for (const z of ['main', 'term']) {
@@ -6178,7 +6213,11 @@ function sessionsSnapshot() {
       if (!p || p.sessionId) continue;
       const group = tgOf(id) ? { group: tgOf(id) } : {};
       if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
-      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // '::home' and the like open on their own
+      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });
+      /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
+         not saved: they open on their own (What's New once per version). */
+      else if (p.kind === 'browser') { const url = browserRestoreUrl(p.at || p.url); if (url) others.push({ kind: 'browser', url, name: String(p.name || '').slice(0, 80), ...group }); }
+      else if (p.kind === 'view' && restorablePage(p.path)) others.push({ kind: 'page', path: p.path, ...group });
     }
   }
   const groups = [...new Set([...sessions, ...others].map((x) => x.group).filter(Boolean))]
@@ -6335,6 +6374,17 @@ async function restoreOthers(saved) {
         await openViewer(o.path);
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
+      } else if (o && o.kind === 'browser' && browserRestoreUrl(o.url)) {
+        /* #317: placed without focus; the page loads when the tab is first opened. */
+        const url = browserRestoreUrl(o.url);
+        id = openBrowserPane(url, String(o.name || '').slice(0, 80) || url.replace(/^https?:\/\//, '').split('/')[0], { background: true });
+      } else if (o && o.kind === 'page' && restorablePage(o.path)) {
+        /* #317: the App's own page, through the opener the menu uses; the focus stays where it was. */
+        const snap = snapshotFocus();
+        restorablePage(o.path)();
+        const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
+        id = hit ? hit[0] : null;
+        restoreFocus(snap, id);
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
