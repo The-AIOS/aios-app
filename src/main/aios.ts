@@ -22,9 +22,10 @@ import {
 import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
-import { resolveBash } from './resolveBash';
+import { resolveBash, resolveBashAsync } from './resolveBash';
 import { windowsPowerShell, windowsWhere } from '../core/windowsTools';
 import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
+import { bashLookup } from '../core/bashResolve';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
 import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, rotationShown, type RotationShown, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
@@ -3413,22 +3414,22 @@ export function rankPinnedModel(pinned: string): PinRank {
 const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
 let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
 let fwLadderAsking = false;
-/* Found once per run: on Windows resolveBash() asks `where bash` synchronously, and the picker never waits on that
-   twice (from the review). A bash installed later is found after a restart. */
-let ladderBash: string | null | undefined;
+/* #289: found once per run, asked again while not found (Setup installs Git Bash while the App runs). The lookup is
+   asynchronous, so the picker never waits on Windows' `where bash`. */
+const ladderBash = bashLookup(resolveBashAsync);
 function refreshFrameworkLadder(): void {
   if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
   const root = frameworkRoot();
-  if (ladderBash === undefined) ladderBash = resolveBash();
-  const bash = ladderBash;
   const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
   /* Every failure keeps what the menu already shows (ladderAfterRefresh); nothing here empties it. */
-  if (!root || !bash || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+  if (!root || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
   fwLadderAsking = true;
   const hook = path.join(root, rel);
-  const run = (args: string[]) => new Promise<string | null>((res) =>
-    execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
   void (async () => {
+    const bash = await ladderBash();
+    if (!bash) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+    const run = (args: string[]) => new Promise<string | null>((res) =>
+      execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
     const list = await run(['--list']);
     const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
     fwLadder = { models: ladderAfterRefresh(fwLadder.models, list, judgment), at: Date.now() };

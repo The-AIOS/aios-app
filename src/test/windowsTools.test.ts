@@ -42,4 +42,5 @@ test('the listed sites run PowerShell and where by their full path', () => {
   assert.match(src, /out = execFileSync\(windowsPowerShell\(process\.env\), \['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet\(p\)\]/, 'the setup-signature check');
   assert.match(fs.readFileSync('src/main/procStartProbe.ts', 'utf8'), /run\(windowsPowerShell\(process\.env\), \[/);
   assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFileSync\(windowsWhere\(process\.env\), \['bash'\]/);
+  assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFile\(windowsWhere\(process\.env\), \['bash'\]/, 'the picker\'s async lookup too (#289)');
 });
