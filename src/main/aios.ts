@@ -3678,7 +3678,8 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export type SetupCwdPlan = { dir: string } | { refused: string };
+/** `partialClone`: the folder holds an interrupted clone of the framework (#290), so the setup session continues it. */
+export type SetupCwdPlan = { dir: string; partialClone?: true } | { refused: string };
 
 /**
  * Where Setup runs, decided before anything is created (#208). Two guards:
@@ -3704,19 +3705,22 @@ export function planSetupCwd(o: {
   if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
   const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
     && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
-  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+  if (isFramework) return { dir: target };
+  const leftover = setupLeftover(target, o);
+  if (leftover === 'clone') return { dir: target, partialClone: true };
+  return leftover === 'claude' ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
 }
 
 /* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
    Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
    origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
-function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
-  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+function setupLeftover(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): 'clone' | 'claude' | undefined {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return 'clone';
   const names = o.names?.(target) ?? [];
-  return names.length > 0 && names.every((n) => n === '.claude');
+  return names.length > 0 && names.every((n) => n === '.claude') ? 'claude' : undefined;
 }
 
-export function prepareSetupCwd(): string | { refused: string } {
+export function prepareSetupCwd(): { dir: string; partialClone: boolean } | { refused: string } {
   const plan = planSetupCwd({
     configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
     isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
@@ -3730,7 +3734,7 @@ export function prepareSetupCwd(): string | { refused: string } {
   let real = plan.dir;
   try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
-  return real;
+  return { dir: real, partialClone: plan.partialClone === true };
 }
 
 export function trustDirForClaude(dir: string): void {

@@ -74,6 +74,7 @@ test('the wiring: main refuses before it creates or trusts anything, and both Se
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   assert.equal([...app.matchAll(/const sc = await setupCwdOrSay\(\);\n\s*if \(sc\.refused\) return;/g)].length, 2);
   assert.match(app, /if \(r && typeof r === 'object' && typeof r\.refused === 'string'\) \{ toast\(r\.refused\);/);
+  assert.match(f, /trustDirForClaude\(real\);\s*return \{ dir: real, partialClone: plan\.partialClone === true \};/, 'the case travels with the folder');
   for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
     const v = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'))['setup.refusedVault'] as string;
     assert.ok(v && v.includes('{dir}'), l);
@@ -121,9 +122,9 @@ test('an interrupted first Setup is resumed: a clone of the framework that stopp
     readText: (p) => files[p], names: () => names,
   });
   for (const url of ['https://github.com/The-AIOS/aios.git', 'https://github.com/the-aios/aios', 'git@github.com:The-AIOS/aios.git', 'ssh://git@github.com/The-AIOS/aios.git']) {
-    assert.deepEqual(plan({ [git]: cfg(url) }, ['.git']), { dir: d }, url);
+    assert.deepEqual(plan({ [git]: cfg(url) }, ['.git']), { dir: d, partialClone: true }, `${url}: the setup session continues the clone (#290)`);
   }
-  assert.deepEqual(plan({}, ['.claude']), { dir: d }, 'only an "allow always" left behind');
+  assert.deepEqual(plan({}, ['.claude']), { dir: d }, 'only an "allow always" left behind: the clone goes into it as before');
   for (const [what, files, names] of [
     ['a clone of the App, not the framework', { [git]: cfg('https://github.com/The-AIOS/aios-app.git') }, ['.git']],
     ['someone\'s fork', { [git]: cfg('https://github.com/someone/aios.git') }, ['.git']],
@@ -160,4 +161,39 @@ test('a missing framework is named where Setup will put it, not as ~/aios', () =
     const msg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'i18n', 'locales', `${loc}.json`), 'utf8'))['setupCheck.frameworkMissing'];
     assert.ok(msg.includes('{dir}') && !msg.includes('~/aios'), `${loc}: the message names the folder in use`);
   }
+});
+
+/* ── #290: a resumed partial clone is continued, not cloned again ── */
+function appFn(src: string, name: string): string {
+  const at = src.indexOf(`function ${name}(`);
+  assert.ok(at >= 0, name);
+  let depth = 0, i = src.indexOf('{', at);
+  for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}' && --depth === 0) break; }
+  return src.slice(at, i + 1);
+}
+
+test('#290: the setup prompt tells the session to continue a partial clone, and says nothing otherwise', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const line = new Function(`${appFn(app, 'setupContinueCloneLine')}; return setupContinueCloneLine;`)() as (p: unknown) => string;
+  assert.match(line(true), /partial clone of https:\/\/github\.com\/The-AIOS\/aios in this folder: continue it/);
+  assert.match(line(true), /do not clone again/);
+  assert.equal(line(false), '', 'an empty folder, or one holding only .claude/, gets today\'s prompt');
+  assert.equal(line(undefined), '');
+  assert.match(app, /follow the sequence in the "Reading this as Claude\?" block\. '\s*\+ setupContinueCloneLine\(sc\.partialClone\)/, 'the setup launch adds it right after the first sentence');
+});
+
+test('#290: setupCwdOrSay passes the folder and the partial-clone case from main, and nothing for a refusal', async () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const make = (answer: unknown) => {
+    const toasts: string[] = [];
+    const fn = new Function('window', 'toast', `${appFn(app, 'setupCwdOrSay').replace(/^function/, 'async function')}; return setupCwdOrSay;`)(
+      { glassShell: { prepareSetupCwd: async () => answer } }, (m: string) => toasts.push(m)) as () => Promise<{ refused: boolean; cwd: string | null; partialClone: boolean }>;
+    return { fn, toasts };
+  };
+  assert.deepEqual(await make({ dir: '/Users/op/aios', partialClone: true }).fn(), { refused: false, cwd: '/Users/op/aios', partialClone: true });
+  assert.deepEqual(await make({ dir: '/Users/op/aios', partialClone: false }).fn(), { refused: false, cwd: '/Users/op/aios', partialClone: false });
+  const r = make({ refused: 'that folder holds a vault' });
+  assert.deepEqual(await r.fn(), { refused: true, cwd: null, partialClone: false });
+  assert.deepEqual(r.toasts, ['that folder holds a vault']);
+  assert.deepEqual(await make(null).fn(), { refused: false, cwd: null, partialClone: false }, 'no answer: no folder, no claim of a clone');
 });

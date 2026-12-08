@@ -16,6 +16,8 @@
  * Pure, so the matching can be tested without a terminal.
  */
 
+import { typedShellFor, type TypedShell } from './spawnShell';
+
 /** How long after a bus tab opens it is watched for the question. The question is the first thing it shows. */
 export const TRUST_WATCH_MS = 120_000;
 
@@ -59,10 +61,19 @@ export function watchesForTrust(cmd: string | undefined): boolean {
   return /(^|\s)(['"]?)--add-dir\2(\s|=)/.test(String(cmd || ''));
 }
 
+/**
+ * The one-time trust line, in the dialect of the shell the App types into. It starts `claude` only when the `cd`
+ * succeeded, so a missing or unreachable folder never turns the question into one about the current folder.
+ * PowerShell 5.1 has no `&&`, and `if (cd …)` is always false there (Set-Location writes nothing), so it tests `$?`.
+ */
+export function trustRunLine(shell: TypedShell): string {
+  return shell === 'powershell' ? 'cd ~/.aios/run; if ($?) { claude }' : 'cd ~/.aios/run && claude';
+}
+
 /** The reason written into the dead letter and shown to the operator. One sentence of what, one of how. */
-export function trustBlockedReason(name: string): string {
+export function trustBlockedReason(name: string, shell: TypedShell = typedShellFor(process.platform)): string {
   return `'${name}' is waiting on Claude Code's question about trusting its task folder, so it has not started. `
-    + 'Answer it in that tab. To stop the question for every later spawn, trust ~/.aios/run once: run `cd ~/.aios/run; claude`, choose Yes, then /exit.';
+    + `Answer it in that tab. To stop the question for every later spawn, trust ~/.aios/run once: run \`${trustRunLine(shell)}\`, choose Yes, then /exit.`;
 }
 
 /**
