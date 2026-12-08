@@ -554,9 +554,11 @@ test('a ritual launches as a named SESSION, never an anonymous terminal', () => 
   // no ritual may be launched the old way — a bare slash command with no --name
   const orphans = [...app.matchAll(/cmd: CLAUDE \+ " '\/[a-z:-]+'"/g)].map((m) => m[0]);
   assert.deepEqual(orphans, [], `these launch a ritual without --name: ${orphans.join(', ')}`);
-  for (const r of ['today', 'close-day', 'update', 'cold-start', 'goal', 'schedule', 'perms']) {
+  for (const r of ['today', 'close-day', 'cold-start', 'goal', 'schedule', 'perms']) {
     assert.ok(app.includes(`ritual('${r}'`), `${r} must go through the builder`);
   }
+  /* update is the exception: every way to start it sends the pill's command (updateFrameworkCommand, also --name
+     update), so it meets the one-session gate (#312; oneUpdateSession.test). */
   const panel = fs.readFileSync('src/main/panelHost.ts', 'utf8');
   /* #259: the pill and the self-update type the same line, built in one place. */
   assert.match(panel, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(/, 'the update pill uses the one builder');

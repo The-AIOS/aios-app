@@ -64,3 +64,25 @@ test('the terminal intent: reveal a live one and start nothing; else close place
   await c.fn({ kind: 'terminal', name: 'update', cmd: 'claude --name update' });
   assert.deepEqual(c.log, ['create update'], 'any other session named update is left alone');
 });
+
+test('every way to start an update reaches the one-session gate, with the one command', () => {
+  /* The gate sits in onIntent's 'terminal' intent. The pill (pulse.cmd → panelHost) and the menu (an intent) reach it; a
+     button that called createPane itself would open a second `update` tab beside a live one. */
+  const { updateFrameworkCommand } = require('../core/frameworkPair') as { updateFrameworkCommand: (c: string) => string };
+  assert.match(app, /^    mkBtn\(t\('settings\.updateFramework'\), \(\) => pulse\.cmd\('aios\.updateFramework'\)\);$/m,
+    'Settings → Account → Update framework runs the pill\'s command');
+  assert.match(app, /railUpdate\.onclick = \(\) => pulse\.cmd\('aios\.updateFramework'\);/, 'and so does the pill');
+  assert.doesNotMatch(app, /createPane\([^\n]*aios:update/, 'nothing opens an update session around the gate');
+  assert.doesNotMatch(app, /ritual\('update'/, 'nor through ritual()');
+
+  const menu = fs.readFileSync('src/main/menu.ts', 'utf8');
+  assert.equal(menu.split("term('update', updateFrameworkCommand(shellSettings().claudeCmd))").length - 1, 2,
+    'both menu items (the App menu, and Help on Windows and Linux) send the one command');
+  assert.doesNotMatch(menu, /'\/aios:update'/, 'no hand-written update command left in the menu');
+  const host = fs.readFileSync('src/main/panelHost.ts', 'utf8');
+  assert.match(host, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(aios\.shellSettings\(\)\.claudeCmd\)\); return;/);
+
+  /* What all of them send is what the gate recognises. */
+  assert.equal(isUpdateRequest({ name: 'update', cmd: updateFrameworkCommand('claude') }), true);
+  assert.equal(isUpdateRequest({ name: 'update', cmd: updateFrameworkCommand('/opt/claude/bin/claude') }), true);
+});
