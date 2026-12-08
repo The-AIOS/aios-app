@@ -14,7 +14,8 @@ import * as fs from 'node:fs';
 test('INVARIANT: termEnv clears CLAUDE_CODE_CHILD_SESSION + forces session persistence', () => {
   const src = fs.readFileSync('src/main/main.ts', 'utf8');
   assert.match(src, /function termEnv\(/, 'a termEnv() chokepoint must exist');
-  assert.match(src, /delete env\.CLAUDE_CODE_CHILD_SESSION/, 'must CLEAR the inherited child-session marker');
+  const fn = /function termEnv\([\s\S]*?\n\}/.exec(src)?.[0] ?? '';
+  assert.match(fn, /withSessionIdentity\(env, cmd, name\);\n\s*return env;/, 'must CLEAR the inherited session variables (sessionEnv.ts), last, on the env it returns');
   assert.match(src, /CLAUDE_CODE_FORCE_SESSION_PERSIST\s*=\s*'1'/, 'must FORCE session persistence');
   assert.match(src, /env:\s*termEnv\(opts\.cmd,\s*opts\.name\)/, 'pty:spawn must route env through termEnv and pass the name EXPLICITLY — deriving it from the command string is what let resume ship unnamed');
 });
@@ -23,12 +24,13 @@ test('INVARIANT: termEnv sets CLAUDE_AGENT_NAME so the session ritual runs', () 
   // The `spawn` wrapper exports CLAUDE_AGENT_NAME; without it a launched session has
   // no identity and skips CLAUDE.md's Session Start Ritual (agent match + context).
   const src = fs.readFileSync('src/main/main.ts', 'utf8');
-  assert.match(src, /env\.CLAUDE_AGENT_NAME\s*=/, 'must set CLAUDE_AGENT_NAME for named sessions');
-  assert.match(src, /--name/, 'the command-embedded fallback must remain for callers that spell --name themselves');
+  const core = fs.readFileSync('src/core/sessionEnv.ts', 'utf8');
+  assert.match(core, /env\.CLAUDE_AGENT_NAME\s*=/, 'must set CLAUDE_AGENT_NAME for named sessions');
+  assert.match(core, /--name/, 'the command-embedded fallback must remain for callers that spell --name themselves');
   // the name is a PARAMETER now. Regex-over-the-command was the whole bug — a path
   // that never spells --name (every resume) came up unnamed with nothing reporting it.
   assert.match(src, /function termEnv\(cmd\?: string, name\?: string\)/, 'termEnv must accept the name explicitly, not only recover it from the command');
-  assert.match(src, /const explicit = \(name \|\| ''\)/, 'the explicit name must take precedence over the command-derived fallback');
+  assert.match(core, /const explicit = \(name \|\| ''\)/, 'the explicit name must take precedence over the command-derived fallback');
 });
 
 test('INVARIANT: every renderer pane passes its name to ptySpawn', () => {

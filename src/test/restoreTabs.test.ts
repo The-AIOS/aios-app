@@ -1,0 +1,126 @@
+/**
+ * #317: a restart brings back browser tabs (by their last http(s) URL, loaded only when opened) and the App's own pages
+ * (by their '::' path, through the opener the menu uses), beside sessions, terminals and files. Runs the real functions
+ * from renderer/app.js with the rest of the App replaced.
+ */
+import { test } from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+
+const app = fs.readFileSync('renderer/app.js', 'utf8');
+const fn = (re: RegExp, name: string) => { const m = re.exec(app); assert.ok(m, `${name} must be findable`); return m![0]; };
+const SRC = {
+  url: fn(/function browserRestoreUrl\(u\) \{[\s\S]*?\n\}/, 'browserRestoreUrl'),
+  page: fn(/function restorablePage\(path\) \{[\s\S]*?\n\}/, 'restorablePage'),
+  snap: fn(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/, 'sessionsSnapshot'),
+  restore: fn(/async function restoreOthers\(saved\) \{[\s\S]*?\n\}/, 'restoreOthers'),
+};
+const browserRestoreUrl = new Function(`${SRC.url} return browserRestoreUrl;`)() as (u: unknown) => string;
+
+const OPENERS = ['openSettingsTab', 'openSetupTab', 'openPluginsTab', 'openDesignerTab', 'openShortcutsTab', 'openNextStepsTab'];
+function pageFn(opened: string[]) {
+  const stubs = OPENERS.map((n) => `function ${n}() { opened.push('${n}'); }`).join('\n');
+  return new Function('opened', `${stubs}\n${SRC.page} return restorablePage;`)(opened) as (p: unknown) => (() => void) | null;
+}
+
+test('only an absolute http(s) URL is ever saved or reopened', () => {
+  assert.equal(browserRestoreUrl('https://example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
+  assert.equal(browserRestoreUrl('http://localhost:3000/'), 'http://localhost:3000/');
+  assert.equal(browserRestoreUrl('HTTPS://Example.com'), 'https://example.com/');
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'about:blank', 'example.com', 'https://', '', null, undefined, 42,
+    'https://x/' + 'a'.repeat(5000)]) {
+    assert.equal(browserRestoreUrl(bad), '', String(bad).slice(0, 40));
+  }
+});
+
+test("the App's own pages: six reopen through their openers; Home, What's New and anything else never", () => {
+  const opened: string[] = [];
+  const restorablePage = pageFn(opened);
+  for (const [path, opener] of [['::settings', 'openSettingsTab'], ['::setup', 'openSetupTab'], ['::plugins', 'openPluginsTab'],
+    ['::designer', 'openDesignerTab'], ['::shortcuts', 'openShortcutsTab'], ['::nextsteps', 'openNextStepsTab']]) {
+    const open = restorablePage(path);
+    assert.ok(open, path);
+    open!();
+    assert.equal(opened.pop(), opener, path);
+  }
+  for (const no of ['::home', '::whatsnew', '::anything', 'settings', '', null, '/Users/x/notes.md']) assert.equal(restorablePage(no), null, String(no));
+});
+
+function snapshot(paneList: Array<[string, Record<string, unknown>, string?]>) {
+  const panes = new Map(paneList.map(([id, p]) => [id, p]));
+  const groupOf = new Map(paneList.filter(([, , g]) => g).map(([id, , g]) => [id, g!]));
+  const tabGroups = new Map([['g1', { name: 'Research', color: 'blue', fold: {} }]]);
+  const f = new Function('panes', 'tabOrder', 'active', 'tgOf', 'tabGroups', 'tgFold', 'opened',
+    `${OPENERS.map((n) => `function ${n}() {}`).join('\n')}\n${SRC.url}\n${SRC.page}\n${SRC.snap} return sessionsSnapshot();`);
+  return f(panes, { main: paneList.map(([id]) => id), term: [] }, { main: null, term: null }, (id: string) => groupOf.get(id), tabGroups,
+    (g: { fold: object }) => g.fold, []);
+}
+
+test('the snapshot keeps browser tabs (last URL) and the App\'s pages, in order and in their groups; drops the rest', () => {
+  const s = snapshot([
+    ['t1', { kind: 'term', name: 'terminal', cwd: '/w' }],
+    ['b1', { kind: 'browser', name: 'example.com', url: 'https://example.com/', at: 'https://example.com/docs/page' }, 'g1'],
+    ['v1', { kind: 'view', path: '::settings' }],
+    ['v2', { kind: 'view', path: '::home' }],
+    ['v3', { kind: 'view', path: '::whatsnew' }],
+    ['b2', { kind: 'browser', name: 'odd', url: 'file:///etc/hosts' }],
+    ['b3', { kind: 'browser', name: 'fresh', url: 'https://example.org/' }],
+    ['v4', { kind: 'view', path: '/w/notes.md' }, 'g1'],
+    ['v5', { kind: 'view', path: '::plugins' }],
+  ]);
+  assert.deepEqual(s.others, [
+    { kind: 'term', name: 'terminal', cwd: '/w' },
+    { kind: 'browser', url: 'https://example.com/docs/page', name: 'example.com', group: 'g1' },
+    { kind: 'page', path: '::settings' },
+    { kind: 'browser', url: 'https://example.org/', name: 'fresh' },
+    { kind: 'view', path: '/w/notes.md', group: 'g1' },
+    { kind: 'page', path: '::plugins' },
+  ]);
+  assert.deepEqual(s.groups.map((g: { id: string }) => g.id), ['g1']);
+  assert.equal(JSON.stringify(s).includes('file:'), false, 'a non-http(s) URL is never saved');
+});
+
+test('restore reopens them: browser tabs in the background, pages through their openers, focus kept; bad entries skipped', async () => {
+  const calls: unknown[][] = [];
+  const opened: string[] = [];
+  const panes = new Map<string, Record<string, unknown>>();
+  let seq = 0;
+  const openBrowserPane = (url: string, label: string, opts: { background?: boolean }) => {
+    calls.push(['browser', url, label, opts]); const id = 'b' + (++seq); panes.set(id, { kind: 'browser', url }); return id;
+  };
+  const stubs = OPENERS.map((n) => `function ${n}() { opened.push('${n}'); const p = { '${n}': 0 }; }`).join('\n');
+  const pathOf: Record<string, string> = { openSettingsTab: '::settings', openSetupTab: '::setup', openPluginsTab: '::plugins', openDesignerTab: '::designer', openShortcutsTab: '::shortcuts', openNextStepsTab: '::nextsteps' };
+  const f = new Function('panes', 'tabGroups', 'opened', 'openBrowserPane', 'createPane', 'openViewer', 'snapshotFocus', 'restoreFocus',
+    'tgAdopt', 'tgRepaint', 'persistSessions', 'pathOf', 'counter',
+    `let tgPruneHold = 0;\n${stubs.replace(/const p = \{ '(\w+)': 0 \};/g, "panes.set('p' + (++counter.n), { kind: 'view', path: pathOf['$1'] });")}\n${SRC.url}\n${SRC.page}\n${SRC.restore} return restoreOthers;`);
+  const restoreOthers = f(panes, new Map([['g1', {}]]), opened, openBrowserPane,
+    async () => null, async () => {}, () => { calls.push(['snap']); return { main: 'home' }; }, (snap: unknown, id: unknown) => calls.push(['focus', snap, id]),
+    () => {}, () => {}, () => {}, pathOf, { n: 0 });
+  await restoreOthers({ others: [
+    { kind: 'browser', url: 'https://example.com/docs', name: 'example.com', group: 'g1' },
+    { kind: 'browser', url: 'javascript:alert(1)', name: 'x' },
+    { kind: 'browser', url: 'https://example.org/' },
+    { kind: 'page', path: '::settings' },
+    { kind: 'page', path: '::home' },
+    { kind: 'page', path: '::whatsnew' },
+    { kind: 'page', path: '::nope' },
+  ] });
+  assert.deepEqual(calls.filter((c) => c[0] === 'browser'), [
+    ['browser', 'https://example.com/docs', 'example.com', { background: true }],
+    ['browser', 'https://example.org/', 'example.org', { background: true }],
+  ], 'background tabs; the bad URL is never opened; a missing name falls back to the host');
+  assert.deepEqual(opened, ['openSettingsTab'], "only a restorable page is opened; Home and What's New open on their own");
+  assert.deepEqual(calls.filter((c) => c[0] !== 'browser'), [['snap'], ['focus', { main: 'home' }, 'p1']], 'the focus returns where it was');
+  assert.equal(panes.get('b1')!.group, 'g1', 'the tab keeps its group');
+});
+
+test('wiring: a reopened browser tab loads only when first opened, and its address follows navigation', () => {
+  const ob = fn(/function openBrowserPane\(url, label, \{ background = false \} = \{\}\) \{[\s\S]*?\n\}/, 'openBrowserPane');
+  assert.match(ob, /if \(!background\) wv\.setAttribute\('src', url\);/, 'no src until woken');
+  assert.match(ob, /if \(background\) paneObj\.wake = \(\) => \{ paneObj\.wake = null; wv\.setAttribute\('src', url\); \};/);
+  assert.match(ob, /homePane\(id, paneObj, \{ fresh: !background \}\);\n\s*if \(!background\) setActive\(id\);\n\s*return id;/, 'no focus taken in the background');
+  assert.match(ob, /wv\.addEventListener\('did-navigate', follow\);\n\s*wv\.addEventListener\('did-navigate-in-page', follow\);/);
+  assert.match(ob, /const at = e && e\.isMainFrame !== false \? browserRestoreUrl\(e\.url\) : '';\n\s*if \(at && at !== paneObj\.at\) \{ paneObj\.at = at; persistSessions\(\); \}/, 'only a main-frame http(s) page is followed, and saved');
+  const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
+  assert.match(sa, /if \(p\.kind === 'restore'\) \{ void materializeRestore\(id\); return; \}\n\s*if \(p\.kind === 'browser' && p\.wake\) p\.wake\(\);/, 'opening the tab is what loads it');
+});

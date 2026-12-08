@@ -1151,6 +1151,7 @@
   "update.foundOffer": "A versão {version} saiu: o botão de atualização abre a página de download",
   "update.pillOffer": "Baixar atualização",
   "update.tipOffer": "O AIOS {version} saiu. No Linux o App não instala atualizações sozinho: isto abre a página da versão, onde você a baixa e instala do mesmo jeito que instalou esta.",
+  "update.tipUnchecked": "O AIOS {version} foi baixado, mas este PC não conseguiu verificar a assinatura dele, então o App não o instalou. Isto abre a página da versão, onde você a baixa e instala do mesmo jeito que instalou esta.",
   "update.checkFailed": "Não foi possível verificar atualizações — verifique sua conexão",
   "settings.unsetHint": "Não definido, e o padrão do Claude não é documentado — clique para definir.",
   "update.devBuild": "Build de desenvolvimento ({version}) — atualizações só rodam no app instalado",

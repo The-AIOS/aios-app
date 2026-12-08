@@ -1151,6 +1151,7 @@
   "update.foundOffer": "La version {version} est sortie : le bouton de mise à jour ouvre sa page de téléchargement",
   "update.pillOffer": "Télécharger la version",
   "update.tipOffer": "AIOS {version} est sortie. Sous Linux, l'App n'installe pas les mises à jour elle-même : ceci ouvre la page de la version, où vous la téléchargez et l'installez comme vous avez installé celle-ci.",
+  "update.tipUnchecked": "AIOS {version} a été téléchargée, mais ce PC n'a pas pu vérifier sa signature, donc l'App ne l'a pas installée. Ceci ouvre la page de la version, où vous la téléchargez et l'installez comme vous avez installé celle-ci.",
   "update.checkFailed": "Impossible de vérifier les mises à jour : vérifiez votre connexion",
   "settings.unsetHint": "Non défini, et la valeur par défaut de Claude n’est pas documentée pour ce réglage : cliquez pour la définir explicitement.",
   "update.devBuild": "Version de développement ({version}) : les mises à jour ne fonctionnent que dans une app installée",

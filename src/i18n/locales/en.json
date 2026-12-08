@@ -1151,6 +1151,7 @@
   "update.foundOffer": "Version {version} is out — the update button opens its download page",
   "update.pillOffer": "Download update",
   "update.tipOffer": "AIOS {version} is out. On Linux the App does not install updates itself: this opens the release page, where you download it and install it the way you installed this one.",
+  "update.tipUnchecked": "AIOS {version} was downloaded, but this PC could not check its signature, so the App did not install it. This opens the release page, where you download it and install it the way you installed this one.",
   "update.checkFailed": "Could not check for updates — check your connection",
   "settings.unsetHint": "Not set, and Claude's default for this one is undocumented — click to set it explicitly.",
   "update.devBuild": "Development build ({version}) — updates only run in an installed app",

@@ -56,6 +56,7 @@ import * as caffeine from './caffeinate';
 import { composeBuilderBrief, slugify, type DesignerKind, type DesignerFields } from '../core/designer';
 import { taskFileInstruction, needsTaskFile } from '../core/commandBus';
 import { needsSpill } from '../core/ptyLine';
+import { withSessionIdentity } from '../core/sessionEnv';
 import { initAutoUpdater } from './updater';
 import * as fwPair from './frameworkPair';
 import * as aios from './aios';
@@ -208,12 +209,14 @@ function createWindow(): BrowserWindow {
 //    that was), INHERITS this marker; left set it turns OFF transcript saving AND the
 //    session registry, so launched sessions come up invisible + non-resumable ("Transcript
 //    saving is off — inherited CLAUDE_CODE_CHILD_SESSION marker"). This was the observed bug.
+//  • CLEAR an inherited CLAUDE_AGENT_NAME too, and name the session only from its own launch
+//    (#285): left set, a plain tab's `claude` answers `whoami` with the outer session's name.
+//    Both removals live in withSessionIdentity (src/core/sessionEnv.ts), applied at the end.
 //  • FORCE CLAUDE_CODE_FORCE_SESSION_PERSIST — a persisted, resumable session.
 //  • AIOS_GLASS_TERM — mark the terminal so the shell `spawn` wrapper boots a worker IN-PLACE
 //    here (not osascript a detached window) if `spawn` is ever run from inside a pane.
 function termEnv(cmd?: string, name?: string): Record<string, string> {
   const env: Record<string, string> = withDefaultLocale({ ...(process.env as Record<string, string>) }, process.platform);
-  delete env.CLAUDE_CODE_CHILD_SESSION;
   env.CLAUDE_CODE_FORCE_SESSION_PERSIST = '1';
   env.AIOS_GLASS_TERM = '1';
   /* #72 — the folders a login shell adds (Homebrew, ~/.local/bin), so `uv` and friends resolve. */
@@ -268,18 +271,10 @@ function termEnv(cmd?: string, name?: string): Record<string, string> {
   // command's own `--name` covers EVERY launch path at this one chokepoint
   // (spawn button, agents, skills, commands, rituals, resume, the command bus).
   //
-  // The name arrives EXPLICITLY from the caller. It used to be recovered by regex from the
-  // command string, and that is how resume shipped unnamed for months: the comment above
-  // claimed resume was covered, but `claude --resume` spells no `--name`, so the regex found
-  // nothing and said nothing. A parameter makes an unnamed launch visible at the call site
-  // instead of silently absent here.
-  const explicit = (name || '').trim();
-  // Fallback for callers that embed `--name` in the command itself (rituals, agents, the
-  // command bus). Kept so nothing regresses — but it is the fallback now, not the mechanism.
-  const m = /--name\s+("[^"]+"|'[^']+'|\S+)/.exec(cmd || '');
-  const derived = m ? m[1].replace(/^["']|["']$/g, '') : '';
-  const chosen = explicit || derived;
-  if (chosen && /^[a-z0-9][a-z0-9-]*$/i.test(chosen)) env.CLAUDE_AGENT_NAME = chosen;
+  // The name arrives EXPLICITLY from the caller (a `--name` the command spells is the fallback):
+  // src/core/sessionEnv.ts launchName. The inherited CLAUDE_CODE_CHILD_SESSION and CLAUDE_AGENT_NAME
+  // are removed first, so a plain shell (no command) starts with no agent name at all (#285).
+  withSessionIdentity(env, cmd, name);
   return env;
 }
 
@@ -3512,11 +3507,29 @@ app.whenReady().then(() => {
         : `shell-smoke: FAIL (loaded=${loaded}, pty=${ptyOk}, state=${stateOk}, workbench=${rendererOk}, panel=${panelOk}, theme=${themeOk}, setup=${setupOk}, chrome=${chromeOk}, pill=${pillOk}, shortcutMap=${mapOk}, animations=${animOk}, rowActions=${rowOk}, settingsRebuild=${rebuildOk}, header=${headOk}, restore=${restoreOk}, idle=${idleOk}, boards=${boardsOk}, rendererClean=${clean})`);
       return ok;
     };
+    /* The ceiling's verdict is printed, with the time it took and the CPU. Losing the race used to be
+       silent: the run exited and every gate still in flight died with "Object has been destroyed",
+       which reads as a crash rather than as a clock. And a ceiling chosen on one machine is only a
+       guess on another — an x64 build under Rosetta lost this race three runs out of three with no
+       gate failing — so every run reports how much of it was used (#303). */
+    const FAST_GATES_CEILING_MS = 25000;
+    const fastStart = Date.now();
+    let ceiling: NodeJS.Timeout | undefined;
     void Promise.race([
-      gates(),
+      gates().then((ok) => {
+        /* Cleared here, or the timer outlives the race: the chat gates run AFTER it, and a real session
+           takes longer than 25 s, so a passing run would print the ceiling's FAIL line too. */
+        clearTimeout(ceiling);
+        console.log(`shell-smoke: fast gates took ${Date.now() - fastStart} ms of the ${FAST_GATES_CEILING_MS} ms ceiling (${process.arch})`);
+        return ok;
+      }),
       // the setup gate opens a real tab and waits for its async paint, so the old 15s
       // ceiling would have failed the run on time rather than on truth
-      new Promise<boolean>((r) => setTimeout(() => r(false), 25000)),
+      new Promise<boolean>((r) => { ceiling = setTimeout(() => {
+        console.error(`shell-smoke: FAIL — the fast gates did not finish within the ${FAST_GATES_CEILING_MS} ms ceiling (${process.arch}); `
+          + 'any gate still running reports "Object has been destroyed" because the run stops here');
+        r(false);
+      }, FAST_GATES_CEILING_MS); }),
     ]).then(async (ok) => {
       /* The real-session gate runs AFTER the fast ones and outside their 25 s ceiling: it waits on a
          model, so it has deadlines of its own (and always cleans up). Skipped when something
