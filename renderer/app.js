@@ -4298,7 +4298,7 @@ function ensureActive(z) {
    mid-download would fail, so the button is disabled rather than offering something that
    cannot work. The click handler is attached once at creation and re-checks state, because a
    disabled attribute alone is a style, not a guarantee. */
-function showUpdatePill(version, state = 'ready', pct = null) {
+function showUpdatePill(version, state = 'ready', pct = null, unchecked = false) {
   const acts = document.getElementById('dragacts');
   if (!acts) return;
   let pill = document.getElementById('updPill');
@@ -4342,7 +4342,8 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   pill.disabled = downloading;
   if (state === 'offer') {
     pill.textContent = t('update.pillOffer');
-    pill.title = t('update.tipOffer', { version: version || '' });
+    /* #318: on Windows an installer whose signature nobody could check is offered from its release page, not installed. */
+    pill.title = t(unchecked ? 'update.tipUnchecked' : 'update.tipOffer', { version: version || '' });
   } else if (downloading) {
     /* A percentage only appears once electron-updater reports one. Rendering "0%" before the
        first progress event would claim precision we do not have, and a download that stalls at
@@ -4428,7 +4429,7 @@ if (window.glassShell.onUpdater) {
       tellUpdaterUnattended();
     }
     else if (channel === 'available') showUpdatePill((payload || {}).version, 'downloading');
-    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer');
+    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer', null, (payload || {}).unchecked === true);
     else if (channel === 'progress') {
       /* Progress can arrive without a version in the payload, and it must not blank the one
          'available' already gave us — the tooltip names the version being fetched. */

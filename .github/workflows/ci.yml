@@ -291,3 +291,37 @@ jobs:
           $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
           "PSModulePath after Get-ChildItem: $env:PSModulePath"
           node proof.cjs @files
+      # #318: the App's own update check (src/core/updateSignature.ts), compiled and run as the App runs it, from pwsh, so
+      # the process carries PowerShell 7's module path the way an App started from a pwsh prompt does.
+      - name: The App's own update signature check, against notepad.exe
+        shell: pwsh
+        run: |
+          npx tsc -p ./
+          @'
+          const us = require('./out/core/updateSignature.js');
+          const file = process.argv[2];
+          const MS = ['CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'];
+          const logs = [];
+          const base = { run: us.nodeRun, env: process.env, log: (l, m) => { logs.push(m); console.log(`  ${l} ${m}`); } };
+          const none = (label, exe) => ({ label, exe: `C:\\no-such-dir\\${exe}` });
+          let bad = 0;
+          const expect = (name, ok) => { console.log(`${ok ? 'ok ' : 'BAD'} ${name}`); if (!ok) bad++; };
+          (async () => {
+            console.log(`PSModulePath in this process: ${process.env.PSModulePath}`);
+            let r = await us.verifyUpdateSignature(MS, file, base);
+            expect('Windows PowerShell answers Valid for the listed publisher: accepted', r === null && logs.some((m) => /^update signature \(Windows PowerShell\): accepted: Valid/.test(m)));
+            r = await us.verifyUpdateSignature(['CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY'], file, base);
+            expect('another publisher: refused on the verdict', typeof r === 'string' && /not a listed publisher/.test(r) && !us.isUncheckedRefusal(r));
+            logs.length = 0;
+            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), us.ASKED[1]] });
+            expect('Windows PowerShell cannot run: PowerShell 7 answers, accepted', r === null && logs.some((m) => /^update signature \(PowerShell 7\): accepted: Valid/.test(m)));
+            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), none('PowerShell 7', 'pwsh.exe')] });
+            expect('neither can run: refused, as unchecked', typeof r === 'string' && us.isUncheckedRefusal(r));
+            /* For contrast, never fails the job: Windows PowerShell asked with this process's module path kept. */
+            const raw = await us.nodeRun('powershell.exe', us.verdictArgs(file), process.env, us.TIMEOUT_MS);
+            console.log(`contrast, PSModulePath kept: verdict ${JSON.stringify(us.parseVerdict(raw.stdout))}; stderr: ${raw.stderr.trim().split(/\r?\n/)[0] || '-'}`);
+            process.exit(bad ? 1 : 0);
+          })();
+          '@ | Set-Content -Encoding utf8 proof318.cjs
+          node proof318.cjs "$env:SystemRoot\System32\notepad.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the App's own update signature check did not decide as it should on a file Windows signs" }
