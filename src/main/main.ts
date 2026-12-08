@@ -57,6 +57,7 @@ import { composeBuilderBrief, slugify, type DesignerKind, type DesignerFields } 
 import { taskFileInstruction, needsTaskFile } from '../core/commandBus';
 import { needsSpill } from '../core/ptyLine';
 import { initAutoUpdater } from './updater';
+import * as fwPair from './frameworkPair';
 import * as aios from './aios';
 import { redactSecrets } from './redact';
 import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
@@ -2083,6 +2084,11 @@ ipcMain.handle('shell:setPrimaryIdentity', (_e, name: string) => { const r = aio
 ipcMain.handle('accounts:list', () => aios.anthropicAccounts());
 ipcMain.handle('accounts:swap', (_e, email: string) => aios.swapAccount(String(email)));
 ipcMain.handle('rotation:get', () => aios.rotationSetting());
+/* #313: the renderer says whether the self-update session main asked for opened; the run is marked only then, and only for
+   this App's own version. */
+ipcMain.on('pair:opened', (_e, v: { appVersion?: unknown; opened?: unknown }) => {
+  if (v && v.appVersion === app.getVersion()) fwPair.pairRun.opened(app.getVersion(), v.opened === true);
+});
 /* Only the three known fields cross, as numbers or a boolean: the renderer's object is never handed on as it came. */
 ipcMain.handle('rotation:set', (_e, c: unknown) => {
   const o = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;

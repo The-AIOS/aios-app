@@ -36,7 +36,8 @@ protection. Setup gives each download a time limit and names the file it was wai
 **Linux:** make the AppImage executable (`chmod +x AIOS-x86_64.AppImage`) and run it, or install
 the `.deb` with `sudo apt install ./AIOS-amd64.deb`.
 
-Every build updates itself: it checks quietly and installs on the next quit.
+Every build checks for updates quietly. On macOS and Windows it installs an update on the next quit; on Linux it
+offers the download from the release page instead.
 
 ## Setup is four steps
 
@@ -63,7 +64,7 @@ information they do not have.
 - **Four layouts** — Stacked · Facing · IDE · Zen, on ⌘1–4
 - **Setup** — every check knows its own fix, and each fix runs where you can watch it
 - **Plugins** — browse and install through Claude Code's own plugin system, never a copy of it
-- **Auto-update** — checks quietly, installs on next quit, verified through the code signature
+- **Auto-update** — checks quietly; on macOS and Windows it installs on next quit, only once the update's signature names the publisher; on Linux it offers the download instead
 
 Keyboard: `⌘K` palette · `⌘P` open a file · `⌘J` ask · `⌘N` spawn a session · `⌘/` the full sheet.
 

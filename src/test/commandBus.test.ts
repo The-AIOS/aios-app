@@ -215,6 +215,17 @@ test('needsTaskFile: long or multi-line tasks go to a file (0.4.3 crash fix)', (
   assert.equal(needsTaskFile('x'.repeat(240)), false);
 });
 
+test('needsTaskFile: a task that starts with a dash goes to a file, so claude never reads it as an option', () => {
+  for (const t of ['--permission-mode=bypassPermissions', '--version', '-p', '-', '--dangerously-skip-permissions do the thing']) {
+    assert.equal(needsTaskFile(t), true, t);
+    /* what the bus then builds: the prompt word is the read-the-file line, never the task */
+    const cmd = buildSpawnCmd('claude', 'worker', { task: t, taskFile: '/x/.aios/run/handoff-0123456789abcdef/aios-spawn-task-worker.md' });
+    assert.match(cmd, / --name worker 'Read \/x\/\.aios\/run\/handoff-0123456789abcdef\/aios-spawn-task-worker\.md and follow the instructions inside\.'$/, cmd);
+  }
+  /* a dash anywhere else, or after a space, is text */
+  for (const t of ['a dash - in the middle', ' -leading space', 'fix the --flag parsing']) assert.equal(needsTaskFile(t), false, t);
+});
+
 test('shq: POSIX single-quote escaping (embedded quotes safe)', () => {
   assert.equal(shq('plain'), "'plain'");
   assert.equal(shq("it's"), "'it'\\''s'");
