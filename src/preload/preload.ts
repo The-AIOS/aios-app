@@ -228,7 +228,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   rankPinnedModel: (pinned: string): Promise<string> => ipcRenderer.invoke('claude:rankPinnedModel', pinned),
   phase1Script: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:phase1'),   // #265: a refusal is words
   trustDir: (dir: string): Promise<boolean> => ipcRenderer.invoke('aios:trustDir', dir),
-  prepareSetupCwd: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
+  prepareSetupCwd: (): Promise<{ dir: string; partialClone: boolean } | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
   /* #200: the star ask in What's New. */
   starCheck: (): Promise<{ kind: 'none' } | { kind: 'ask'; repos: string[] } | { kind: 'link'; repos: string[]; urls: string[] }> => ipcRenderer.invoke('star:check'),
   starStar: (): Promise<{ starred: string[]; failed: string[] } | null> => ipcRenderer.invoke('star:star'),
