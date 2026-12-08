@@ -222,6 +222,82 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  mac-intel:
+    # The mirror of linux-dist and windows-dist for Intel Macs (#303). The App ships for Apple silicon
+    # only today, and every macOS job above runs on an Apple-silicon runner, so nothing has ever run
+    # this code on an Intel CPU. An x64 bundle cross-builds fine on Apple silicon, but there its smoke
+    # can only run under Rosetta — slow enough to lose the fast gates' 25 s race with no gate failing
+    # (measured, three runs out of three) — so the only honest place to run it is a real x64 runner.
+    #
+    # It measures before anything ships: unit tests (pty round-trips included) on native x64, the
+    # smoke from source, then an unsigned x64 bundle through verify-package. Both smokes print how
+    # much of the 25 s ceiling they used; that number is what decides whether Intel needs more.
+    #
+    # Unsigned on purpose: PR runners get no signing identity, and signing proves nothing about the
+    # CPU. Free on a public repo, gated to PRs + manual like the other dist jobs.
+    name: Intel Mac build + packaged verify (x64)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel   # GitHub's x64 macOS image; x64 macOS runners end with this image's retirement (fall 2027)
+    timeout-minutes: 45   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
+    env:
+      # Never a model call from CI. The real-session chat gate skips when there is no signed-in
+      # claude, which is what keeps the Linux and Windows jobs from spending one; this says it out
+      # loud, so a runner image that one day ships claude still cannot spend a session per PR.
+      AIOS_SMOKE_CHAT: '0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      # A job that claims to test Intel must prove it is on Intel. A label that one day resolved to
+      # an Apple-silicon image, or a Node running translated, would make every step below measure
+      # the wrong CPU and stay green.
+      - name: This runner is a native x64 Mac
+        run: |
+          echo "uname -m: $(uname -m) · cpu: $(sysctl -n machdep.cpu.brand_string) · macOS $(sw_vers -productVersion)"
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::expected an x86_64 runner, got $(uname -m)"; exit 1; }
+          [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || { echo "::error::this shell runs under Rosetta"; exit 1; }
+          [ "$(node -p process.arch)" = x64 ] || { echo "::error::node is $(node -p process.arch), not x64"; exit 1; }
+
+      - run: npm ci
+      - run: npx electron-rebuild -f -w node-pty
+      - run: npm run compile
+      - run: node --test --test-timeout=120000 "out/test/*.test.js"
+
+      # Same fixture and strictness as the Apple-silicon smoke job: a gate that can skip will
+      # eventually skip silently, so here "did not run" is a failure.
+      - name: Minimal framework fixture, so the gates run instead of skipping
+        run: node scripts/make-vault-fixture.mjs --out "$RUNNER_TEMP/aios-fixture"
+
+      - name: Six-gate smoke from source, native x64 (prints its share of the 25 s ceiling)
+        run: npm run smoke
+        env:
+          GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
+          AIOS_SMOKE_STRICT: '1'
+
+      # --x64 overrides build.mac's arch for this run only; what ships is still decided by
+      # package.json. identity=null skips signing (there is none here) and so notarization.
+      - name: Build an unsigned x64 bundle and verify the packaged tree (native arch check + live smoke)
+        run: |
+          npx electron-builder --mac dmg zip --x64 --publish never -c.mac.identity=null -c.mac.notarize=false
+          npm run verify:package
+        env:
+          GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
+          AIOS_SMOKE_STRICT: '1'
+
+      - name: Keep the unsigned x64 build for a tester with an Intel Mac (7 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-x64-unsigned
+          path: |
+            dist/*.dmg
+            dist/latest-mac.yml
+          if-no-files-found: warn
+          retention-days: 7
+
   secret-scan:
     name: Secret scan
     runs-on: ubuntu-latest

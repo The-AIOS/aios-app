@@ -14,7 +14,7 @@ a terminal.
 
 | | |
 |---|---|
-| **macOS** (Apple Silicon, macOS 11+) | [AIOS-arm64.dmg](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) |
+| **macOS** (Apple Silicon, macOS 12+) | [AIOS-arm64.dmg](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) |
 | **Windows** (x64) | [AIOS-x64.exe](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x64.exe) |
 | **Linux** (x86_64) | [AIOS-x86_64.AppImage](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x86_64.AppImage) · [AIOS-amd64.deb](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-amd64.deb) |
 

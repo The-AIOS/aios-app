@@ -6,7 +6,8 @@ name: Canary
 # auto-update channel. The artifact self-expires in 7 days.
 #
 # arm64-only, deliberately: the target tester's machine is Apple Silicon, and a
-# single arch roughly halves build + notarize time. (Release builds ship both.)
+# single arch roughly halves build + notarize time. Release builds ship whatever
+# package.json's build.mac.target lists (arm64 today; Intel is #303).
 #
 # Uses the same Apple secrets as release.yml, from the `release` environment, which
 # admits only main and v* tags — so a branch build is a local one (RELEASING.md, Path A).
