@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { isTrustPrompt, watchesForTrust, trustBlockedReason, plainForTrust, trustSessionStarted } from '../core/trustPrompt';
+import { isTrustPrompt, watchesForTrust, trustBlockedReason, trustRunLine, plainForTrust, trustSessionStarted } from '../core/trustPrompt';
+import { typedShellFor } from '../core/spawnShell';
 import { buildSpawnCmd, buildResumeCmd } from '../core/commandBus';
 
 test('the added-directory question is recognised, however the terminal wraps it', () => {
@@ -69,7 +70,8 @@ test('the reason names the session, what to do now, and the one-time fix', () =>
   const r = trustBlockedReason('accountant-q1');
   assert.match(r, /'accountant-q1'/);
   assert.match(r, /has not started/);
-  assert.match(r, /cd ~\/\.aios\/run; claude/);   // moved from the && form (#195 review: PowerShell 5.1)
+  assert.match(trustBlockedReason('accountant-q1', 'posix'), /`cd ~\/\.aios\/run && claude`/);
+  assert.match(trustBlockedReason('accountant-q1', 'powershell'), /`cd ~\/\.aios\/run; if \(\$\?\) \{ claude \}`/);
 });
 
 test('the question drawn with cursor moves instead of spaces is still recognised', () => {
@@ -108,7 +110,17 @@ test('third review of #182: the letter clears only for the session that tab star
 });
 
 test('#195 review: the trust instruction is one line every shell the App opens can run, Windows PowerShell 5.1 included', () => {
-  const cmd = /run `([^`]+)`/.exec(trustBlockedReason('x'))?.[1] ?? '';
-  assert.equal(cmd, 'cd ~/.aios/run; claude');
-  assert.doesNotMatch(cmd, /&&|\|\|/, 'PowerShell 5.1 has no && or ||: the instruction would fail to parse there');
+  const line = (shell: 'posix' | 'powershell') => /run `([^`]+)`/.exec(trustBlockedReason('x', shell))?.[1] ?? '';
+  assert.equal(line('powershell'), 'cd ~/.aios/run; if ($?) { claude }');
+  assert.doesNotMatch(line('powershell'), /&&|\|\|/, 'PowerShell 5.1 has no && or ||: the instruction would fail to parse there');
+  assert.equal(line('posix'), 'cd ~/.aios/run && claude');
+  assert.equal(trustBlockedReason('x'), trustBlockedReason('x', typedShellFor(process.platform)), 'by default, the dialect of the shell the App types into');
+});
+
+test('#291: claude starts only when the cd into ~/.aios/run succeeded, in both dialects', () => {
+  for (const shell of ['posix', 'powershell'] as const) {
+    const cmd = trustRunLine(shell);
+    assert.doesNotMatch(cmd, /cd [^;&]+;\s*claude/, `${shell}: a bare ; would start claude in whatever folder the cd left`);
+    assert.doesNotMatch(cmd, /if \(cd /, `${shell}: if (cd …) is always false in PowerShell (Set-Location writes nothing), so claude would never start`);
+  }
 });
