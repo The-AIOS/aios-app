@@ -114,8 +114,8 @@ test('the update filter mirrors electron-updater\'s MacUpdater, which still matc
   assert.deepEqual(macUpdateFiles(['AIOS-universal.zip'], false), ['AIOS-universal.zip']);
 });
 
-test('the build config decides whether Intel must be served — today\'s package.json builds arm64 only', () => {
-  assert.deepEqual(macArchsFromBuild(JSON.parse(fs.readFileSync('package.json', 'utf8'))), ['arm64']);
+test('the build config decides whether Intel must be served', () => {
+  assert.deepEqual(macArchsFromBuild({ build: { mac: { target: [{ target: 'dmg', arch: ['arm64'] }] } } }), ['arm64']);
   assert.deepEqual(macArchsFromBuild({ build: { mac: { target: [{ target: 'dmg', arch: ['arm64', 'x64'] }, { target: 'zip', arch: ['arm64', 'x64'] }] } } }), ['arm64', 'x64']);
   assert.deepEqual(macArchsFromBuild({ build: { mac: { target: [{ target: 'dmg', arch: 'universal' }] } } }), ['universal']);
   assert.deepEqual(macArchsFromBuild({}), []);
@@ -161,7 +161,7 @@ test('CI builds and smokes x64 on a real Intel runner, proves it is one, and nev
   assert.match(job, /npx electron-rebuild -f -w node-pty/, 'node-pty is rebuilt for the runner before the unit tests');
   assert.match(job, /node --test --test-timeout=120000 "out\/test\/\*\.test\.js"/);
   assert.match(job, /npm run smoke/);
-  assert.match(job, /electron-builder --mac dmg zip --x64 --publish never -c\.mac\.identity=null -c\.mac\.notarize=false/);
+  assert.match(job, /electron-builder --mac --publish never -c\.mac\.identity=null -c\.mac\.notarize=false/, 'the universal the release builds (macUniversal.test.ts)');
   assert.match(job, /npm run verify:package/);
   assert.match(job, /AIOS_SMOKE_STRICT: '1'/);
 });
