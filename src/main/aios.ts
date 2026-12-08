@@ -23,6 +23,7 @@ import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { resolveBash, resolveBashAsync } from './resolveBash';
+import { windowsPowerShell, windowsWhere } from '../core/windowsTools';
 import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
 import { bashLookup } from '../core/bashResolve';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
@@ -732,7 +733,7 @@ function isAlive(pid: number): boolean {
  * read returns '' (no table yet), which every caller already treats as "nothing known".
  */
 const winScanOnce = (): Promise<string> => new Promise<string>((res, rej) => {
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command',
     'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
   { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
   (err, out) => (err ? rej(err) : res(String(out))));
@@ -1641,7 +1642,7 @@ export function gitBin(): string {
   if (GIT_BIN) return GIT_BIN;
   let pathHit: string | undefined;
   try {
-    pathHit = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'],
+    pathHit = execFileSync(process.platform === 'win32' ? windowsWhere(process.env) : 'which', ['git'],
       { encoding: 'utf8', windowsHide: true, timeout: 3000 }).split('\n')[0].trim() || undefined;
   } catch { /* nothing on PATH */ }
   GIT_BIN = pickGit({
@@ -2114,7 +2115,7 @@ async function zshOut(snippet: string, flags = '-lc'): Promise<string | null> {
 /** Run a snippet through PowerShell — the Windows counterpart of zshOnce. */
 function psOnce(snippet: string): Promise<string | null> {
   return new Promise((res) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
       (err, out) => res(err ? null : String(out).trim() || null));
   });
 }
@@ -2134,7 +2135,7 @@ function psProfileOnce(snippet: string): Promise<string | null> {
      terminal opened on "running scripts is disabled on this system". A probe that bypasses the
      policy the real terminal runs under measures a machine that does not exist. */
   return new Promise((res) => {
-    execFile('powershell.exe', ['-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
+    execFile(windowsPowerShell(process.env), ['-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
       (err, out) => res(err ? null : String(out).trim() || null));
   });
 }
@@ -2157,7 +2158,7 @@ export function psPolicyProbe(): Promise<PsPolicy | null> {
     '"POLICY=$e|MANAGED=$m|CLAUDE=$c"',
   ].join('; ');
   const p = new Promise<PsPolicy | null>((res) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 }, (err, out) => {
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 }, (err, out) => {
       if (err) return res(null);
       const m = /POLICY=([^|]*)\|MANAGED=(\d*)\|CLAUDE=(.*)/.exec(String(out));
       if (!m) return res(null);
@@ -2230,7 +2231,7 @@ function runScript(script: string, cwd?: string): Promise<void> {
        framework's own installers are unsigned, and the default policy would refuse them. `.sh`
        keeps the POSIX path exactly; on win32 a `.sh` never reaches here (see repairScript). */
     const isPs = process.platform === 'win32' && /\.ps1$/i.test(script);
-    const bin = isPs ? 'powershell.exe' : 'bash';
+    const bin = isPs ? windowsPowerShell(process.env) : 'bash';
     const args = isPs ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];   // the framework's own scripts, not the App's (#265 covers the App's two)
     execFile(bin, args, { windowsHide: true, timeout: 120000, cwd }, (err, stdout, stderr) =>
       (err ? reject(Object.assign(err, { output: `${String(stdout || '')}\n${String(stderr || '')}` })) : resolve()));
@@ -2269,7 +2270,7 @@ function runClaude(args: string[], cwd?: string): Promise<void> {
   const bin = loc.bin || shellSettings().claudeCmd;
   if (process.platform === 'win32' && !/\.exe$/i.test(bin)) {
     const line = `& ${psq(bin)} ${args.map(psq).join(' ')}; exit $LASTEXITCODE`;
-    return execFileP('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line], cwd, 180000);
+    return execFileP(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line], cwd, 180000);
   }
   return execFileP(bin, args, cwd, 180000);
 }
@@ -2976,7 +2977,7 @@ export async function toolPlan(tool: InstallableTool): Promise<ToolPlan | undefi
   const script = process.platform === 'win32' ? await trustedSetupScriptAsync('install-tool.ps1') : setupScriptPath('install-tool.sh');
   if (!script) return undefined;
   const [bin, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', SETUP_EXECUTION_POLICY, '-File', script, '-Tool', tool, '-Plan']]
+    ? [windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', SETUP_EXECUTION_POLICY, '-File', script, '-Tool', tool, '-Plan']]
     : ['bash', [script, tool, '--plan']];
   return new Promise((resolve) => {
     execFile(bin, args, { windowsHide: true, timeout: 20000 }, (err, stdout) => {
@@ -4030,7 +4031,7 @@ async function trustedSetupScriptAsync(file: string): Promise<string> {
   const hit = setupSigCache.get(p);
   if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
   const out = await new Promise<string | null>((res) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { windowsHide: true, timeout: 20000 },
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { windowsHide: true, timeout: 20000 },
       (err, o) => res(err ? null : String(o)));
   });
   return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
@@ -4044,7 +4045,7 @@ function trustedSetupScript(file: string): string {
   const hit = setupSigCache.get(p);
   if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
   let out: string | null = null;
-  try { out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { out = null; }
+  try { out = execFileSync(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { out = null; }
   return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
 }
 /** Ask about both scripts in the background, so the command builders find the verdicts kept. */
@@ -4101,7 +4102,7 @@ export function installToolCmd(tool: InstallableTool, then?: string): string | u
 function operatorShell(): string {
   // Windows has no $SHELL, and %ComSpec% is cmd.exe — which none of the probes above speak.
   // PowerShell is both what this app's panes launch and what every Windows branch here assumes.
-  if (process.platform === 'win32') return 'powershell.exe';
+  if (process.platform === 'win32') return windowsPowerShell(process.env);
   const sh = process.env.SHELL;
   return sh && fs.existsSync(sh) ? sh : probeShell();
 }
@@ -4190,7 +4191,7 @@ function pathFixSnippet(): string {
  */
 const winPersistedPath = ttlMemo((): string[] => {
   try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    const out = execFileSync(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command',
       "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"],
     { encoding: 'utf8', windowsHide: true, timeout: 6000, stdio: ['ignore', 'pipe', 'ignore'] });
     const dirs = out.split(';').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);

@@ -73,7 +73,7 @@ test('the Windows process table is that background reading, started asynchronous
   const block = src.slice(src.indexOf('const winScanOnce = ():'), src.indexOf('const winProcTable'));
   assert.ok(block.length > 0 && block.includes('const winScan = backgroundScan({'), 'winScan is built with backgroundScan');
   assert.match(block, /run: winScanOnce,/);
-  assert.match(block, /execFile\('powershell\.exe'/, 'async execFile, never execFileSync: the main thread does not wait');
+  assert.match(block, /execFile\(windowsPowerShell\(process\.env\),/, 'async execFile, never execFileSync: the main thread does not wait; PowerShell by its full path');
   assert.doesNotMatch(block, /execFileSync/);
   assert.match(block, /windowsHide: true/);
   assert.match(src, /const winProcTable = \(\): string => winScan\.read\(\);/);

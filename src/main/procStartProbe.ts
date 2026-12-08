@@ -5,6 +5,7 @@
  * behaviour (signal 0 decides) rather than declaring a live session dead. */
 import { execFile } from 'child_process';
 import { parseLstartUtc } from '../core/procStart';
+import { windowsPowerShell } from '../core/windowsTools';
 
 /* A pid's start time cannot change while that pid lives, so caching longer is never wrong in
    the unsafe direction: a pid reused inside the window keeps its old answer, which is the old
@@ -31,7 +32,7 @@ export function processStartMs(pid: number, platform: NodeJS.Platform = process.
   const p = (async () => {
     let start: number | undefined;
     if (platform === 'win32') {
-      const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      const out = await run(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command',
         `[DateTimeOffset]::new((Get-Process -Id ${Math.trunc(pid)} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`], 5000);
       const n = Number((out ?? '').trim());
       start = out && Number.isFinite(n) && n > 0 ? n : undefined;

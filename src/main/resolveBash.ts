@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import { pickBash, gitBashCandidates } from '../core/bashResolve';
+import { windowsWhere } from '../core/windowsTools';
 
 /**
  * Where is a `bash` this process can actually run? (canonical issue #116)
@@ -29,7 +30,7 @@ export function resolveBash(): string | null {
   let pathHit: string | undefined;
   if (process.platform === 'win32') {
     try {
-      pathHit = firstPathHit(execFileSync('where', ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true }));
+      pathHit = firstPathHit(execFileSync(windowsWhere(process.env), ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true }));
     } catch { /* not on PATH — pickBash falls through to the Git for Windows locations */ }
   }
   return pickFrom(pathHit);
@@ -39,7 +40,7 @@ export function resolveBash(): string | null {
 export function resolveBashAsync(): Promise<string | null> {
   if (process.platform !== 'win32') return Promise.resolve(pickFrom(undefined));
   return new Promise((res) => {
-    execFile('where', ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true },
+    execFile(windowsWhere(process.env), ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true },
       (err, out) => res(pickFrom(err ? undefined : firstPathHit(String(out)))));
   });
 }

@@ -69,15 +69,15 @@ test('B · resolveTier finds an interpreter, and refuses by NAME when it cannot'
   assert.match(asyncBody, /pickFrom\(/, 'and so does the async one');
   assert.match(pickBody, /pickBash\(process\.platform, \{/, 'the decision must come from the pure core');
   assert.match(pickBody, /shell: process\.env\.SHELL/, 'main supplies $SHELL');
-  assert.match(body, /execFileSync\('where', \['bash'\]/, "main supplies Windows' own PATH lookup");
-  assert.match(asyncBody, /execFile\('where', \['bash'\]/, 'the async one asks the same, without waiting on it');
+  assert.match(body, /execFileSync\(windowsWhere\(process\.env\), \['bash'\]/, "main supplies Windows' own PATH lookup, by its full path");
+  assert.match(asyncBody, /execFile\(windowsWhere\(process\.env\), \['bash'\]/, 'the async one asks the same, without waiting on it');
   assert.match(pickBody, /exists: \(f\) =>/, 'and injects existence, so the ordering is testable off-Windows');
 
   /* AND THE LOOKUP MUST NOT RUN OFF-WINDOWS. `where` does not exist on macOS or Linux, so
      probing PATH there would cost a failed subprocess on every tier-carrying request. */
-  assert.match(body, /if \(process\.platform === 'win32'\) \{[\s\S]{0,200}execFileSync\('where'/,
+  assert.match(body, /if \(process\.platform === 'win32'\) \{[\s\S]{0,200}execFileSync\(windowsWhere\(/,
     'the PATH probe is Windows-only — `where` is not a command elsewhere');
-  assert.match(asyncBody, /if \(process\.platform !== 'win32'\) return Promise\.resolve\(pickFrom\(undefined\)\);[\s\S]{0,120}execFile\('where'/,
+  assert.match(asyncBody, /if \(process\.platform !== 'win32'\) return Promise\.resolve\(pickFrom\(undefined\)\);[\s\S]{0,160}execFile\(windowsWhere\(/,
     'the async PATH probe is Windows-only too');
 
   /* NEVER DEFAULT A MODEL. A loud dead letter beats a silent wrong model — that is the whole

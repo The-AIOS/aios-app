@@ -34,6 +34,7 @@ import { pathToFileURL } from 'url';   // main builds the file:// URL itself —
 import { classifyForRead } from './preview';   // the fs:read gate (#39)
 import { resolveLinkTargets, revealable, statWithin } from './pathLinks';
 import { withToolDirs } from './toolPath';
+import { windowsPowerShell } from '../core/windowsTools';
 import { sweepLegacyWindowsTemp } from './legacyTemp';   // #195: what older builds left in %TEMP%
 import { writeHandoffFile, sweepHandoffDirs } from './handoffDir';   // #72: Homebrew/uv on every session's PATH   // terminal links: open vs reveal
 import * as pty from 'node-pty';
@@ -337,8 +338,9 @@ function defaultShell(): string {
      node-pty's ConPTY backend CANNOT spawn as a Windows executable, so the terminal would be
      born "[session ended]". powershell.exe is guaranteed present and is the shell the app's own
      command quoting (renderer shq/xQuote, core commandBus.shq) targets, so keep it authoritative
-     here — do not honour a POSIX $SHELL on win32. */
-  if (os.platform() === 'win32') return 'powershell.exe';
+     here — do not honour a POSIX $SHELL on win32. By its full path: node-pty hands the name to CreateProcess, which
+     looks in AIOS.exe's own folder first. */
+  if (os.platform() === 'win32') return windowsPowerShell(process.env);
   if (process.env.SHELL) return process.env.SHELL;
   const candidates = os.platform() === 'darwin'
     ? ['/bin/zsh', '/bin/bash', '/bin/sh']
