@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   },
   updaterCheck: (): Promise<unknown> => ipcRenderer.invoke('updater:check'),
   updaterInstall: (): Promise<unknown> => ipcRenderer.invoke('updater:quitAndInstall'),
+  /** Linux: open the releases page for an update the App offers and never installs (core/updateMode.ts). */
+  updaterOpenDownload: (): Promise<unknown> => ipcRenderer.invoke('updater:openDownload'),
   /** Unattended mode on/off, so main may install a downloaded update at a quiet moment (core/autoInstall.ts). */
   updaterUnattended: (on: boolean): Promise<unknown> => ipcRenderer.invoke('updater:unattended', on),
   /* CHAT SKIN — a chat view over a terminal tab. The tab's pty stays the only session; main follows
@@ -142,7 +144,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   appVersion: (): Promise<string> => ipcRenderer.invoke('shell:appVersion'),
   claudeStores: (): Promise<Record<string, string>> => ipcRenderer.invoke('claude:stores'),
   claudeSetKeys: (): Promise<Record<string, boolean>> => ipcRenderer.invoke('claude:setKeys'),
-  updaterCheckNow: (): Promise<{ ok: boolean; version?: string; current: string; message?: string }> => ipcRenderer.invoke('updater:checkNow'),
+  updaterCheckNow: (): Promise<{ ok: boolean; version?: string; current: string; message?: string; offer?: boolean }> => ipcRenderer.invoke('updater:checkNow'),
   onClaudeConfigChanged: (cb: (c: unknown) => void) => ipcRenderer.on('shell:claudeConfigChanged', (_e, c) => cb(c)),
   // keep-awake: main owns the decision and the blocker; the renderer shows state + sends intent.
   tabMenu: (items: TabMenuRow[]): Promise<string | null> => ipcRenderer.invoke('tab:menu', items),
@@ -260,6 +262,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   accountsSwap: (email: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('accounts:swap', email),
   /* #430: the framework's rotation setting (where the watcher rotates, on or off). null: this framework has none. */
   rotationGet: (): Promise<unknown> => ipcRenderer.invoke('rotation:get'),
+  /** #313: whether the self-update session main asked for actually opened (the run is marked only then). */
+  pairRunOpened: (appVersion: string, opened: boolean): void => ipcRenderer.send('pair:opened', { appVersion, opened }),
   rotationSet: (change: { fiveHour?: number; sevenDay?: number; enabled?: boolean }): Promise<{ ok: boolean; setting: unknown; message: string }> => ipcRenderer.invoke('rotation:set', change),
   notesAdd: (name: string, note: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:add', name, note),
   notesDel: (name: string, index: number): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:del', name, index),

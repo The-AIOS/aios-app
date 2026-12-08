@@ -160,6 +160,28 @@ export function pairDecision(i: PairInput): 'run' | 'offer' | 'none' {
  * Nothing pre-answers it: no `-p`, no permission bypass, no input piped in. The update's own
  * questions, the hold first among them, wait in the pane for the operator.
  */
+/**
+ * The once-per-version run, marked only when its session OPENED (#313). Marking before the pane existed spent the run on
+ * a pane the App then refused (the setup gate on a template vault, a name held outside the App): nothing opened, and the
+ * version never ran again. `claim` says whether to ask for the session now: not when it already ran, and not twice in one
+ * launch (a second window, the next poll, a focus), while the first ask is unanswered or after it was refused, since the
+ * gate would refuse again until the vault changes. `opened` records the answer: an opened session marks the run; a
+ * refused one leaves it for the next launch.
+ */
+export function pairRunLedger(ranFor: (appVersion: string) => boolean, markRan: (appVersion: string) => void) {
+  const asked = new Set<string>();
+  return {
+    claim(appVersion: string): boolean {
+      if (!appVersion || ranFor(appVersion) || asked.has(appVersion)) return false;
+      asked.add(appVersion);
+      return true;
+    },
+    opened(appVersion: string, ok: boolean): void {
+      if (ok && asked.has(appVersion)) markRan(appVersion);
+    },
+  };
+}
+
 export function updateFrameworkCommand(claudeCmd: string): string {
   return `${claudeCmd} --name update '/aios:update'`;
 }

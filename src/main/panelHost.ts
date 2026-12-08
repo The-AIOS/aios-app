@@ -442,7 +442,11 @@ export class PanelHost {
          (The-AIOS/aios#347's hold: "Automatic updates: yes" is not consent to replace a script that
          runs by itself), so the hold's question waits in the pane for the operator. Marked before it
          runs, so a second window or a quick restart cannot run it twice. */
-      if (pair.action === 'run') { fwPair.markRan(pair.app); this.routeCommand('aios.updateFramework', []); }
+      if (pair.action === 'run' && fwPair.pairRun.claim(pair.app)) {
+        /* The pill's command, asked for with the version it runs for: the renderer answers whether the session opened,
+           and only then is the run marked (#313). */
+        this.intent('terminal', { name: 'update', cmd: updateFrameworkCommand(aios.shellSettings().claudeCmd), pairRun: pair.app });
+      }
       /* A FAILED CHECK RETRIES ITSELF. Operator-reported 2026-09-22: Wi-Fi off showed "offline",
          Wi-Fi back on showed "can't check" — and it stayed that way until the App was restarted.
          The reconnect DID trigger a check, at the one moment it is least likely to succeed: the
