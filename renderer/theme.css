@@ -762,6 +762,13 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
           color: var(--ink); font-family: var(--font); font-size: 12.5px; padding: 8px 14px;
           cursor: pointer; transition: all .16s; }
 .wnlink:hover { border-color: var(--accent); color: var(--accent-ink); background: var(--surface-2); }
+/* #200: the one-time star ask, under the cards. Quiet: one line of copy, the repos it names, two buttons. */
+.wnstar { margin-top: 26px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.wnstartext { color: var(--ink); font-size: 13px; line-height: 1.6; }
+.wnstarrepos { color: var(--subtle); font-size: 12px; margin-top: 4px; }
+.wnstaracts { display: flex; gap: 8px; margin-top: 12px; }
+.wnstaracts .wnlink { font-size: 12.5px; }
+.wnstarsaid { color: var(--subtle); font-size: 12.5px; margin-top: 10px; }
 
 /* ── light theme (The-AIOS light: paper surfaces, same coral) ── */
 body.light {
