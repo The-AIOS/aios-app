@@ -14,9 +14,12 @@ test('where.exe and powershell.exe are named by their full path under SystemRoot
   assert.equal(windowsPowerShell({ systemroot: 'C:\\Windows' }), 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
 });
 
-/* The bare names may appear only as the helpers' own fallback and as the interactive terminal's shell, which node-pty
-   starts for the operator (main.ts defaultShell), not a command the App runs on its own. */
-const ALLOWED: Record<string, number> = { 'src/core/windowsTools.ts': 1, 'src/core/updateSignature.ts': 1, 'src/main/main.ts': 1 };
+/* The bare names may appear only as the two helpers' own fallback, for an environment with no SystemRoot. A command
+   line typed into the operator's PowerShell (`powershell -NoProfile …` hints) is not counted: PowerShell itself never
+   runs a command from the current folder. */
+const ALLOWED: Record<string, number> = { 'src/core/windowsTools.ts': 1, 'src/core/updateSignature.ts': 1 };
+/* The name as a whole string, in any of the three quotes: 'where', "powershell.exe", `where.exe`. */
+const BARE = /(['"`])(?:powershell\.exe|where(?:\.exe)?)\1/gi;
 
 test('no command the App runs finds where or powershell.exe through the search path', () => {
   const found: Record<string, number> = {};
@@ -27,7 +30,7 @@ test('no command the App runs finds where or powershell.exe through the search p
       files++;
       const text = fs.readFileSync(path.join(d, f), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
-      const n = (text.match(/'(?:powershell\.exe|where(?:\.exe)?)'/gi) || []).length;
+      const n = (text.match(BARE) || []).length;
       if (n) found[`${d}/${f}`] = n;
     }
   }
@@ -41,6 +44,16 @@ test('the listed sites run PowerShell and where by their full path', () => {
   assert.match(src, /process\.platform === 'win32' \? windowsWhere\(process\.env\) : 'which', \['git'\]/);
   assert.match(src, /out = execFileSync\(windowsPowerShell\(process\.env\), \['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet\(p\)\]/, 'the setup-signature check');
   assert.match(fs.readFileSync('src/main/procStartProbe.ts', 'utf8'), /run\(windowsPowerShell\(process\.env\), \[/);
+  assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /if \(os\.platform\(\) === 'win32'\) return windowsPowerShell\(process\.env\);/, 'the terminal\'s shell: node-pty hands it to CreateProcess');
   assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFileSync\(windowsWhere\(process\.env\), \['bash'\]/);
   assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFile\(windowsWhere\(process\.env\), \['bash'\]/, 'the picker\'s async lookup too (#289)');
+});
+
+test('the guard sees the names in every kind of quote', () => {
+  for (const q of [`'where'`, `"where"`, '`where`', `'where.exe'`, `"powershell.exe"`, '`powershell.exe`', `'PowerShell.exe'`]) {
+    assert.equal((`execFile(${q}, [])`.match(BARE) || []).length, 1, q);
+  }
+  for (const q of [`'powershell'`, '`powershell -NoProfile -File x`', `'C:\\Windows\\System32\\where.exe'`, `'somewhere'`]) {
+    assert.equal((`x(${q})`.match(BARE) || []).length, 0, q);
+  }
 });
