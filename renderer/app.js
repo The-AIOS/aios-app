@@ -14722,7 +14722,8 @@ function openSettingsTab() {
     mkBtn(t('settings.swapAccount'), () => void accountSwapFlow());
     mkBtn(t('settings.login'), () => void createPane({ name: 'login', cmd: CLAUDE + ' /login' }));
     mkBtn(t('settings.logout'), () => void createPane({ name: 'logout', cmd: CLAUDE + ' /logout' }));
-    mkBtn(t('settings.updateFramework'), () => void createPane(ritual('update', '/aios:update')));
+    /* #312: the pill's own command, so it meets the one-session gate in onIntent (a live update session is revealed). */
+    mkBtn(t('settings.updateFramework'), () => pulse.cmd('aios.updateFramework'));
     wrap.appendChild(acts);
     settingsRotationAsk = settingsRotationRows(wrap);
 
