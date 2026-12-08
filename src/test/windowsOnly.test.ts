@@ -62,12 +62,12 @@ test('B · resolveTier finds an interpreter, and refuses by NAME when it cannot'
      src/test/bashResolve.test.ts. What belongs here is that main gathers and delegates. */
   assert.match(body, /pickBash\(process\.platform, \{/, 'the decision must come from the pure core');
   assert.match(body, /shell: process\.env\.SHELL/, 'main supplies $SHELL');
-  assert.match(body, /execFileSync\('where', \['bash'\]/, "main supplies Windows' own PATH lookup");
+  assert.match(body, /execFileSync\(windowsWhere\(process\.env\), \['bash'\]/, "main supplies Windows' own PATH lookup, by its full path");
   assert.match(body, /exists: \(f\) =>/, 'and injects existence, so the ordering is testable off-Windows');
 
   /* AND THE LOOKUP MUST NOT RUN OFF-WINDOWS. `where` does not exist on macOS or Linux, so
      probing PATH there would cost a failed subprocess on every tier-carrying request. */
-  assert.match(body, /if \(process\.platform === 'win32'\) \{[\s\S]{0,200}execFileSync\('where'/,
+  assert.match(body, /if \(process\.platform === 'win32'\) \{[\s\S]{0,200}execFileSync\(windowsWhere\(/,
     'the PATH probe is Windows-only — `where` is not a command elsewhere');
 
   /* NEVER DEFAULT A MODEL. A loud dead letter beats a silent wrong model — that is the whole
