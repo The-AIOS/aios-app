@@ -9,6 +9,7 @@ import * as path from 'path';
 import { shell } from 'electron';
 import { frameworkRoot } from './aios';
 import { withToolDirs } from './toolPath';
+import { windowsPowerShell } from '../core/windowsTools';
 import { parseStarAnswer, parseStarResult, starAskFor, starArgs, type StarAction, type StarAsk } from '../core/starAsk';
 
 let last: StarAsk = { kind: 'none' };
@@ -26,7 +27,7 @@ function run(action: StarAction, timeout: number): Promise<string | null> {
   const args = starArgs(action, process.platform);
   /* The framework's own scripts are unsigned, as runScript says; the App's two setup scripts are the signed ones. */
   const [bin, argv] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args]]
+    ? [windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args]]
     : ['bash', [file, ...args]];
   const env = {
     ...process.env,

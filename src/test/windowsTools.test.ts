@@ -44,6 +44,7 @@ test('the listed sites run PowerShell and where by their full path', () => {
   assert.match(src, /process\.platform === 'win32' \? windowsWhere\(process\.env\) : 'which', \['git'\]/);
   assert.match(src, /out = execFileSync\(windowsPowerShell\(process\.env\), \['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet\(p\)\]/, 'the setup-signature check');
   assert.match(fs.readFileSync('src/main/procStartProbe.ts', 'utf8'), /run\(windowsPowerShell\(process\.env\), \[/);
+  assert.match(fs.readFileSync('src/main/starAsk.ts', 'utf8'), /\? \[windowsPowerShell\(process\.env\), \['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file/, 'the star check\'s .ps1 (#333)');
   assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /if \(os\.platform\(\) === 'win32'\) return windowsPowerShell\(process\.env\);/, 'the terminal\'s shell: node-pty hands it to CreateProcess');
   assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFileSync\(windowsWhere\(process\.env\), \['bash'\]/);
   assert.match(fs.readFileSync('src/main/resolveBash.ts', 'utf8'), /execFile\(windowsWhere\(process\.env\), \['bash'\]/, 'the picker\'s async lookup too (#289)');
