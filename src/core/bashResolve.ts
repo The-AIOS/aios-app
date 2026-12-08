@@ -52,3 +52,16 @@ export function pickBash(platform: string, p: BashProbe): string | null {
   for (const c of gitBashCandidates(p.programFiles, p.localAppData)) if (p.exists(c)) return c;
   return null;
 }
+
+/**
+ * #289: the lookup the model picker uses, asked at most once per refresh. A bash it found is kept for the run; none
+ * found is asked again next time, because Setup installs Git Bash while the App is running, and a `null` kept for the
+ * run left the picker on the App's own list until a restart.
+ */
+export function bashLookup(ask: () => Promise<string | null>): () => Promise<string | null> {
+  let found: string | undefined;
+  return async () => {
+    if (!found) found = (await ask()) || undefined;
+    return found ?? null;
+  };
+}
