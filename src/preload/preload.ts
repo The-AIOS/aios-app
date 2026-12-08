@@ -228,7 +228,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   rankPinnedModel: (pinned: string): Promise<string> => ipcRenderer.invoke('claude:rankPinnedModel', pinned),
   phase1Script: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:phase1'),   // #265: a refusal is words
   trustDir: (dir: string): Promise<boolean> => ipcRenderer.invoke('aios:trustDir', dir),
-  prepareSetupCwd: (): Promise<string | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
+  prepareSetupCwd: (): Promise<{ dir: string; partialClone: boolean } | { refused: string }> => ipcRenderer.invoke('aios:prepareSetupCwd'),
   bannerScript: (m: { ok: string; okSub: string; fail: string; failSub: string }): Promise<string> => ipcRenderer.invoke('aios:banner', m),
   readiness: (): Promise<{ claude: boolean; framework: boolean; vault: boolean; signedIn: boolean; ready: boolean }> => ipcRenderer.invoke('aios:readiness'),
   addFrequent: (task: { label: string; kind: string; target: string; hint?: string; assignment?: string }): Promise<unknown[]> => ipcRenderer.invoke('aios:addFrequent', task),

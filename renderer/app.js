@@ -8799,11 +8799,21 @@ function shq(s) {
 const RITUAL_BOOTSTRAP = 'Start session';
 
 /* Where Setup runs (main/aios planSetupCwd, #208): the folder, or a refusal in one plain sentence
-   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts. */
+   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts.
+   `partialClone` (#290): an interrupted Setup left a clone of the framework there, to be continued. */
 async function setupCwdOrSay() {
   const r = await window.glassShell.prepareSetupCwd().catch(() => null);
-  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null }; }
-  return { refused: false, cwd: typeof r === 'string' ? r : null };
+  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null, partialClone: false }; }
+  const dir = r && typeof r === 'object' && typeof r.dir === 'string' ? r.dir : null;
+  return { refused: false, cwd: dir, partialClone: !!(dir && r.partialClone === true) };
+}
+
+/* #290: the setup session's first prompt, when the folder holds an interrupted clone of the framework. Without it the
+   session is told to set up from scratch, and `git clone` into the half-cloned folder fails. Empty otherwise. */
+function setupContinueCloneLine(partialClone) {
+  return partialClone
+    ? 'A previous Setup left a partial clone of https://github.com/The-AIOS/aios in this folder: continue it (fetch, check out, finish the steps), do not clone again. '
+    : '';
 }
 
 /* Spawn a session whose NAME carries its identity. Everything that wants an agent to BE
@@ -14919,6 +14929,7 @@ function openSetupTab() {
          noticed the mismatch and had to decide which to believe. The list is the source of truth
          and it counts itself. */
       'Set up my AI-OS from https://github.com/The-AIOS/aios — read its SETUP.md and follow the sequence in the "Reading this as Claude?" block. '
+      + setupContinueCloneLine(sc.partialClone)
       + 'I reached you from the AIOS App, so the app is already my execution surface: do not send me to install an IDE or the Glass extension. '
       /* GitHub is the App's own step, BEFORE this session, and skippable. Without this line SETUP.md's
          step 1 asks for `! gh auth login` up front — a second ask for something the operator already
