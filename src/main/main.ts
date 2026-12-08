@@ -60,6 +60,7 @@ import { withSessionIdentity } from '../core/sessionEnv';
 import { initAutoUpdater } from './updater';
 import * as fwPair from './frameworkPair';
 import * as aios from './aios';
+import * as starAsk from './starAsk';
 import { redactSecrets } from './redact';
 import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
 import * as connectors from './connectors';
@@ -2370,6 +2371,12 @@ ipcMain.handle('aios:phase1', () => aios.phase1Script());
 ipcMain.handle('aios:trustDir', (_e, d: string) => { aios.trustDirForClaude(String(d || '')); return true; });
 // the setup session's cwd: the framework if there is one, else a created + trusted ~/aios
 ipcMain.handle('aios:prepareSetupCwd', () => aios.prepareSetupCwd());
+/* #200: What's New's star ask, through the framework's shared check. Main acts only on the verdict it last read. */
+ipcMain.handle('star:check', () => starAsk.starCheck());
+ipcMain.handle('star:star', () => starAsk.starRepos());
+ipcMain.handle('star:decline', () => starAsk.starDecline());
+ipcMain.handle('star:shown', () => starAsk.starShown());
+ipcMain.handle('star:open', () => starAsk.starOpen());
 // the renderer owns the wording (it has the locale); main owns writing the file
 ipcMain.handle('aios:banner', (_e, m: { ok: string; okSub: string; fail: string; failSub: string }) =>
   aios.bannerScript(m.ok, m.okSub, m.fail, m.failSub));

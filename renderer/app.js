@@ -8935,8 +8935,56 @@ function openWhatsNewTab() {
        anything the operator had skipped. */
     link.addEventListener('click', () => void window.glassShell.openExternal('https://github.com/The-AIOS/aios-app/releases'));
     foot.appendChild(link);
+    wrap.appendChild(starAskCard());
     wrap.appendChild(foot);
   });
+}
+
+/* #200: ask once for a star, through the framework's shared check (hooks/pipeline/aios-star-check, main/starAsk).
+   The check owns every rule (a week of use, the decline in .aios-update, fail closed); this only shows what its verdict
+   allows, and only while a person is looking at What's New. `unstarred` asks, naming each repo in the order given;
+   `link` (no gh to star with) offers the App repo's page and records that it was shown; anything else shows nothing.
+   Closing the tab without an answer records nothing. */
+function starAskCard() {
+  const card = el('div', 'wnstar');
+  card.hidden = true;
+  const show = async () => {
+    const ask = await window.glassShell.starCheck().catch(() => null);
+    if (!ask || (ask.kind !== 'ask' && ask.kind !== 'link') || !Array.isArray(ask.repos) || !ask.repos.length) return;
+    card.append(el('div', 'wnstartext', t('star.ask')), el('div', 'wnstarrepos', ask.repos.join(' · ')));
+    const acts = el('div', 'wnstaracts');
+    const said = el('div', 'wnstarsaid');
+    const done = (text) => { acts.remove(); said.textContent = text; card.appendChild(said); };
+    const yes = el('button', 'wnlink', t(ask.kind === 'ask' ? 'star.yes' : 'star.open'));
+    const no = el('button', 'wnlink', t('star.no'));
+    yes.addEventListener('click', async () => {
+      if (ask.kind === 'link') { void window.glassShell.starOpen(); done(t('star.opened')); return; }
+      yes.disabled = true; no.disabled = true;
+      const r = await window.glassShell.starStar().catch(() => null);
+      done(starResultLine(r, ask.repos));
+    });
+    no.addEventListener('click', () => { void window.glassShell.starDecline(); done(t('star.declined')); });
+    acts.append(yes, no);
+    card.appendChild(acts);
+    card.hidden = false;
+    if (ask.kind === 'link') void window.glassShell.starShown();   // shown once: the check will not offer the links again
+  };
+  /* Only while someone is looking: a What's New opened behind another window waits until it is seen. */
+  if (!document.hidden) void show();
+  else document.addEventListener('visibilitychange', function once() {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', once);
+    void show();
+  });
+  return card;
+}
+
+/* What the check confirmed, in words: every repo starred, or which ones failed. */
+function starResultLine(r, repos) {
+  if (!r || !Array.isArray(r.starred) || !Array.isArray(r.failed)) return t('star.failed', { repos: repos.join(', ') });
+  if (!r.failed.length) return t('star.done', { repos: r.starred.join(', ') });
+  if (!r.starred.length) return t('star.failed', { repos: r.failed.join(', ') });
+  return t('star.partly', { starred: r.starred.join(', '), failed: r.failed.join(', ') });
 }
 
 /**
