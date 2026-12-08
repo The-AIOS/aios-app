@@ -1,11 +1,14 @@
 /**
  * #182: a session the bus starts can stop on Claude Code's folder-trust question, and nobody sees it.
  *
- * Every bus spawn and resume passes `--add-dir` on a fresh private handoff folder
- * (~/.aios/run/handoff-<hex>). Since Claude Code 2.1.326 a folder that is not trusted yet raises
+ * A bus spawn or resume that passes `--add-dir` on a folder Claude Code has not seen raises
  * "Adding a new directory … Is this a directory you created or one you trust?" before the session
- * starts. The bus opens that tab in the background, so the request looked delivered while the
- * session waited on a question nobody saw: no transcript, no registry entry, no dead letter.
+ * starts (since Claude Code 2.1.326). The bus opens that tab in the background, so the request looked
+ * delivered while the session waited on a question nobody saw: no transcript, no registry entry, no
+ * dead letter. A long task no longer causes it on macOS and Linux with a POSIX shell, where the shell
+ * reads the task file and the session is granted nothing (core/commandBus TaskTransport). It still can
+ * on Windows, in a shell that is not POSIX, for a task too big for one argument, and for a request's
+ * own `addDirs`.
  *
  * The App never answers it: trusting a folder is the operator's call (canonical aios#323). It notices
  * the question, marks the tab, tells the operator once, and leaves a dead letter naming why, so the
@@ -25,6 +28,9 @@ const TRUST_PATTERNS: readonly RegExp[] = [
   /yes,? i trust this folder/i,
 ];
 
+/** The Yes choice under the question (see isTrustPrompt for why it is required, and its two wordings). */
+const YES_CHOICE = /\b1\.\s*Yes\b|\bYes,\s*add it\b/i;
+
 /** A terminal stream as plain words: every escape sequence and control character becomes a space,
  *  because a TUI moves the cursor between words instead of printing spaces. */
 export function plainForTrust(raw: string): string {
@@ -38,9 +44,12 @@ export function plainForTrust(raw: string): string {
 /** Is Claude Code asking whether to trust a folder? `text` is plain (see plainForTrust). */
 export function isTrustPrompt(text: string): boolean {
   const flat = String(text || '').replace(/\s+/g, ' ');
-  /* The question AND its numbered Yes choice: the shell echoes the command line first, and a task
-     typed inline that merely mentions the question must not trip it (review of #182). */
-  return TRUST_PATTERNS.some((re) => re.test(flat)) && /\b1\.\s*Yes\b/i.test(flat);
+  /* The question AND its Yes choice: the shell echoes the command line first, and a task typed
+     inline that merely mentions the question must not trip it (review of #182). The choice is
+     worded two ways: numbered ("1. Yes"), and the unnumbered "No, exit" / "Yes, add it" that the
+     added-directory form shows in Claude Code 2.1.331. Requiring only the numbered one left the
+     watch blind to the form a handoff folder actually raises. */
+  return TRUST_PATTERNS.some((re) => re.test(flat)) && YES_CHOICE.test(flat);
 }
 
 /** A tab worth watching: started with `--add-dir`, which is what raises the question for a new folder. */

@@ -591,7 +591,16 @@ let xOn = layoutState.xOn !== false;
    softer) and repaints a frame behind. But the terminal is where the entire handoff happens, so a
    garbled one is catastrophic while softness is cosmetic. GPU stays one click away for anyone who
    prefers it and does not see corruption. */
-let termRenderer = layoutState.termRenderer === 'webgl' ? 'webgl' : 'dom';
+/* A SAVED 'webgl' COUNTS ONLY IF SOMEONE CHOSE IT (#306). saveLayout() stores termRenderer with every
+   layout change, so every install that moved a divider before 29 Aug saved the old 'webgl' default
+   without anyone choosing it, and the flip above never reached it. setTermRenderer() alone sets
+   termRendererChosen: a 'webgl' with that mark is a choice and stays; one without it is the old
+   default and reads as 'dom'. */
+function readTermRenderer(saved) {
+  return saved && saved.termRenderer === 'webgl' && saved.termRendererChosen === true ? 'webgl' : 'dom';
+}
+let termRenderer = readTermRenderer(layoutState);
+let termRendererChosen = layoutState.termRendererChosen === true;
 
 /* OPTION AS META, EXCEPT WHERE YOUR KEYBOARD TYPES A CHARACTER WITH IT.
    macOptionIsMeta stays on: it is what makes ⌥↵ (newline in Claude's composer), ⌥←/→ (word
@@ -648,12 +657,13 @@ function attachRenderer(p) {
 
 function setTermRenderer(v) {
   termRenderer = v === 'dom' ? 'dom' : 'webgl';
+  termRendererChosen = true;
   saveLayout();
   for (const q of liveTerms()) attachRenderer(q);
 }
 
 function saveLayout() {
-  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
+  try { localStorage.setItem('shellLayout', JSON.stringify({ preset, split, xw, pw, th, xOn, lastPanelPreset, pOn, termRenderer, termRendererChosen, termPos, edZoom, zoneFrac: { main: zones.main.frac, term: zones.term.frac } })); } catch { /* ignore */ }
 }
 
 /* Every explicit layout choice (the title-bar menu, ⌘1–4) goes through here.
@@ -979,7 +989,7 @@ function renderPulse(msg) {
     window.glassShell.paneSessions([...panes.values()].map((p) => p.sessionId).filter(Boolean));
   }   // #24.2b tab state, on the same 2s pulse
   else if (msg.type === 'month') renderPulseMonth(msg.data);
-  else if (msg.type === 'updateStatus') renderPulseUpdate(msg);
+  else if (msg.type === 'updateStatus') { renderPulseUpdate(msg); rotationOnFramework(msg.framework); }   // #293
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
@@ -2878,7 +2888,19 @@ function paintCalendar() {
 }
 
 function renderPulseUpdate(m) {
-  updateRailStatus(m.state, m.framework || null, !!m.retrying, m.branch || '');
+  updateRailStatus(m.state, m.framework || null, !!m.retrying, m.branch || '', m.pair || null);
+  /* The other direction of the pair (#259): the framework's `pairs:` line asks for a newer App than
+     this one. Said once per required version, on this machine; the App's own update pill shows the
+     update when its feed has one. */
+  const need = m.pair && m.pair.appNeeds;
+  if (need) {
+    let said = null;
+    try { said = localStorage.getItem('pairAppNeedsSaid'); } catch { /* private mode: say it this once */ }
+    if (said !== need) {
+      try { localStorage.setItem('pairAppNeedsSaid', need); } catch { /* said this run at least */ }
+      toast(t('pair.appNeeds', { need, have: m.pair.app || '', where: `${t('menu.help')} → ${t('menu.checkUpdates')}` }));
+    }
+  }
   /* The framework status lives ONLY in the panel header (updateRailStatus above). The old footer
      badge duplicated it at the bottom, and the "Needs you" card duplicated it a third time —
      which is the argument that retired the card: the operator already had the update pill sitting
@@ -4286,6 +4308,9 @@ function showUpdatePill(version, state = 'ready', pct = null) {
     pill.className = 'updpill';
     acts.appendChild(pill);   // last child = rightmost in the title bar
     pill.addEventListener('click', async () => {
+      /* Linux (core/updateMode.ts): the App offers the download and never installs it. The click opens the releases
+         page, a fixed address in main; nothing is installed and nothing closes. */
+      if (pill.dataset.state === 'offer') { await window.glassShell.updaterOpenDownload(); return; }
       if (pill.dataset.state !== 'ready') return;   // still downloading — nothing to install yet
       const v = pill.dataset.version || '';
       // Confirm, because this closes live terminals. Session restore (#28) softened the cost —
@@ -4315,7 +4340,10 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   const downloading = state === 'downloading';
   pill.classList.toggle('downloading', downloading);
   pill.disabled = downloading;
-  if (downloading) {
+  if (state === 'offer') {
+    pill.textContent = t('update.pillOffer');
+    pill.title = t('update.tipOffer', { version: version || '' });
+  } else if (downloading) {
     /* A percentage only appears once electron-updater reports one. Rendering "0%" before the
        first progress event would claim precision we do not have, and a download that stalls at
        a fabricated 0 is worse than one that simply says it is running. */
@@ -4400,6 +4428,7 @@ if (window.glassShell.onUpdater) {
       tellUpdaterUnattended();
     }
     else if (channel === 'available') showUpdatePill((payload || {}).version, 'downloading');
+    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer');
     else if (channel === 'progress') {
       /* Progress can arrive without a version in the payload, and it must not blank the one
          'available' already gave us — the tooltip names the version being fetched. */
@@ -4736,7 +4765,12 @@ function dropPathsInto(id, p, paths) {
   if (p && p.view === 'chat' && p.chatSkin && p.chatSkin.input) { chatSkinInsertPaths(p.chatSkin, paths); return; }
   if (untypable(...paths)) return;   // a file name can hold a control character; quoting does not stop it
   noteOperatorKeys(p, 'drop');   // #81: a dropped path is a draft
-  window.glassShell.ptyWrite(id, paths.map(xQuote).join(' ') + ' ');
+  const text = paths.map(xQuote).join(' ') + ' ';
+  /* AS A PASTE (#292), through the terminal's own paste: when the program has turned bracketed paste on (Claude Code,
+     zsh, bash 5.1+), xterm wraps it in ESC[200~ … ESC[201~, so the program reads pasted text and never keys it binds.
+     term.paste() reaches the pty through onData, the same path as typing. */
+  if (p && p.term && typeof p.term.paste === 'function') p.term.paste(text);
+  else window.glassShell.ptyWrite(id, text);
 }
 function attachPaneDropTarget(p, id) {
   /* mousedown, not click: it fires before focus moves into xterm's textarea, so the marks update
@@ -7186,7 +7220,10 @@ function droppedPaths(ev) {
   const files = [...(dt.files || [])].map((f) => window.glassShell.pathForFile(f)).filter(Boolean);
   if (files.length) return Object.assign(tag(files, 'files'), { files: [...dt.files] });
   // Last resort: a URI list, which some sources give instead of File objects.
-  const list = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+  /* text/plain only beside a file (#292): Finder and Explorer put the file's URL there too, while text/plain ALONE is a
+     selection dragged from a browser or another app, which is not a path and is never typed into a session. */
+  const plainOk = [...(dt.types || [])].includes('Files');
+  const list = dt.getData('text/uri-list') || (plainOk ? dt.getData('text/plain') : '') || '';
   return tag(list.split(/\r?\n/).map((u) => u.trim()).filter((u) => u && !u.startsWith('#'))
     .map(fileUrlToPath), 'text');
 }
@@ -7244,7 +7281,9 @@ function attachDropZone(elm, onPath, opts = {}) {
      called preventDefault, and the browser rejected the drop: the zone lit up (that comes
      from the window-level dragenter) but nothing ever happened when you released.
      My synthetic test missed it because a hand-made dataTransfer has no protected mode. */
-  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'text/plain', 'Files'];
+  /* No 'text/plain' (#292): on its own it is a text selection, not a file. A file drag that also carries it is accepted
+     through 'Files' or our own type; droppedPaths reads text/plain only then. */
+  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'Files'];
   const ok = (ev) => {
     const types = [...(ev.dataTransfer?.types || [])];
     // Explicit refusal, not refusal-by-omission: a tab reorder must never be read as a path,
@@ -8031,7 +8070,7 @@ dragGuide.addEventListener('click', () => void spawnNamed('onboarding-aios'));
    word in the panel header (NOT a boxed icon button), clickable to run the update when
    one is available, else to re-check. This is the single update surface; the old panel
    footer copy is gone. */
-function updateRailStatus(state, fw, retrying = false, branch = '') {
+function updateRailStatus(state, fw, retrying = false, branch = '', pair = null) {
   const dot = railUpdate.querySelector('.pdot');
   const txt = railUpdate.querySelector('.pupdtext');
   /* WRITE ONLY WHAT CHANGED. This runs on every status post — and a failing check now posts every
@@ -8055,8 +8094,12 @@ function updateRailStatus(state, fw, retrying = false, branch = '') {
     setTitle(t('rail.updateTesting', { branch }));
     railUpdate.onclick = () => pulse.send({ type: 'recheck' });
   } else if (state === 'available') {
-    setText(t('pulse.updAvailable'));
-    setTitle(t('rail.updateAvailable'));
+    /* #259: the framework is older than the release this App pairs with. The pill says so, and one
+       click runs the update, the same command as ever. With Automatic updates on, main has already
+       run it once for this App version; this is what the operator sees after that, or with it off. */
+    const paired = pair && (pair.action === 'offer' || pair.action === 'run');
+    setText(t(paired ? 'pulse.updPaired' : 'pulse.updAvailable'));
+    setTitle(paired ? t('rail.updatePaired', { app: pair.app, framework: pair.required, installed: pair.installed }) : t('rail.updateAvailable'));
     railUpdate.onclick = () => pulse.cmd('aios.updateFramework');
   } else if (state === 'up-to-date') {
     setText(t('pulse.updUpToDate'));
@@ -8427,13 +8470,42 @@ async function closeTabsByName(m) {
   }
 }
 
+/* ONE UPDATE SESSION (#312). The pill and the self-update both open `claude --name update '/aios:update'`. A session restored
+   under that name (from an earlier click) then shared the name with the new run: two tabs reading "update", and once both
+   were live the bus refused the name. So before the new run starts, a LIVE update session is revealed instead (it is the
+   update the operator already has), and a restored one that was never resumed (a placeholder, no process) is closed: the
+   new run replaces it. */
+const isUpdateRequest = (m) => m.name === 'update' && /'\/aios:update'/.test(String(m.cmd || ''));
+function updateSessionSlot(list) {
+  let live = null;
+  const placeholders = [];
+  for (const [id, q] of list) {
+    if (!q || q.name !== 'update') continue;
+    if (q.kind === 'restore') placeholders.push(id);
+    else if (q.kind === 'term' && !q.exited && live == null) live = id;
+  }
+  return { live, placeholders };
+}
+
+/** True when the update request is already answered by a live update session (revealed); placeholders are closed. */
+function settleUpdateSlot() {
+  const slot = updateSessionSlot(panes);
+  if (slot.live != null) { setActive(slot.live); toast(t('update.alreadyOpen')); return true; }
+  for (const id of slot.placeholders) closePane(id);
+  if (slot.placeholders.length) toast(t('update.restoredReplaced'));
+  return false;
+}
+
 window.glassShell.onIntent(async (m) => {
+  if (m.kind === 'terminal' && isUpdateRequest(m) && settleUpdateSlot()) return;   // #312: one session named update
   switch (m.kind) {
     case 'terminal': {
       // cwd: a bus request's validated directory (main/busCwd); absent = the framework root.
       const id = await createPane({ name: m.name || 'terminal', cmd: m.cmd, cwd: typeof m.cwd === 'string' ? m.cwd : undefined, background: busBackground(m), bus: m.bus === true });   // bus: #182's trust watch
       // group: a bus spawn/resume asked for a tab group by name (core/commandBus parseGroup).
       if (id && typeof m.group === 'string' && m.group) tgJoinByName(id, m.group, typeof m.color === 'string' ? m.color : '');   // #190: the colour, only for a new group
+      // #313: the self-update run is marked only once its session opened; a refused pane (setup gate, a held name) is not.
+      if (typeof m.pairRun === 'string' && m.pairRun) { try { window.glassShell.pairRunOpened(m.pairRun, !!id); } catch { /* main not ready */ } }
       return;
     }
     case 'toggleChatView': void chatSkinToggleMode(); return;
@@ -8630,7 +8702,7 @@ window.glassShell.onIntent(async (m) => {
            connection problem sends the operator to check their wifi for a structural limitation. */
         if (r && r.dev) { toast(t('update.devBuild', { version: r.current })); return; }
         if (!r || !r.ok) { toast(t('update.checkFailed')); return; }
-        if (r.version && r.version !== r.current) toast(t('update.found', { version: r.version }));
+        if (r.version && r.version !== r.current) toast(t(r.offer ? 'update.foundOffer' : 'update.found', { version: r.version }));
         else toast(t('update.upToDate', { version: r.current }));
       })();
       return;
@@ -8790,7 +8862,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'brain'], [3, 'term'], [4, 'folder'], [5, 'wrench'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph (0.14.1: voice, screenshots, questions, select to copy, queued, sizes)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'term'], [3, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.2: framework, terminal, update safety)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -8835,7 +8907,7 @@ function openWhatsNewTab() {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -13702,23 +13774,31 @@ function settingsRotationRows(wrap) {
     box.appendChild(warn);
     const need = el('div', 'thint', t('settings.rotationNeedsUpdate'));   // an older framework: why the rows take no edit
     box.appendChild(need);
-    return { tog, fields, warn, need };
+    const unread = el('div', 'thint', t('settings.rotationUnread'));   // the ask failed: nothing to do with the framework's age (#293)
+    unread.hidden = true;
+    box.appendChild(unread);
+    return { tog, fields, warn, need, unread };
   };
   /* `saved`: the field this repaint answers. A field that has focus and is not that one keeps what the operator is typing
      (its own change event saves it next); every other field shows the value in force. */
   const paint = (s, saved) => {
     if (!ui) ui = build(s);
-    if (!s) {
-      /* Not sent (an older framework): the rows stay in the page, disabled, and the line under them says why; a disabled
-         row sends nothing. A failed read after a setting painted keeps what is shown. */
+    if (!s || !s.fiveHour) {
+      /* No setting to show: the rows stay in the page, disabled, and the line under them says why; a disabled row sends
+         nothing. Main says why (#293): 'update' (the framework does not send it), 'unread' (the ask failed, or its answer
+         could not be read; a null is a failed call), 'empty' (no accounts listed: no line, it says nothing about the
+         framework). A failed read after a setting painted keeps what is shown. */
       if (last) return;
+      const why = s && s.state ? s.state : 'unread';
       ui.tog.disabled = true;
       for (const key of ['fiveHour', 'sevenDay']) ui.fields[key].inp.disabled = true;
       ui.warn.hidden = true;
-      ui.need.hidden = false;
+      ui.need.hidden = why !== 'update';
+      ui.unread.hidden = why !== 'unread';
       return;
     }
     ui.need.hidden = true;
+    ui.unread.hidden = true;
     ui.tog.checked = !!s.enabled.value;
     ui.tog.disabled = s.enabled.source === 'environment';
     for (const key of ['fiveHour', 'sevenDay']) {
@@ -13748,7 +13828,20 @@ function settingsRotationRows(wrap) {
   };
   const ask = () => Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
   void ask();
-  return ask;   // asked again, rows drawn disabled come alive once the framework sends the setting
+  /* Asked again only while the rows are disabled and still in the page (#293): the caller runs it when the framework's
+     status changes (an update landed), so the rows come alive without reopening Settings. */
+  return () => (last || box.isConnected === false ? Promise.resolve() : ask());
+}
+/* The open Settings tab's re-ask for the rotation rows (#293), run when the framework itself changed: its .aios-update hash
+   moved (an update landed). Not on every status post: the check repeats (focus, the poll, a failed check's retries), and
+   each re-ask would ask the framework again for nothing. */
+let settingsRotationAsk = null;
+let rotationFrameworkSeen = null;
+function rotationOnFramework(framework) {
+  const hash = (framework && framework.hash) || '';
+  const changed = rotationFrameworkSeen !== null && hash !== rotationFrameworkSeen;
+  rotationFrameworkSeen = hash;
+  if (changed && settingsRotationAsk) void settingsRotationAsk();
 }
 
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in
@@ -14048,7 +14141,7 @@ function openSettingsTab() {
        immediately. Applies LIVE to every open terminal. */
     const rendSel = document.createElement('select');
     rendSel.className = 'tinput';
-    for (const [l, v] of [[t('renderer.gpu'), 'webgl'], [t('renderer.dom'), 'dom']]) {
+    for (const [l, v] of [[t('renderer.dom'), 'dom'], [t('renderer.gpu'), 'webgl']]) {
       const o = document.createElement('option'); o.textContent = l; o.value = v; rendSel.appendChild(o);
     }
     rendSel.value = termRenderer;
@@ -14522,7 +14615,7 @@ function openSettingsTab() {
     mkBtn(t('settings.logout'), () => void createPane({ name: 'logout', cmd: CLAUDE + ' /logout' }));
     mkBtn(t('settings.updateFramework'), () => void createPane(ritual('update', '/aios:update')));
     wrap.appendChild(acts);
-    settingsRotationRows(wrap);
+    settingsRotationAsk = settingsRotationRows(wrap);
 
     // ── Advanced ── the power-user drawer: session/permission utilities, logs, and the
     // Claude CLI command. Nothing here is needed for normal operation.

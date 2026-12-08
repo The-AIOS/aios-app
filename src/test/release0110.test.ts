@@ -225,8 +225,10 @@ test('What the App records is what canonical provenance.py recognises — across
 test('Every bus delivery records the exact text the session receives, before it is typed', () => {
   const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
   assert.match(bus, /recordTyped\(deliverText, req\.name, 'send', req\.from\);[^\n]*\n\s*emit\(win\(\), 'sendByName'/);
-  assert.match(bus, /recordTyped\(taskFile \? taskFileInstruction\(taskFile\) : \(req\.task \|\| 'Start session'\), req\.name, 'spawn'\);/);
-  assert.match(bus, /if \(req\.prompt\) recordTyped\(taskFile \? taskFileInstruction\(taskFile\) : req\.prompt, req\.name, 'resume', req\.from\);/);
+  /* The first prompt depends on how a spilled task travels (core TaskTransport): the task itself when
+     the shell reads the file, the read-the-file line when the session does. firstPromptText decides. */
+  assert.match(bus, /recordTyped\(firstPromptText\(req\.task \|\| 'Start session', taskFile, taskVia\) as string, req\.name, 'spawn'\);/);
+  assert.match(bus, /const typed = firstPromptText\(req\.prompt, taskFile, taskVia\);\s*if \(typed\) recordTyped\(typed, req\.name, 'resume', req\.from\);/);
 });
 
 test('#24 contrast: every text token clears 4.5:1 on every surface, in both themes — read from theme.css', () => {
@@ -507,10 +509,10 @@ test('TESTING has its own colour: violet, distinct from up-to-date green, update
 test('release gate (review blocker): every feed must be USABLE before publishing, and a live release is never overwritten', () => {
   const gate = fs.readFileSync(path.join(ROOT, 'scripts', 'release-gate.mjs'), 'utf8');
   const i = gate.indexOf("for (const platform of ['darwin', 'win32', 'linux'])");
-  const j = gate.indexOf("'--draft=false'");
+  const j = gate.indexOf("execFileSync('gh', publish,");   // the publish (#259: its arguments are core/releaseGate publishArgs)
   assert.ok(i > 0 && j > i, 'all three feeds are asserted BEFORE the draft is flipped');
   assert.match(gate, /execFileSync\('node', \['scripts\/assert-release-assets\.mjs', '--tag', tag, '--platform', platform\]/);
-  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', \['release', 'edit'/, 'a failing feed exits before publishing');
+  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
   /* #194: that exit first looks again, in case the other lane just published; it always ends the process (0 only for a release
      already public with every manifest, which is the other lane's publish, never this lane's). */
   const fn = gate.slice(gate.indexOf('async function failUnlessPublishedElsewhere'), gate.indexOf('let rel;'));

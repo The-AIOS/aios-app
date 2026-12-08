@@ -14,6 +14,24 @@ test('the added-directory question is recognised, however the terminal wraps it'
   assert.equal(isTrustPrompt(screen), true);
 });
 
+test('the added-directory question as Claude Code 2.1.331 draws it (unnumbered "Yes, add it") is recognised', () => {
+  /* The real byte stream of that prompt for a fresh handoff folder, words placed by cursor moves,
+     choices unnumbered and "No, exit" preselected. Only the home path was changed. */
+  const raw = '\x1b[2G\x1b[38;2;255;193;7m\x1b[1mAdding\x1b[9Ga\x1b[11Gnew\x1b[15Gdirectory:\x1b[22m\x1b[39m\r\r\n'
+    + '\x1b[2G\x1b[1m/Users/x/.aios/run/handoff-b1c1ebf14e836bc5\x1b[22m\r\r\n'
+    + "\x1b[2GThis\x1b[7Gsession\x1b[15Ghasn't\x1b[22Gworked\x1b[29Ghere\x1b[34Gbefore.\x1b[42GIs\x1b[45Gthis\x1b[50Ga\x1b[52Gdirectory\x1b[62Gyou\x1b[66Gcreated\x1b[74Gor\x1b[77Gone\r\r\n"
+    + '\x1b[2Gyou\x1b[6Gtrust?\r\r\n'
+    + '\x1b[2G\x1b]8;id=zaxmda;https://code.claude.com/docs/en/security\x07\x1b[38;2;153;153;153mSecurity guide\x1b[39m\x1b]8;;\x07\r\r\n'
+    + '\x1b[4G\x1b[38;2;153;153;153mNo,\x1b[8Gexit\x1b[39m\r\r\n'
+    + '\x1b[4G\x1b[38;2;153;153;153mYes,\x1b[9Gadd\x1b[13Git\x1b[39m\r\r\n'
+    + '\x1b[2G\x1b[38;2;153;153;153mEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G·\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\x1b[39m\r\r\n'
+    + '\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c\r\x1b[1C\x1b[3A\x1b[38;2;177;185;249m❯\x1b[4GNo, exit\r\x1b[3C\x1b[1B\x1b[39mYes, add it\r\r\n';
+  const plain = plainForTrust(raw);
+  assert.equal(isTrustPrompt(plain), true);
+  assert.equal(/\b1\.\s*Yes\b/i.test(plain.replace(/\s+/g, ' ')), false,
+    'negative control: the numbered-choice rule alone (0.16.0 to 0.17.1) missed this screen');
+});
+
 test('the working-folder question is recognised too', () => {
   assert.equal(isTrustPrompt('Do you trust the files in this folder?\n ❯ 1. Yes, proceed\n   2. No, exit'), true);
   assert.equal(isTrustPrompt('❯ 1. Yes, I trust this folder\n  2. No, exit'), true);
