@@ -72,7 +72,8 @@ const src = (p: string): string => fs.readFileSync(p, 'utf8');
 
 test('the unattended path installs through the SAME handler as the pill, and records the attempt first', () => {
   const upd = src('src/main/updater.ts');
-  assert.match(upd, /const install = \(\): void => \{ markQuitting\(\); autoUpdater\.quitAndInstall\(\); \};/);
+  // Moved for #296: the install now refuses first where the platform only offers the download, then quits and installs.
+  assert.match(upd, /const install = \(\): void => \{\n    if \(mode === 'offer'\) \{[^}]*return; \}\n    markQuitting\(\); autoUpdater\.quitAndInstall\(\);\n  \};/);
   assert.match(upd, /ipcMain\.handle\('updater:quitAndInstall', install\)/, 'the pill and the driver share one install');
   const body = upd.slice(upd.indexOf('function sampleUnattended'));
   const rec = body.indexOf('writeFileSync(attemptFile()');

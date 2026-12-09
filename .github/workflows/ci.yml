@@ -249,3 +249,48 @@ jobs:
         uses: trufflesecurity/trufflehog@main
         with:
           extra_args: --results=verified,unknown
+
+  # The Windows release lane asks powershell.exe (5.1) for each file's Authenticode signature (scripts/verify-publisher.cjs).
+  # That path never ran on a runner before 0.18.2's lane, where it read "unknown" twice. This job runs it the way the
+  # lane's "Verify the Windows signatures" step does, against a file Windows itself signs, so it must read Valid: a
+  # change to that step or to the script is proven here, before a release run spends any signing.
+  windows-authenticode:
+    name: Windows signature check (a file Windows signs)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      # The subject is parsed by the script's own DN reader (builder-util-runtime, electron-updater's), so the deps.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: The lane's step, against notepad.exe
+        shell: powershell   # as in release-windows.yml
+        run: |
+          @'
+          const c = require('child_process');
+          const vp = require('./scripts/verify-publisher.cjs');
+          // "as written": this script's own call. "inherited": no env passed, the way a tag cut before ps51Env calls it,
+          // which is what a release run started by hand for such a tag executes (the step from main, the script from the tag).
+          const ways = { 'as written': (f, a, o) => c.execFileSync(f, a, o), inherited: (f, a, o) => c.execFileSync(f, a, { ...o, env: undefined }) };
+          let bad = 0;
+          for (const file of process.argv.slice(2)) for (const [how, exec] of Object.entries(ways)) {
+            const v = vp.authenticode(file, exec);
+            // Parsed the way the lane compares a signer with publisherName, key for key.
+            const ok = v.status === 'Valid' && vp.subjectMatches(v.subject, ['CN=Microsoft Windows, O=Microsoft Corporation, C=US']);
+            console.log(`${ok ? 'ok ' : 'BAD'} ${how}: ${file}: ${v.status} - ${v.subject}`);
+            if (!ok) bad++;
+          }
+          process.exit(bad ? 1 : 0);
+          '@ | Set-Content -Encoding utf8 proof.cjs
+          $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
+          node proof.cjs @files
+          if ($LASTEXITCODE -ne 0) { throw "powershell.exe, started the way the release lane starts it, does not read a Windows-signed file as Valid" }
+      - name: For contrast, the step as 0.18.2's run had it (pwsh, cleared, then Get-ChildItem); never fails the job
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:PSModulePath = $null
+          $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
+          "PSModulePath after Get-ChildItem: $env:PSModulePath"
+          node proof.cjs @files
