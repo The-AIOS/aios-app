@@ -14,7 +14,11 @@ import { createRequire } from 'node:module';
 const i = process.argv.indexOf('--tag');
 const tag = (i !== -1 && process.argv[i + 1]) || process.env.RELEASE_TAG || '';
 if (!tag) { console.error('release-gate: ✗ no tag (--tag or $RELEASE_TAG)'); process.exit(1); }
-const { gateDecision, publishedByAnotherLane } = createRequire(import.meta.url)(path.resolve('out/core/releaseGate.js'));
+const { gateDecision, publishedByAnotherLane, publishArgs } = createRequire(import.meta.url)(path.resolve('out/core/releaseGate.js'));
+/* A release tag goes public as latest; a pre-release tag (#259's beta) as a pre-release, never latest.
+   Refused before anything is read when the tag is neither. */
+const publish = publishArgs(tag);
+if (!publish) { console.error(`release-gate: ✗ ${tag} is neither a release tag (vX.Y.Z) nor a pre-release tag (vX.Y.Z-beta.N)`); process.exit(1); }
 
 const read = () => JSON.parse(execFileSync('gh', ['release', 'view', tag, '--json', 'isDraft,assets'], { encoding: 'utf8' }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -57,7 +61,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   }
 }
 try {
-  execFileSync('gh', ['release', 'edit', tag, '--draft=false', '--latest'], { stdio: 'inherit' });
+  execFileSync('gh', publish, { stdio: 'inherit' });
 } catch {
   await failUnlessPublishedElsewhere(`release-gate: ✗ could not publish ${tag}`);
 }
