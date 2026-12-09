@@ -51,6 +51,7 @@ import { windowOpenAction } from '../core/linkOpen';
 import { transcriptPath } from './transcriptSince';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
+import { viewHealth } from './viewHealth';
 setPanelLog(appLog);   // panel notes land in the bus trail (see panelHost)
 import * as caffeine from './caffeinate';
 import { composeBuilderBrief, slugify, type DesignerKind, type DesignerFields } from '../core/designer';
@@ -108,6 +109,28 @@ const EVAL = process.argv.find((a) => a.startsWith('--eval=')); // --eval=<js> :
    so that a visible window is impossible — see createWindow and lockWindowHidden. */
 const CHAT_SHOT_ARG = process.argv.find((a) => a === '--chat-shot' || a.startsWith('--chat-shot='));
 const CHAT_SHOT = !!CHAT_SHOT_ARG;
+/* --e2e-hidden : the App exactly as it runs, inbox and all, but its window is never shown — for the end-to-end tests that
+   drive a real App beside the operator's own (src/test/viewGone.e2e.test.ts). They also pass their own --user-data-dir and
+   HOME, so nothing of the installed App is shared. */
+const E2E_HIDDEN = process.argv.includes('--e2e-hidden');
+/* Output is best-effort, in every mode. Launched from a terminal or a test runner that then goes away, stdout and stderr are a
+   closed pipe: every console write fails with EPIPE, and an unhandled stream error is an uncaught exception, which Electron
+   shows as a modal "A JavaScript error occurred in the main process" over the operator's work. Measured with a test instance
+   whose runner had died. (An App opened from Finder writes to /dev/null and never sees this.) */
+for (const out of [process.stdout, process.stderr]) out?.on?.('error', () => { /* nowhere to write: drop it */ });
+/* A test instance can never show anything and never outlive its test: no error dialog (logged to a file in its own
+   user-data folder instead, then it exits), it exits when the process that launched it is gone, and it has a life cap. */
+if (E2E_HIDDEN) {
+  if (process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* the window is still never shown */ } }   // no Dock icon either
+  const ud = (process.argv.find((a) => a.startsWith('--user-data-dir=')) || '').slice('--user-data-dir='.length);
+  const note = (msg: string): void => { try { if (ud) fs.appendFileSync(path.join(ud, 'e2e-main.log'), `${new Date().toISOString()} ${msg}\n`); } catch { /* best effort */ } };
+  dialog.showErrorBox = (title: string, content: string): void => note(`error box: ${title}: ${content}`);
+  process.on('uncaughtException', (err) => { note(`uncaught: ${err instanceof Error ? err.stack : String(err)}`); app.exit(70); });
+  const parent = process.ppid;
+  setInterval(() => { if (process.ppid !== parent) { note('the test that launched this instance is gone; exiting'); app.exit(71); } }, 1000).unref();
+  const life = Number((process.argv.find((a) => a.startsWith('--e2e-max-life-ms=')) || '').split('=')[1]) || 180_000;
+  setTimeout(() => { note(`life cap of ${life} ms reached; exiting`); app.exit(72); }, life).unref();
+}
 const CHAT_SHOT_DIR = CHAT_SHOT_ARG && CHAT_SHOT_ARG.includes('=') ? CHAT_SHOT_ARG.slice(CHAT_SHOT_ARG.indexOf('=') + 1) : '';
 const CHAT_SHOT_FIXTURE_ARG = process.argv.find((a) => a.startsWith('--chat-shot-fixture='));
 /* --chat-bench (always together with --chat-shot): measurement mode for scripts/chat-bench.mjs. Same hidden window, same
@@ -173,7 +196,7 @@ function createWindow(): BrowserWindow {
        the whenReady handler) additionally turns every later show()/focus() on this window into a
        no-op and re-hides it if anything gets past that. Together they make "a QA run popped a
        window over the operator's work" impossible rather than merely unlikely. */
-    show: !(SMOKE || CHAT_SHOT),
+    show: !(SMOKE || CHAT_SHOT) && !E2E_HIDDEN,
     backgroundColor: WINDOW_BG[firstTheme],
     title: 'AIOS',
     // Frameless-with-inset-controls is a macOS affordance: 'hiddenInset' insets the traffic
@@ -2075,6 +2098,13 @@ ipcMain.handle('notes:counts', () => aios.sessionNoteCounts());
 // #32 account rotation: both halves shell claude-identity.sh
 // "Show logs" (Glass's cog has it): the app's logs are the DevTools console — main-process
 // lines (command bus, updater, doctor) and renderer errors both land there.
+/* The page reached the end of its script (renderer/app.js, last lines): the bus may hand it requests. Only the main window's page
+   counts; the quick bar is another window and fulfils nothing. */
+ipcMain.on('shell:viewReady', (e) => {
+  if (!mainWin || mainWin.isDestroyed() || e.sender !== mainWin.webContents) return;
+  if (!viewHealth.isReady()) appLog('view', 'the window can take requests');
+  viewHealth.markReady();
+});
 ipcMain.handle('shell:devtools', () => { mainWin?.webContents.openDevTools({ mode: 'bottom' }); return true; });
 ipcMain.handle('shell:setPrimary', (_e, name: string) => aios.setPrimaryName(String(name)));
 /* This computer's primary identity (machine-local, ~/.aios/app.json): a name from USER.md's Identity table, or '' for the first row. */
@@ -2860,6 +2890,7 @@ app.whenReady().then(() => {
   aios.applyLocale();            // load the resolved UI locale before building the menu
   const win = createWindow();
   mainWin = win;
+  if (E2E_HIDDEN) lockWindowHidden(win);
   /* macOS: THE RED BUTTON HIDES, IT DOES NOT QUIT. The Mac convention, and here it protects work:
      the terminals live in this window and the App answers the spawn-inbox, so a reflexive close
      used to end live sessions and leave agents' requests unclaimed. ⌘Q, the Dock's Quit, logout
@@ -2954,6 +2985,16 @@ app.whenReady().then(() => {
   const appPage = pathToFileURL(path.join(__dirname, '..', '..', 'renderer', 'index.html')).href;
   const isAppPage = (url: string): boolean => url.split(/[?#]/)[0] === appPage;
   win.webContents.on('will-navigate', (e, url) => { if (!isAppPage(url)) e.preventDefault(); });
+  /* Whether the page can take the bus's requests (main/viewHealth.ts). The page says when it can; main takes it back when the page's
+     process ends, when a new page commits (a reload) and when the window closes. Without this, a request sent to a page that died was
+     dropped with no error: `win.webContents` stays a valid object after its process is gone. */
+  win.webContents.on('render-process-gone', (_e, d) => {
+    const why = `its view process ended (${d.reason}, exit code ${d.exitCode})`;
+    viewHealth.markGone(why);
+    appLog('view', `the window's page is gone: ${why}`);
+  });
+  win.webContents.on('did-navigate', () => viewHealth.markGone('the window is loading its page'));
+  win.on('closed', () => viewHealth.markGone('the window closed'));
   /* #91 — the rule above sees only the top frame. A board's frame may only reload its own page. */
   guardBoardNavigation(win.webContents, (from, to) => boardProbeHooks.onBlock?.(from, to));
   let navigations = 0;
