@@ -4886,6 +4886,50 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   const el = document.createElement('div');
   el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  // cwd powers "open terminal here"; main validates it against the allowed roots and
+  // falls back to the framework root. It was accepted there and silently dropped here.
+  // `name` travels as data, not smuggled inside the command string — see termEnv().
+  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
+     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
+  let oscPane = null;
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
+  oscPane = id;
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);   // any pane is a split drop target
+  const snap = background ? snapshotFocus() : null;
+  homePane(id, p, { fresh: !background });
+  // raw tty fills the pane — type straight into the session; drag with the mouse
+  // to select, which copies to the clipboard (xterm-native, no composer bar).
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  setActive(id);
+  fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
+  if (snap) { restoreFocus(snap, id); markActivity(id); }
+  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
+     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
+     the command before this point ran it at 80×24 and then resized underneath it, which is
+     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+  wireTermPane(id, p, { el, twrap, cwd });
+  paintRunning(); // reflect the new terminal in the RUNNING card immediately
+  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
+  return id;
+}
+
+/* THE ONE PLACE AN XTERM IS BUILT, with the fit addon on it (termClipboard.test counts this). createPane opens every
+   terminal through it; split out of createPane so a terminal can also be mounted on a pty that already exists. */
+function newTerminal() {
   const term = new Terminal({
     // Apple Color Emoji last: the statusline is full of emoji (📁 🌿 ⚡ 👤) and none of the
     // mono faces carry them, so without a fallback they render as a substitute glyph of the
@@ -4915,28 +4959,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  // cwd powers "open terminal here"; main validates it against the allowed roots and
-  // falls back to the framework root. It was accepted there and silently dropped here.
-  // `name` travels as data, not smuggled inside the command string — see termEnv().
-  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
-     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
-  let oscPane = null;
-  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
-  oscPane = id;
-  const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
-  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
-     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
-  panes.set(id, p);
-  attachPaneDropTarget(p, id);   // any pane is a split drop target
-  const snap = background ? snapshotFocus() : null;
-  homePane(id, p, { fresh: !background });
-  // raw tty fills the pane — type straight into the session; drag with the mouse
-  // to select, which copies to the clipboard (xterm-native, no composer bar).
-  const twrap = document.createElement('div'); twrap.className = 'twrap';
-  el.append(twrap);
-  term.open(twrap);
+  return { term, fit };
+}
+
+/* What a terminal needs once it is open in its pane: the GPU renderer, the texture-atlas upkeep and the Unicode 11 widths. */
+function termDisplay(p, term) {
   // GPU renderer. xterm's DEFAULT is the DOM renderer, which draws every cell as spans: it
   // ignores devicePixelRatio (hence the soft, low-res look next to Antigravity's terminal)
   // and repaints a frame behind, which is the "mega lag" where a click's result appears late.
@@ -5010,17 +5037,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
       term.unicode.activeVersion = '11';
     }
   } catch { /* keep the default tables rather than failing to open a terminal */ }
-  setActive(id);
-  fit.fit();
-  ensureTermRoom(id, p);
-  pushPtyGeom(id, p);
-  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
-  if (snap) { restoreFocus(snap, id); markActivity(id); }
-  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
-     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
-     the command before this point ran it at 80×24 and then resized underneath it, which is
-     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+}
+
+/* Everything a mounted terminal listens to: its keys, its size, drops, typing, links and the session title. Its pty is `id`. */
+function wireTermPane(id, p, { el, twrap, cwd }) {
+  const { term, fit } = p;
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -5184,9 +5205,6 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      saw only the single word its right-click selected and "Copy as plain text" copied that word.
      Plain-text copy lives on the session TAB as "Copy last answer", read from the transcript —
      no selection needed. A plain terminal keeps select-to-copy. */
-  paintRunning(); // reflect the new terminal in the RUNNING card immediately
-  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
-  return id;
 }
 
 /* Type text into a pty and THEN submit, as two writes. Claude Code turns on bracketed paste:
