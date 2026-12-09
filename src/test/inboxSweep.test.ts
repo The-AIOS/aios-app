@@ -14,7 +14,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { claimVerdict, triedBy, fulfillerId, TIMINGS, HOLD_SUFFIX, UNDELIVERED_SUFFIX, type Surface } from '../core/sendQueue';
+import { claimVerdict, triedBy, fulfillerId, TIMINGS, HOLD_SUFFIX, UNDELIVERED_SUFFIX, type Surface } from '@the-aios/core/sendQueue';
 import { pendingRequests, sweepInbox, startInboxSweep, addresseeRunning, unclaimedReason, INBOX_SWEEP_MS, SWEEP_MIN_AGE_MS } from '../main/inboxSweep';
 
 const ME: Surface = 'app';
