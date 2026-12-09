@@ -6,6 +6,8 @@ import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
+import { installViewRecovery } from './viewRecovery';
+import { ModeTracker } from './ptyModes';
 import { installWebPermissionPolicy, installBrowserPermissionPolicy, hardenWebviewAttach, BROWSER_PARTITION } from './webPermissions';
 import { withDefaultLocale } from './termLocale';
 import { createTranscriptTail, isSessionId } from './transcriptTail';
@@ -108,6 +110,28 @@ const EVAL = process.argv.find((a) => a.startsWith('--eval=')); // --eval=<js> :
    so that a visible window is impossible — see createWindow and lockWindowHidden. */
 const CHAT_SHOT_ARG = process.argv.find((a) => a === '--chat-shot' || a.startsWith('--chat-shot='));
 const CHAT_SHOT = !!CHAT_SHOT_ARG;
+/* --e2e-hidden : the App exactly as it runs, inbox and all, but its window is never shown — for the end-to-end tests that
+   drive a real App beside the operator's own (src/test/viewGone.e2e.test.ts). They also pass their own --user-data-dir and
+   HOME, so nothing of the installed App is shared. */
+const E2E_HIDDEN = process.argv.includes('--e2e-hidden');
+/* Output is best-effort, in every mode. Launched from a terminal or a test runner that then goes away, stdout and stderr are a
+   closed pipe: every console write fails with EPIPE, and an unhandled stream error is an uncaught exception, which Electron
+   shows as a modal "A JavaScript error occurred in the main process" over the operator's work. Measured with a test instance
+   whose runner had died. (An App opened from Finder writes to /dev/null and never sees this.) */
+for (const out of [process.stdout, process.stderr]) out?.on?.('error', () => { /* nowhere to write: drop it */ });
+/* A test instance can never show anything and never outlive its test: no error dialog (logged to a file in its own
+   user-data folder instead, then it exits), it exits when the process that launched it is gone, and it has a life cap. */
+if (E2E_HIDDEN) {
+  if (process.platform === 'darwin') { try { app.setActivationPolicy('accessory'); } catch { /* the window is still never shown */ } }   // no Dock icon either
+  const ud = (process.argv.find((a) => a.startsWith('--user-data-dir=')) || '').slice('--user-data-dir='.length);
+  const note = (msg: string): void => { try { if (ud) fs.appendFileSync(path.join(ud, 'e2e-main.log'), `${new Date().toISOString()} ${msg}\n`); } catch { /* best effort */ } };
+  dialog.showErrorBox = (title: string, content: string): void => note(`error box: ${title}: ${content}`);
+  process.on('uncaughtException', (err) => { note(`uncaught: ${err instanceof Error ? err.stack : String(err)}`); app.exit(70); });
+  const parent = process.ppid;
+  setInterval(() => { if (process.ppid !== parent) { note('the test that launched this instance is gone; exiting'); app.exit(71); } }, 1000).unref();
+  const life = Number((process.argv.find((a) => a.startsWith('--e2e-max-life-ms=')) || '').split('=')[1]) || 180_000;
+  setTimeout(() => { note(`life cap of ${life} ms reached; exiting`); app.exit(72); }, life).unref();
+}
 const CHAT_SHOT_DIR = CHAT_SHOT_ARG && CHAT_SHOT_ARG.includes('=') ? CHAT_SHOT_ARG.slice(CHAT_SHOT_ARG.indexOf('=') + 1) : '';
 const CHAT_SHOT_FIXTURE_ARG = process.argv.find((a) => a.startsWith('--chat-shot-fixture='));
 /* --chat-bench (always together with --chat-shot): measurement mode for scripts/chat-bench.mjs. Same hidden window, same
@@ -149,6 +173,11 @@ const ptys = new Map<number, pty.IPty>();
    painted would otherwise never know the TUI is waiting. The monitor is seeded from this tail. */
 const PTY_TAIL_CHARS = 16384;
 const ptyTails = new Map<number, string>();
+/* What each terminal was opened as. Only the page knew it, so a page that died took it along; kept here, a page that comes
+   back after its process died can mount a tab on each terminal still running (pty:live, main/viewRecovery.ts). */
+const ptyMeta = new Map<number, { name: string; cmd: string; cwd: string }>();
+/* The modes each terminal's program turned on (alternate screen, mouse, bracketed paste…), replayed to a remounted tab (ptyModes.ts). */
+const ptyModes = new Map<number, ModeTracker>();
 aios.setPtyPidSource(() => [...ptys.values()].map((p) => p.pid));   // review blocker 6: pane membership from the tree
 aios.setPtyPaneLookup((pid) => { for (const [id, p] of ptys) if (p.pid === pid) return id; return undefined; });   // #223: and WHICH pane
 let nextId = 1;
@@ -173,7 +202,7 @@ function createWindow(): BrowserWindow {
        the whenReady handler) additionally turns every later show()/focus() on this window into a
        no-op and re-hides it if anything gets past that. Together they make "a QA run popped a
        window over the operator's work" impossible rather than merely unlikely. */
-    show: !(SMOKE || CHAT_SHOT),
+    show: !(SMOKE || CHAT_SHOT) && !E2E_HIDDEN,
     backgroundColor: WINDOW_BG[firstTheme],
     title: 'AIOS',
     // Frameless-with-inset-controls is a macOS affordance: 'hiddenInset' insets the traffic
@@ -385,6 +414,9 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   });
   const id = nextId++;
   ptys.set(id, p);
+  ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
+  const modes = new ModeTracker();
+  ptyModes.set(id, modes);
   /* #182: a tab the BUS opened with --add-dir (a spawn or resume) can stop on Claude Code's
      folder-trust question before the session exists. Watch its first output for that question;
      on a match, mark the tab, tell the operator and leave a dead letter, removed once the session
@@ -392,7 +424,8 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   const spawnedAt = Date.now();
   const trustWatch = opts.bus === true && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
   p.onData((data) => {
-    if (!e.sender.isDestroyed()) e.sender.send('pty:data', { id, data });
+    /* not to a page whose process died: Electron logs every send to it, one per chunk, until the page is back (viewRecovery) */
+    if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:data', { id, data });
     if (recordings.has(id)) recordWrite(id, outputLine(Date.now() - recordings.get(id)!.t0, data));
     if (trustWatch && trustWatch.until) {
       if (Date.now() > trustWatch.until) { trustWatch.until = 0; trustWatch.buf = ''; }
@@ -409,11 +442,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
         }
       }
     }
-    ptyTails.set(id, ((ptyTails.get(id) ?? '') + data).slice(-PTY_TAIL_CHARS));   // so a chat view opened mid-dialog can still see the dialog
+    ptyTails.set(id, ((ptyTails.get(id) ?? '') + data).slice(-PTY_TAIL_CHARS));
+    modes.push(data);   // so a chat view opened mid-dialog can still see the dialog
     const sk = skins.get(id);
     if (sk && !sk.screenFed) sk.monitor.push(data);   // chat skin only: is the TUI waiting on a dialog? Until the renderer sends real screens, the raw stream is the best guess
   });
-  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed()) e.sender.send('pty:exit', { id, exitCode }); });
+  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
   /* THE COMMAND IS NOT WRITTEN HERE ANY MORE — see `pty:run`.
      It used to run right at spawn, while the pty was still at the hardcoded 80×24 the renderer
      passes before it has measured anything. A shell prompt survives that (it reflows), but a
@@ -486,7 +520,11 @@ ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on:
     return { file };
   } catch { return { file: '' }; }
 });
-ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); void endSkin(id, false); });
+ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
+/* The terminals still running, for a page that starts while main holds some: one that came back after its process died
+   (main/viewRecovery.ts). Each with what it was opened as and the last output it printed, so the new tab shows something
+   before the program repaints. Empty at a normal launch and after a Reload, which ends the terminals first. */
+ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '' })));
 
 /* ── CHAT SKIN ───────────────────────────────────────────────────────────────────────────────────
    The chat view is a SKIN over a terminal pane, not a second session. The pty and the `claude`
@@ -2860,6 +2898,7 @@ app.whenReady().then(() => {
   aios.applyLocale();            // load the resolved UI locale before building the menu
   const win = createWindow();
   mainWin = win;
+  if (E2E_HIDDEN) lockWindowHidden(win);
   /* macOS: THE RED BUTTON HIDES, IT DOES NOT QUIT. The Mac convention, and here it protects work:
      the terminals live in this window and the App answers the spawn-inbox, so a reflexive close
      used to end live sessions and leave agents' requests unclaimed. ⌘Q, the Dock's Quit, logout
@@ -2957,14 +2996,37 @@ app.whenReady().then(() => {
   /* #91 — the rule above sees only the top frame. A board's frame may only reload its own page. */
   guardBoardNavigation(win.webContents, (from, to) => boardProbeHooks.onBlock?.(from, to));
   let navigations = 0;
+  /* Set by the recovery below for the one reload it starts: that page comes back to terminals that never stopped and mounts
+     a tab on each (renderer adoptLivePtys), so this reload must not end them. Cleared by the navigation it was set for. */
+  let recovering = false;
   win.webContents.on('did-navigate', (_e, url) => {
     if (!isAppPage(url)) return;   // never the case after the guard above; and ending sessions needs certainty
     if (++navigations === 1) return;
+    if (recovering) { recovering = false; return; }
     for (const id of [...ptys.keys()]) {
       try { ptys.get(id)?.kill(); } catch { /* already gone */ }
-      ptys.delete(id); ptyTails.delete(id); void endSkin(id, false);
+      ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false);
     }
   });
+  /* The page's process ended (a crash, or a signal from outside): reload only the page, keep every terminal, bounded
+     (main/viewRecovery.ts). Not in the QA modes, which judge a page they loaded once. */
+  if (!SMOKE && !SHOT && !EVAL && !CHAT_SHOT) {
+    const recovery = installViewRecovery(win, {
+      quitting: isQuitting,
+      beforeReload: () => {
+        recovering = true;
+        for (const id of [...skins.keys()]) void endSkin(id, false);   // the chat views belonged to the old page; the new one asks again
+      },
+      gaveUp: () => {
+        if (E2E_HIDDEN || win.isDestroyed()) return;
+        void dialog.showMessageBox(win, {
+          type: 'warning', message: t('viewGone.message'), detail: t('viewGone.detail'),
+          buttons: [t('viewGone.retry'), t('viewGone.later')], defaultId: 0, cancelId: 1,
+        }).then((r) => { if (r.response === 0) recovery.retry(); });
+      },
+      log: (m) => appLog('view', m),
+    });
+  }
   if (CHAT_SHOT) { lockWindowHidden(win); void runChatShot(win); return; }
   if (EVAL) {
     const expr = EVAL.slice('--eval='.length);

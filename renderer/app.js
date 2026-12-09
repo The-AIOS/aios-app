@@ -2918,6 +2918,10 @@ let restoreQuitting = false;
 let restoreTimer = 0;
 let restorePending = null;
 let restoreSeq = 0;
+/* Resolves true when this page started while main still ran terminals and mounted a tab on each (adoptLivePtys): the page
+   came back after its process died. The launch offer then has nothing to offer for those. Declared here for the same
+   temporal-dead-zone reason as the rest of this state. */
+let liveAdoption = Promise.resolve(false);
 /* Read ONCE, at load, before any pane can exist. Every change in this run overwrites the store
    with THIS run's sessions, so the offer has to be made from a copy taken before that happens. */
 const restoreOnLaunch = (() => {
@@ -4886,6 +4890,50 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   const el = document.createElement('div');
   el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  // cwd powers "open terminal here"; main validates it against the allowed roots and
+  // falls back to the framework root. It was accepted there and silently dropped here.
+  // `name` travels as data, not smuggled inside the command string — see termEnv().
+  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
+     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
+  let oscPane = null;
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
+  oscPane = id;
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);   // any pane is a split drop target
+  const snap = background ? snapshotFocus() : null;
+  homePane(id, p, { fresh: !background });
+  // raw tty fills the pane — type straight into the session; drag with the mouse
+  // to select, which copies to the clipboard (xterm-native, no composer bar).
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  setActive(id);
+  fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
+  if (snap) { restoreFocus(snap, id); markActivity(id); }
+  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
+     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
+     the command before this point ran it at 80×24 and then resized underneath it, which is
+     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+  wireTermPane(id, p, { el, twrap, cwd });
+  paintRunning(); // reflect the new terminal in the RUNNING card immediately
+  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
+  return id;
+}
+
+/* THE ONE PLACE AN XTERM IS BUILT, with the fit addon on it (termClipboard.test counts this). createPane opens every
+   terminal through it; split out of createPane so a terminal can also be mounted on a pty that already exists. */
+function newTerminal() {
   const term = new Terminal({
     // Apple Color Emoji last: the statusline is full of emoji (📁 🌿 ⚡ 👤) and none of the
     // mono faces carry them, so without a fallback they render as a substitute glyph of the
@@ -4915,28 +4963,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  // cwd powers "open terminal here"; main validates it against the allowed roots and
-  // falls back to the framework root. It was accepted there and silently dropped here.
-  // `name` travels as data, not smuggled inside the command string — see termEnv().
-  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
-     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
-  let oscPane = null;
-  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
-  oscPane = id;
-  const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
-  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
-     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
-  panes.set(id, p);
-  attachPaneDropTarget(p, id);   // any pane is a split drop target
-  const snap = background ? snapshotFocus() : null;
-  homePane(id, p, { fresh: !background });
-  // raw tty fills the pane — type straight into the session; drag with the mouse
-  // to select, which copies to the clipboard (xterm-native, no composer bar).
-  const twrap = document.createElement('div'); twrap.className = 'twrap';
-  el.append(twrap);
-  term.open(twrap);
+  return { term, fit };
+}
+
+/* What a terminal needs once it is open in its pane: the GPU renderer, the texture-atlas upkeep and the Unicode 11 widths. */
+function termDisplay(p, term) {
   // GPU renderer. xterm's DEFAULT is the DOM renderer, which draws every cell as spans: it
   // ignores devicePixelRatio (hence the soft, low-res look next to Antigravity's terminal)
   // and repaints a frame behind, which is the "mega lag" where a click's result appears late.
@@ -5010,17 +5041,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
       term.unicode.activeVersion = '11';
     }
   } catch { /* keep the default tables rather than failing to open a terminal */ }
-  setActive(id);
-  fit.fit();
-  ensureTermRoom(id, p);
-  pushPtyGeom(id, p);
-  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
-  if (snap) { restoreFocus(snap, id); markActivity(id); }
-  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
-     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
-     the command before this point ran it at 80×24 and then resized underneath it, which is
-     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+}
+
+/* Everything a mounted terminal listens to: its keys, its size, drops, typing, links and the session title. Its pty is `id`. */
+function wireTermPane(id, p, { el, twrap, cwd }) {
+  const { term, fit } = p;
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -5184,9 +5209,6 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      saw only the single word its right-click selected and "Copy as plain text" copied that word.
      Plain-text copy lives on the session TAB as "Copy last answer", read from the transcript —
      no selection needed. A plain terminal keeps select-to-copy. */
-  paintRunning(); // reflect the new terminal in the RUNNING card immediately
-  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
-  return id;
 }
 
 /* Type text into a pty and THEN submit, as two writes. Claude Code turns on bracketed paste:
@@ -6341,6 +6363,7 @@ async function restoreOthers(saved) {
 
 /** On launch: offer back what was open, lazily. */
 async function offerRestore() {
+  if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
   if (!saved) return;
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
@@ -6410,6 +6433,98 @@ async function offerRestore() {
   void materializeRestore(ids[at >= 0 ? at : 0]);
   persistSessions();
   toast(report(picked.length));
+}
+
+/* ── A PAGE THAT CAME BACK ───────────────────────────────────────────────────
+   The page runs in its own process and the terminals in main. When that process dies, main reloads the page and keeps every
+   terminal (main/viewRecovery.ts). This page then starts while main still runs them: it mounts a tab on each instead of
+   offering to resume them, because they never stopped. Their names, groups and the tab that was active come from the
+   snapshot the last page kept (sessionsSnapshot), matched by session id, which main's process tree gives exactly. */
+async function adoptLivePtys() {
+  let live = [];
+  try { live = await window.glassShell.ptyLive(); } catch { live = []; }
+  if (!Array.isArray(live) || !live.length) return false;
+  const saved = restoreOnLaunch || { sessions: [] };
+  let under = {};
+  try { under = await window.glassShell.sessionUnder(live.map((m) => m.id)); } catch { under = {}; }
+  tgAdopt(saved);
+  const sessions = Array.isArray(saved.sessions) ? saved.sessions : [];
+  /* A saved plain terminal is this one when the names agree and, if the save knew a folder, the folders too (a tab opened
+     with no folder is saved with none, while main knows where its shell started). */
+  const sameTerm = (o, m) => !!o && o.kind === 'term' && o.name === m.name && (!o.cwd || o.cwd === m.cwd);
+  const others = Array.isArray(saved.others) ? saved.others : [];
+  /* The order the operator had: saved sessions first in their order, then the plain terminals in theirs, then anything new. */
+  const rank = (m) => {
+    const sid = under[m.id] && under[m.id].id;
+    const i = sid ? sessions.findIndex((x) => x.sessionId === sid) : -1;
+    if (i >= 0) return i;
+    const j = others.findIndex((o) => sameTerm(o, m));
+    return j >= 0 ? sessions.length + j : sessions.length + others.length + m.id;
+  };
+  tgPruneHold++;
+  try {
+    for (const m of [...live].sort((a, b) => rank(a) - rank(b))) {
+      const u = under[m.id];
+      const s = u && u.id ? sessions.find((x) => x.sessionId === u.id) : null;
+      const o = s ? null : others.find((x) => sameTerm(x, m));
+      try { mountLivePane(m, s, o, u); } catch (e) { console.error('[recover] could not mount terminal', m.id, e); }
+    }
+    /* What the last page had that was not a running terminal: a session that was only a placeholder comes back as one
+       (no process, as before), and the file tabs reopen. */
+    const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
+    for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
+  } finally { tgPruneHold--; }
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind === 'view') });
+  tgRepaint();
+  const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
+  setActive(back ? back[0] : live[0].id);
+  persistSessions();
+  toast(t('recover.done', { n: String(live.length) }));
+  return true;
+}
+
+/** Mount a tab on a terminal main already runs: createPane's sequence without the spawn and without the opening command
+ *  (the program is running). `s` is its saved session entry, `o` its saved plain-terminal entry, `u` main's answer for
+ *  the session under it — each may be missing. */
+function mountLivePane(m, s, o, u) {
+  const id = m.id;
+  const el = document.createElement('div');
+  el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(id, data));
+  const name = (s && s.name) || (o && o.name) || (u && u.name) || m.name || 'terminal';
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
+              isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
+  if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  if (s && s.manual) p.manualName = true;
+  const group = (s && s.group) || (o && o.group) || '';
+  if (group && tabGroups.has(group)) p.group = group;
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);
+  homePane(id, p, { fresh: false });
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  /* The modes the program turned on at its start (alternate screen, mouse, bracketed paste), then the last output it
+     printed: the tab shows the program's own screen at once, before the repaint below. */
+  if (m.modes) term.write(m.modes);
+  if (m.tail) term.write(m.tail);
+  fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  wireTermPane(id, p, { el, twrap, cwd: p.cwd });
+  /* A full-screen program repaints on a size change. Its size did not change (same window), so give it one: the terminal a
+     column narrower, then fitted back. Each step reaches the pty through term.onResize → pushPtyGeom, the one sender of a
+     resize. A plain shell just redraws its prompt. */
+  setTimeout(() => {
+    if (panes.get(id) !== p || p.exited || term.cols < 2) return;
+    term.resize(term.cols - 1, term.rows);
+    setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
+  }, 50);
+  paintRunning();
+  return id;
 }
 
 /* ── UNATTENDED MODE ───────────────────────────────────────────────────────────
@@ -16647,6 +16762,10 @@ function relocalize(loc) {
 applyLayout();
 applyPulseOrder();
 wirePanelCardDrag();   // drag a card's title to reorder the panel
+/* Before anything opens a tab: a page that came back after its process died mounts the terminals main kept running
+   (adoptLivePtys). At a normal launch main runs none and this resolves false at once. Not behind readiness: the terminals
+   exist whether or not Setup is finished. */
+liveAdoption = adoptLivePtys().catch((e) => { console.error('[recover] adopting running terminals failed', e); return false; });
 void initLocale().then(async () => {
   applyStaticI18n();       // re-resolve static HTML now that the real locale is loaded
   mountExplorerRefresh();  // …and re-assert the button, which an innerHTML wipe would have taken
