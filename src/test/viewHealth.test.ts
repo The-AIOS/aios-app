@@ -84,6 +84,12 @@ test('spawn and resume wait for the page before runImmediate opens their tab', (
   assert.match(bus, /function needsView\(req: BusRequest\): boolean \{\s*return \(req\.action === 'spawn' \|\| req\.action === 'resume'\)/);
 });
 
+test('a typed send held for a busy target retires at MAX_HOLD_MS, not the 24 h queue ceiling', () => {
+  const hold = bus.slice(bus.indexOf("if (decision.do === 'hold') {"), bus.indexOf("if (decision.do === 'hold') {") + 1600);
+  assert.match(hold, /firstTypedAt && Date\.now\(\) - firstTypedAt >= MAX_HOLD_MS/);
+  assert.match(hold, /markUndelivered\(/);
+});
+
 test('main takes readiness back when the page dies or reloads, and the page states it at the end of its script', () => {
   assert.match(main, /webContents\.on\('render-process-gone'[\s\S]{0,200}viewHealth\.markGone/);
   assert.match(main, /webContents\.on\('did-navigate', \(\) => viewHealth\.markGone/);

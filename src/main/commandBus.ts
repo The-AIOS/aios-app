@@ -821,6 +821,21 @@ async function runSend(
     if (decision.do === 'undeliverable') { markUndelivered(heldPath, req, decision.reason); return; }
     if (decision.do === 'hold') {
       if (!fs.existsSync(heldPath)) return;   // adopted or cleaned up elsewhere
+      /* Once typed, the hold is MAX_HOLD_MS, not the 24 h queue ceiling. The budget was checked only on the branches a
+         deliverable target reaches, so a target that stayed busy after a type that never landed held its request for as
+         long as it stayed busy, silently: measured over an hour against a session that works nearly without pause.
+         Same outcome decideAfterVerifyMiss gives a held, typed send: a late arrival first, then retire. */
+      if (firstTypedAt && Date.now() - firstTypedAt >= MAX_HOLD_MS) {
+        const late = target ? count(target.sessionId) : null;
+        if (late === null) { finishUnverifiable(); return; }
+        if (baseline !== undefined && verifyVerdict(baseline, late) !== 'pending') {
+          try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+          log(`delivered → '${req.name}' (verified late)`);
+          return;
+        }
+        markUndelivered(heldPath, req, `sent to '${req.name}' ${attempts}x; it has been busy since, and in ${Math.round((Date.now() - firstTypedAt) / 60000)} min the message never appeared in its transcript`);
+        return;
+      }
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
     }
