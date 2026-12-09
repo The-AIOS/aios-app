@@ -16693,6 +16693,10 @@ void initLocale().then(async () => {
 });
 
 window.__workbenchOk = true; // smoke gate 4
+/* Tell main this page can take the bus's requests (main/viewHealth.ts). Here, at the end of the script, because the intent handler
+   above exists by now, and because a script that threw before this line is a page that cannot take them. Until main hears it, a
+   send waits instead of being typed into nothing, and a spawn waits instead of being logged as opened. */
+try { window.glassShell.viewReady(); } catch { /* an older preload: the bus waits, then dead-letters with the reason */ }
 
 /* Esc stops the reply in front of you from anywhere in the window (0.14.0 round): the chat's own listener only hears it while
    the focus is inside the chat, and a click on a tab, a chip or the panel moved it out. Runs last, and only when nothing

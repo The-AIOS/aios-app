@@ -15,6 +15,7 @@ import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '../core/contrac
 import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
 import { normalizeVerb } from '../core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
+import { viewHealth, viewWaitMs, viewGoneReason } from './viewHealth';
 import { staleResumeName } from '../core/resumeTarget';
 import { trustBlockedReason } from '../core/trustPrompt';
 import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS } from '../core/supersede';
@@ -372,7 +373,8 @@ function retractPresence(): void {
 }
 
 function emit(win: BrowserWindow | undefined, kind: string, payload: Record<string, unknown>): void {
-  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+  /* Not to a page whose process died (viewHealth): it is dropped anyway, and Electron logs each such send. */
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isCrashed()) {
     win.webContents.send('shell:intent', { ...payload, kind })   // kind LAST: the routing key can never be shadowed by a payload field;
   }
 }
@@ -711,6 +713,35 @@ function releaseForSibling(heldPath: string, req: BusRequest, reason: string): b
 }
 
 /**
+ * Wait for the window's page before a step only the page can do (main/viewHealth.ts): typing a
+ * `send` into its tab, opening the tab of a spawn or a resume. True when the page is ready. False
+ * when it did not come back in time, or the request left the held file meanwhile. In that case the
+ * request is already handed to a sibling or dead-lettered with the reason, never dropped: what was
+ * dropped before was a request emitted into a page that no longer existed, then logged as done.
+ */
+async function waitForView(heldPath: string, req: BusRequest, verb: string): Promise<boolean> {
+  if (viewHealth.isReady()) return true;
+  const waitMs = viewWaitMs();
+  log(`holding ${verb} '${req.name}': the App's window cannot take it (${viewHealth.reason()}); waiting up to ${Math.round(waitMs / 1000)} s for it to come back`);
+  const back = await viewHealth.waitReady(waitMs);
+  if (!fs.existsSync(heldPath)) return false;   // adopted, superseded or removed meanwhile
+  if (back) { log(`${verb} '${req.name}': the App's window is back; going on`); return true; }
+  const why = viewGoneReason(verb, req.name, viewHealth.reason(), viewHealth.goneSince(), waitMs);
+  /* Handed back only when another surface is running and may take it. With none, a release just waits out the retire
+     TTL and then dead-letters as "no other surface took it", which loses the reason: so the dead letter is written now. */
+  if (req.surface !== MY_SURFACE && otherSurfaceRunning() && releaseForSibling(heldPath, req, why)) return false;
+  markUndelivered(heldPath, req, why);
+  return false;
+}
+
+/** Is a surface other than this one running (its presence record names a live pid)? */
+function otherSurfaceRunning(): boolean {
+  let names: string[] = [];
+  try { names = fs.readdirSync(path.join(os.homedir(), '.aios', 'surfaces')); } catch { return false; }
+  return names.some((f) => f.endsWith('.json') && f.slice(0, -5) !== MY_SURFACE && addresseeRunning(f.slice(0, -5), alive));
+}
+
+/**
  * `send` is the only verb its target's state can refuse, so it gets the full
  * hold → deliver → verify lifecycle. The file on disk IS the queue, so a crash mid-hold
  * leaves a recoverable artifact rather than a lost message.
@@ -900,6 +931,13 @@ async function runSend(
       if (!fs.existsSync(heldPath)) return;
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
+    }
+    /* The page types it (renderer sendByName). A page that is gone or still loading types nothing and answers nothing, and
+       the old path read that silence as "no information", spent all three attempts on it, and then held the request. So wait
+       for the page here, before an attempt is spent; nothing has been typed, so a sibling can still be handed it. */
+    if (!viewHealth.isReady()) {
+      if (!(await waitForView(heldPath, req, 'send'))) return;
+      continue;   // the target may have changed while the page was away: decide again from the top
     }
     attempts++;
     const firstTry = !firstTypedAt;
@@ -1382,8 +1420,20 @@ function consume(win: () => BrowserWindow | undefined, fsPath: string): void {
   const held0 = claim(fsPath);
   if (!held0) return;
   const held = { ...held0, req: withRealName(held0.req) };
-  if (held.req.action === 'send') void runSend(win, held.heldPath, held.req, held.at);
-  else runImmediate(win, held.heldPath, held.req, held.body);
+  if (held.req.action === 'send') { void runSend(win, held.heldPath, held.req, held.at); return; }
+  const go = (): void => runImmediate(win, held.heldPath, held.req, held.body);
+  /* A spawn or a resume opens its tab through the page (renderer `terminal`), and then the held file is removed and the
+     request logged as done. With the page gone or still loading, that tab never opened and nothing said so. Wait for
+     the page first; runImmediate decides everything else exactly as before once it is back. */
+  if (needsView(held.req) && !viewHealth.isReady()) void waitForView(held.heldPath, held.req, held.req.action).then((ok) => { if (ok) go(); });
+  else go();
+}
+
+/** The verbs whose work needs the page: a spawn and a resume open a tab there. A kill signals the session from here and
+ *  closes its tab only if there is a page to answer, so it never waits; a request with a field error is dead-lettered
+ *  by runImmediate at once, page or not. */
+function needsView(req: BusRequest): boolean {
+  return (req.action === 'spawn' || req.action === 'resume') && !req.fieldError;
 }
 
 /** Recover `.holding` files left by a crash — but never steal a live sibling's hold. */
