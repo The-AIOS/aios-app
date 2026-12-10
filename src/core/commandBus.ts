@@ -26,6 +26,7 @@ import { contract4Fields } from './contract4';
 import { normalizeVerb, type BusVerbResult } from './busVerbs';
 
 import { isSurface, type Surface } from './sendQueue';
+import { DELIVER_WHEN_TURN_IDLE } from './turnGate';
 
 /* 'unknown' is a PARSED verb the bus refuses, not a parse failure. Absent action still means
    'spawn' (contract-1 `{name, task}` back-compat), but a verb that was WRITTEN and not recognised
@@ -78,6 +79,10 @@ export interface BusRequest {
   /* #190: the colour a NEW group gets (one of GROUP_COLORS; 'red' reads as coral). Ignored when the group already
      exists, and an unknown value falls back to the next free colour: advisory, like `group`. */
   groupColor?: string;
+  /* send, App only: `"when-turn-idle"` types the message as soon as the session's TURN is idle, even while background
+     agents it started are still running (the registry calls such a session busy). Absent = wait until it is fully
+     idle, as always. Any other value is refused naming the field (core/turnGate). */
+  deliver?: typeof DELIVER_WHEN_TURN_IDLE;
 }
 
 /** The longest tab-group name, matching the group editor's own field (renderer tgEdit maxLength). */
@@ -222,7 +227,20 @@ export function parseRequest(raw: string): BusRequest | null {
     addDirs: j.addDirs === undefined || j.addDirs === null ? undefined : j.addDirs,
     ...contract4Of(j, action),
     ...groupOf(j, action),
+    ...deliverOf(j, action),
   };
+}
+
+/**
+ * `deliver`, read on a send only. The sender asked for a delivery mode, so a value this surface does not know is
+ * refused naming the field rather than delivered some other way: a typo'd mode must not quietly become a 24 h wait.
+ */
+function deliverOf(j: Record<string, unknown>, action: BusAction): Partial<BusRequest> {
+  if (action !== 'send' || j.deliver === undefined || j.deliver === null) return {};
+  const v = typeof j.deliver === 'string' ? j.deliver.trim().toLowerCase() : '';
+  if (v === DELIVER_WHEN_TURN_IDLE) return { deliver: DELIVER_WHEN_TURN_IDLE };
+  const value = typeof j.deliver === 'string' ? j.deliver : JSON.stringify(j.deliver);
+  return { fieldError: { field: 'deliver', value, reason: `deliver '${value}' is not a delivery mode this surface knows: the one mode is "${DELIVER_WHEN_TURN_IDLE}" (omit the field to wait until the session is fully idle). Not delivered another way instead` } };
 }
 
 /**
