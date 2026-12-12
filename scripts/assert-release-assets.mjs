@@ -47,7 +47,7 @@ if (!fs.existsSync(mod)) {
   console.error('assert-release-assets: ✗ out/core/releaseAssets.js not found — run `npm run compile` first');
   process.exit(1);
 }
-const { assertReleaseAssets, FEEDS } = await import(`file://${mod}`);
+const { assertReleaseAssets, FEEDS, macArchsFromBuild } = await import(`file://${mod}`);
 
 const feed = FEEDS[platform];
 if (!feed) {
@@ -102,9 +102,11 @@ if (local) {
   }
 }
 
-const pkgVersion = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const pkgVersion = pkg.version;
 const result = assertReleaseAssets({
   platform, tag, pkgVersion,
+  macArchs: macArchsFromBuild(pkg),
   manifestText: fs.readFileSync(manifestPath, 'utf8'),
   assets,
   where: local ? 'present in dist/' : 'attached to the release',

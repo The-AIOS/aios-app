@@ -12,7 +12,9 @@ import { identityNamesIn } from '../core/sessionName';
 import { identityRowsIn, choosePrimaryIdentity, type IdentityRow } from '../core/primaryIdentity';
 import { routineRows, type RoutineRow } from '../core/routineHealth';
 import { runDir, writePrivateFile } from './privateRun';
+import { SETUP_EXECUTION_POLICY, SIGNED_SETUP_SCRIPTS, authenticodeSnippet, parseAuthenticode, setupSignatureVerdict, setupPolicyBlocks, type SetupSignatureVerdict } from '../core/setupSignature';
 import * as fs from 'fs';
+import * as crypto from 'crypto';
 import * as os from 'os';
 import {
   CLAUDE_KEYS, BUILTIN_OUTPUT_STYLES, readStore, writeStore, readValue, coerce, setAt, isSet, seedableKeys,
@@ -20,10 +22,12 @@ import {
 import type { CaffeinateMode } from '../core/caffeinate';
 import * as path from 'path';
 import { execFile, execFileSync } from 'child_process';
-import { resolveBash } from './resolveBash';
+import { resolveBash, resolveBashAsync } from './resolveBash';
+import { windowsPowerShell, windowsWhere } from '../core/windowsTools';
 import { modelLabel as coreModelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
+import { bashLookup } from '../core/bashResolve';
 import { parseAvailability, rowsFromUserMd, canSwitchTo, rowLabel, nextDestination, type AccountRow } from '../core/accounts';
-import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
+import { readSwapRule, swapOffer, readRotationSetting, readRotationAnswer, rotationSetArgs, rotationShown, type RotationShown, type SwapRule, type SwapOffer, type RotationSetting, type RotationChange } from './swapOffer';
 import { parseFrontmatter } from '../core/frontmatter';
 import { ttlMemo } from '../core/memo';
 import { backgroundScan } from '../core/backgroundScan';
@@ -729,7 +733,7 @@ function isAlive(pid: number): boolean {
  * read returns '' (no table yet), which every caller already treats as "nothing known".
  */
 const winScanOnce = (): Promise<string> => new Promise<string>((res, rej) => {
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command',
     'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize/1024))" }'],
   { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
   (err, out) => (err ? rej(err) : res(String(out))));
@@ -1441,14 +1445,17 @@ export function swapOfferNow(fiveHour: number, sevenDay: number): SwapOffer & { 
 /* The stored rotation setting (#430), from the same answer as the rows. null: the framework does not send it, and so has
    no `rotation` command to send it to either. */
 let rotationCache: RotationSetting | null = null;
+/* What Settings shows (#293): the setting, or why there is none. Follows rotationCache; a failed ask after a good one keeps
+   the good one, as the cache does. */
+let rotationView: RotationShown = { state: 'unread' };
 /* Bumped by every write to the setting. An `--availability` answer started before a write is older than it and must not put
    the old numbers back into the caches (review: the swap button would then follow the old threshold for up to a minute). */
 let rotationEpoch = 0;
 
-/** The rotation setting in force, asked fresh, or null when this framework has none. */
-export async function rotationSetting(): Promise<RotationSetting | null> {
-  await anthropicAccounts().catch(() => undefined);
-  return rotationCache;
+/** The rotation setting in force, asked fresh, or why there is none (#293). */
+export async function rotationSetting(): Promise<RotationShown> {
+  await anthropicAccounts().catch(() => { if (!rotationCache) rotationView = { state: 'unread' }; });
+  return rotationView;
 }
 
 /** Change the rotation setting through the framework's own command; the App writes nothing itself. */
@@ -1460,7 +1467,7 @@ export async function setRotation(change: RotationChange): Promise<{ ok: boolean
   if (!ans.ok) { console.warn('[rotation] rotation --set failed:', ans.message); return { ok: false, setting: rotationCache, message: ans.message }; }
   const next = readRotationAnswer(ans.out);
   rotationEpoch++;
-  if (next) rotationCache = next;
+  if (next) { rotationCache = next; rotationView = next; }
   swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
   return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
 }
@@ -1478,13 +1485,14 @@ export async function anthropicAccounts(): Promise<AccountsAnswer> {
     const ans = await runIdentity(['switch', '--availability']);
     rows = ans.ok ? parseAvailability(ans.out) : null;
     /* A malformed list must be seen. It never falls back to USER.md, which may be older. */
-    if (!rows) { error = ans.message || 'unreadable answer'; rows = []; }
+    if (!rows) { error = ans.message || 'unreadable answer'; rows = []; if (!rotationCache) rotationView = { state: 'unread' }; }
     /* A failed ask keeps the last good answer for the running card: a hiccup must not hide the button. */
-    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); }
+    else if (epoch === rotationEpoch) { swapCache = { rows, rule: readSwapRule(ans.out), at: Date.now() }; rotationCache = readRotationSetting(ans.out); rotationView = rotationShown(ans.out); }
   } else {
     try { rows = rowsFromUserMd(fs.readFileSync(path.join(r, 'USER.md'), 'utf8'), active); } catch { rows = []; }
     swapCache = { rows, rule: null, at: Date.now() };   // an older framework: no thresholds to read
     rotationCache = null;
+    rotationView = { state: 'update' };
   }
   return {
     error,
@@ -1634,7 +1642,7 @@ export function gitBin(): string {
   if (GIT_BIN) return GIT_BIN;
   let pathHit: string | undefined;
   try {
-    pathHit = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['git'],
+    pathHit = execFileSync(process.platform === 'win32' ? windowsWhere(process.env) : 'which', ['git'],
       { encoding: 'utf8', windowsHide: true, timeout: 3000 }).split('\n')[0].trim() || undefined;
   } catch { /* nothing on PATH */ }
   GIT_BIN = pickGit({
@@ -2107,7 +2115,7 @@ async function zshOut(snippet: string, flags = '-lc'): Promise<string | null> {
 /** Run a snippet through PowerShell — the Windows counterpart of zshOnce. */
 function psOnce(snippet: string): Promise<string | null> {
   return new Promise((res) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
       (err, out) => res(err ? null : String(out).trim() || null));
   });
 }
@@ -2127,7 +2135,7 @@ function psProfileOnce(snippet: string): Promise<string | null> {
      terminal opened on "running scripts is disabled on this system". A probe that bypasses the
      policy the real terminal runs under measures a machine that does not exist. */
   return new Promise((res) => {
-    execFile('powershell.exe', ['-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
+    execFile(windowsPowerShell(process.env), ['-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 },
       (err, out) => res(err ? null : String(out).trim() || null));
   });
 }
@@ -2150,7 +2158,7 @@ export function psPolicyProbe(): Promise<PsPolicy | null> {
     '"POLICY=$e|MANAGED=$m|CLAUDE=$c"',
   ].join('; ');
   const p = new Promise<PsPolicy | null>((res) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 }, (err, out) => {
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', snippet], { windowsHide: true, timeout: 8000 }, (err, out) => {
       if (err) return res(null);
       const m = /POLICY=([^|]*)\|MANAGED=(\d*)\|CLAUDE=(.*)/.exec(String(out));
       if (!m) return res(null);
@@ -2213,6 +2221,8 @@ async function cmdCheck(cmd: string): Promise<string | null> {
 /** How a PowerShell repair script is invoked, verbatim — shown to the operator, and run as-is.
  *  psq, not shq: this string is handed to PowerShell, where the POSIX quote idiom is malformed. */
 const psRunHint = (script: string): string => `powershell -NoProfile -ExecutionPolicy Bypass -File ${psq(script)}`;
+/** The App's own two setup scripts (#265): signed and checked by the App before this runs, so never Bypass. */
+const psSetupRun = (script: string): string => `powershell -NoProfile -ExecutionPolicy ${SETUP_EXECUTION_POLICY} -File ${psq(script)}`;
 
 /** Run a repair script headless (bash, generous timeout, output discarded). */
 function runScript(script: string, cwd?: string): Promise<void> {
@@ -2221,8 +2231,8 @@ function runScript(script: string, cwd?: string): Promise<void> {
        framework's own installers are unsigned, and the default policy would refuse them. `.sh`
        keeps the POSIX path exactly; on win32 a `.sh` never reaches here (see repairScript). */
     const isPs = process.platform === 'win32' && /\.ps1$/i.test(script);
-    const bin = isPs ? 'powershell.exe' : 'bash';
-    const args = isPs ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];
+    const bin = isPs ? windowsPowerShell(process.env) : 'bash';
+    const args = isPs ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];   // the framework's own scripts, not the App's (#265 covers the App's two)
     execFile(bin, args, { windowsHide: true, timeout: 120000, cwd }, (err, stdout, stderr) =>
       (err ? reject(Object.assign(err, { output: `${String(stdout || '')}\n${String(stderr || '')}` })) : resolve()));
   });
@@ -2260,7 +2270,7 @@ function runClaude(args: string[], cwd?: string): Promise<void> {
   const bin = loc.bin || shellSettings().claudeCmd;
   if (process.platform === 'win32' && !/\.exe$/i.test(bin)) {
     const line = `& ${psq(bin)} ${args.map(psq).join(' ')}; exit $LASTEXITCODE`;
-    return execFileP('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line], cwd, 180000);
+    return execFileP(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', line], cwd, 180000);
   }
   return execFileP(bin, args, cwd, 180000);
 }
@@ -2920,6 +2930,7 @@ function doctorChecks(): DoctorCheck[] {
  * which is the sentence an operator can actually act on.
  */
 export async function setupChecks(): Promise<CheckResult[]> {
+  warmSetupSignatures();   // #265: the repair buttons below find the verdicts kept
   const all = await Promise.all(doctorChecks().map((c) => c.run()));
   /* A PASS that cannot be trusted is downgraded BEFORE anything reads it. `account` answers from
      the credential file alone, so with Claude missing or off PATH it reported "signed in" and the
@@ -2963,10 +2974,10 @@ const CHECK_TOOL: Readonly<Record<string, InstallableTool>> = {
 
 /** Run one ladder in PLAN mode. Never mutates; failure is silent and simply yields no plan. */
 export async function toolPlan(tool: InstallableTool): Promise<ToolPlan | undefined> {
-  const script = setupScriptPath(process.platform === 'win32' ? 'install-tool.ps1' : 'install-tool.sh');
+  const script = process.platform === 'win32' ? await trustedSetupScriptAsync('install-tool.ps1') : setupScriptPath('install-tool.sh');
   if (!script) return undefined;
   const [bin, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Tool', tool, '-Plan']]
+    ? [windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', SETUP_EXECUTION_POLICY, '-File', script, '-Tool', tool, '-Plan']]
     : ['bash', [script, tool, '--plan']];
   return new Promise((resolve) => {
     execFile(bin, args, { windowsHide: true, timeout: 20000 }, (err, stdout) => {
@@ -3403,22 +3414,22 @@ export function rankPinnedModel(pinned: string): PinRank {
 const FW_LADDER_MAX_AGE_MS = 5 * 60_000;
 let fwLadder: { models: { label: string; value: string }[]; at: number } = { models: [], at: 0 };
 let fwLadderAsking = false;
-/* Found once per run: on Windows resolveBash() asks `where bash` synchronously, and the picker never waits on that
-   twice (from the review). A bash installed later is found after a restart. */
-let ladderBash: string | null | undefined;
+/* #289: found once per run, asked again while not found (Setup installs Git Bash while the App runs). The lookup is
+   asynchronous, so the picker never waits on Windows' `where bash`. */
+const ladderBash = bashLookup(resolveBashAsync);
 function refreshFrameworkLadder(): void {
   if (fwLadderAsking || Date.now() - fwLadder.at < FW_LADDER_MAX_AGE_MS) return;
   const root = frameworkRoot();
-  if (ladderBash === undefined) ladderBash = resolveBash();
-  const bash = ladderBash;
   const rel = root ? findHook('resolve-tier', (r) => fs.existsSync(path.join(root, r))) : undefined;
   /* Every failure keeps what the menu already shows (ladderAfterRefresh); nothing here empties it. */
-  if (!root || !bash || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+  if (!root || !rel) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
   fwLadderAsking = true;
   const hook = path.join(root, rel);
-  const run = (args: string[]) => new Promise<string | null>((res) =>
-    execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
   void (async () => {
+    const bash = await ladderBash();
+    if (!bash) { fwLadder = { models: fwLadder.models, at: Date.now() }; return; }
+    const run = (args: string[]) => new Promise<string | null>((res) =>
+      execFile(bash, [hook, ...args], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out))));
     const list = await run(['--list']);
     const judgment = list === null ? null : await run(['--launch-model', 'judgment']);
     fwLadder = { models: ladderAfterRefresh(fwLadder.models, list, judgment), at: Date.now() };
@@ -3667,7 +3678,8 @@ export function setClaudeConfig(key: ClaudeConfigKey, value: unknown): void {
  * empty `~/aios` still reports `framework: false` from readiness (it has no `CLAUDE.md`), so Setup
  * correctly stays open.
  */
-export type SetupCwdPlan = { dir: string } | { refused: string };
+/** `partialClone`: the folder holds an interrupted clone of the framework (#290), so the setup session continues it. */
+export type SetupCwdPlan = { dir: string; partialClone?: true } | { refused: string };
 
 /**
  * Where Setup runs, decided before anything is created (#208). Two guards:
@@ -3693,19 +3705,22 @@ export function planSetupCwd(o: {
   if (!o.isDir(target) || o.entries(target) === 0) return { dir: target };
   const isFramework = o.exists(path.join(target, 'CLAUDE.md'))
     && (o.exists(path.join(target, 'hooks', 'context', 'whoami')) || o.exists(path.join(target, '.claude-plugin', 'marketplace.json')));
-  return isFramework || partialFrameworkClone(target, o) ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
+  if (isFramework) return { dir: target };
+  const leftover = setupLeftover(target, o);
+  if (leftover === 'clone') return { dir: target, partialClone: true };
+  return leftover === 'claude' ? { dir: target } : { refused: t('setup.refusedVault', { dir: target }) };
 }
 
 /* #208, from the review: an interrupted first Setup must not leave a folder that refuses the retry. Two leftovers are
    Setup's own and safe to resume in: a clone of the framework that stopped before its files arrived (a `.git` whose
    origin is The-AIOS/aios), and a folder holding only `.claude/` (an "allow always" answered before the clone). */
-function partialFrameworkClone(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): boolean {
-  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return true;
+function setupLeftover(target: string, o: { readText?: (p: string) => string | undefined; names?: (p: string) => string[] }): 'clone' | 'claude' | undefined {
+  if (isFrameworkRemote(originUrl(o.readText?.(path.join(target, '.git', 'config')) ?? ''))) return 'clone';
   const names = o.names?.(target) ?? [];
-  return names.length > 0 && names.every((n) => n === '.claude');
+  return names.length > 0 && names.every((n) => n === '.claude') ? 'claude' : undefined;
 }
 
-export function prepareSetupCwd(): string | { refused: string } {
+export function prepareSetupCwd(): { dir: string; partialClone: boolean } | { refused: string } {
   const plan = planSetupCwd({
     configured: storedFrameworkPath() || process.env.GLASS_FRAMEWORK_PATH, home: os.homedir(),
     isDir: (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } },
@@ -3719,7 +3734,7 @@ export function prepareSetupCwd(): string | { refused: string } {
   let real = plan.dir;
   try { real = fs.realpathSync(plan.dir); } catch { /* the literal path is the best we have */ }
   trustDirForClaude(real);
-  return real;
+  return { dir: real, partialClone: plan.partialClone === true };
 }
 
 export function trustDirForClaude(dir: string): void {
@@ -3946,7 +3961,7 @@ fi
  * needs a win32 branch that runs this string as-is. Out of scope here (renderer/ is not this
  * change's to touch), so the Windows button stays wired only once that lands.
  */
-const phase1Invocation = (p: string): string => (process.platform === 'win32' ? psRunHint(p) : p);
+const phase1Invocation = (p: string): string => (process.platform === 'win32' ? psSetupRun(p) : p);
 
 /**
  * A script from scripts/setup/ as a REAL path on disk, or '' when this build does not carry it.
@@ -3986,10 +4001,71 @@ function setupScriptPath(file: string): string {
   } catch { return ''; }
 }
 
-export function phase1Script(): string {
-  // Windows runs the PowerShell provisioner; everything else keeps the bash one.
-  const p = setupScriptPath(process.platform === 'win32' ? 'phase1-prerequisites.ps1' : 'phase1-prerequisites.sh');
-  return p ? phase1Invocation(p) : '';
+/**
+ * The phase-1 command, or why Setup will not run it. Windows runs the PowerShell provisioner only when it and the
+ * install-tool script beside it carry our signature (#265), and not when a group policy leaves PowerShell no way to
+ * run a script at all; everything else keeps the bash one. `refused` is a sentence for the operator.
+ */
+/* ── #265: the App's own setup scripts run only with OUR signature ──
+   Windows is asked (Get-AuthenticodeSignature) about the very file that will run: Valid AND the pinned thumbprint
+   (core/setupSignature). The verdict is kept per file until its bytes change (sha256 in the key, not only size and
+   mtime, which a writer can keep), so a doctor run asks once and an edited or replaced file is asked again. A refusal is said in words (lastSetupRefusal) and the file is never run. */
+const setupSigCache = new Map<string, { key: string; v: SetupSignatureVerdict }>();
+let lastSetupRefusal = '';
+function sigKey(p: string): string {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); } catch { return ''; }
+}
+function noteVerdict(file: string, p: string, key: string, v: SetupSignatureVerdict): string {
+  if (v !== 'unknown' && key) setupSigCache.set(p, { key, v });
+  if (v === 'ok') return p;
+  lastSetupRefusal = t(`setup.scriptRefused.${v}`, { file });
+  console.warn(`[setup] ${file} not run: ${v}`);
+  return '';
+}
+const isSignedSetupScript = (file: string): boolean => process.platform === 'win32' && (SIGNED_SETUP_SCRIPTS as readonly string[]).includes(file);
+/** The path to run, or '' (with lastSetupRefusal set) when Windows does not vouch for it. Async: a PowerShell start. */
+async function trustedSetupScriptAsync(file: string): Promise<string> {
+  const p = setupScriptPath(file);
+  if (!p || !isSignedSetupScript(file)) return p;
+  const key = sigKey(p);
+  const hit = setupSigCache.get(p);
+  if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
+  const out = await new Promise<string | null>((res) => {
+    execFile(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { windowsHide: true, timeout: 20000 },
+      (err, o) => res(err ? null : String(o)));
+  });
+  return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
+}
+/** The same, for the synchronous command builders (installToolCmd): the doctor run has usually asked already, so this
+ *  reads the kept verdict; only a cold cache starts PowerShell here, once, hidden. */
+function trustedSetupScript(file: string): string {
+  const p = setupScriptPath(file);
+  if (!p || !isSignedSetupScript(file)) return p;
+  const key = sigKey(p);
+  const hit = setupSigCache.get(p);
+  if (hit && key && hit.key === key) return noteVerdict(file, p, key, hit.v);
+  let out: string | null = null;
+  try { out = execFileSync(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command', authenticodeSnippet(p)], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { out = null; }
+  return noteVerdict(file, p, key, setupSignatureVerdict(parseAuthenticode(out)));
+}
+/** Ask about both scripts in the background, so the command builders find the verdicts kept. */
+export function warmSetupSignatures(): void {
+  if (process.platform !== 'win32') return;
+  for (const f of SIGNED_SETUP_SCRIPTS) void trustedSetupScriptAsync(f);
+}
+
+export async function phase1Script(): Promise<string | { refused: string }> {
+  if (process.platform !== 'win32') {
+    const p = setupScriptPath('phase1-prerequisites.sh');
+    return p ? phase1Invocation(p) : '';
+  }
+  const pol = await psPolicyProbe();
+  if (pol && setupPolicyBlocks(pol.policy, pol.managed)) return { refused: t('setup.scriptPolicyManaged') };
+  const p = await trustedSetupScriptAsync('phase1-prerequisites.ps1');
+  if (!p) return lastSetupRefusal ? { refused: lastSetupRefusal } : '';
+  const tool = await trustedSetupScriptAsync('install-tool.ps1');   // phase 1 runs it from the same folder
+  if (!tool) return lastSetupRefusal ? { refused: lastSetupRefusal } : '';
+  return phase1Invocation(p);
 }
 
 /** The tools the installer ladder knows how to install. */
@@ -4014,8 +4090,8 @@ export type InstallableTool = 'gh' | 'git' | 'node' | 'uv' | 'python' | 'obsidia
  */
 export function installToolCmd(tool: InstallableTool, then?: string): string | undefined {
   if (process.platform === 'win32') {
-    const script = setupScriptPath('install-tool.ps1');
-    return script ? `${psRunHint(script)} -Tool ${tool}${then ? ` -Then ${psq(then)}` : ''}` : undefined;
+    const script = trustedSetupScript('install-tool.ps1');   // #265: refused unless Windows says it is ours
+    return script ? `${psSetupRun(script)} -Tool ${tool}${then ? ` -Then ${psq(then)}` : ''}` : undefined;
   }
   const script = setupScriptPath('install-tool.sh');
   return script ? `bash ${shq(script)} ${tool}${then ? ` --then ${shq(then)}` : ''}` : undefined;
@@ -4026,7 +4102,7 @@ export function installToolCmd(tool: InstallableTool, then?: string): string | u
 function operatorShell(): string {
   // Windows has no $SHELL, and %ComSpec% is cmd.exe — which none of the probes above speak.
   // PowerShell is both what this app's panes launch and what every Windows branch here assumes.
-  if (process.platform === 'win32') return 'powershell.exe';
+  if (process.platform === 'win32') return windowsPowerShell(process.env);
   const sh = process.env.SHELL;
   return sh && fs.existsSync(sh) ? sh : probeShell();
 }
@@ -4115,7 +4191,7 @@ function pathFixSnippet(): string {
  */
 const winPersistedPath = ttlMemo((): string[] => {
   try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    const out = execFileSync(windowsPowerShell(process.env), ['-NoProfile', '-NonInteractive', '-Command',
       "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"],
     { encoding: 'utf8', windowsHide: true, timeout: 6000, stdio: ['ignore', 'pipe', 'ignore'] });
     const dirs = out.split(';').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);

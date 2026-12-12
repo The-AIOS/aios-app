@@ -1,6 +1,7 @@
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import { pickBash, gitBashCandidates } from '../core/bashResolve';
+import { windowsWhere } from '../core/windowsTools';
 
 /**
  * Where is a `bash` this process can actually run? (canonical issue #116)
@@ -29,13 +30,29 @@ export function resolveBash(): string | null {
   let pathHit: string | undefined;
   if (process.platform === 'win32') {
     try {
-      pathHit = execFileSync('where', ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true })
-        .split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-        /* The first hit that is not WSL's launcher (review, 0.14.0): with WSL ahead on PATH, a Git Bash installed somewhere
-           pickBash does not know (scoop, a custom folder) came second and was never seen. */
-        .find((l) => !/\\system32\\bash\.exe$/i.test(l));
+      pathHit = firstPathHit(execFileSync(windowsWhere(process.env), ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true }));
     } catch { /* not on PATH — pickBash falls through to the Git for Windows locations */ }
   }
+  return pickFrom(pathHit);
+}
+
+/** The same lookup without blocking: `where bash` runs as a child the main process does not wait on (#289). */
+export function resolveBashAsync(): Promise<string | null> {
+  if (process.platform !== 'win32') return Promise.resolve(pickFrom(undefined));
+  return new Promise((res) => {
+    execFile(windowsWhere(process.env), ['bash'], { encoding: 'utf8', timeout: 5_000, windowsHide: true },
+      (err, out) => res(pickFrom(err ? undefined : firstPathHit(String(out)))));
+  });
+}
+
+function firstPathHit(out: string): string | undefined {
+  return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    /* The first hit that is not WSL's launcher (review, 0.14.0): with WSL ahead on PATH, a Git Bash installed somewhere
+       pickBash does not know (scoop, a custom folder) came second and was never seen. */
+    .find((l) => !/\\system32\\bash\.exe$/i.test(l));
+}
+
+function pickFrom(pathHit: string | undefined): string | null {
   return pickBash(process.platform, {
     shell: process.env.SHELL,
     pathHit,

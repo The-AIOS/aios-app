@@ -989,7 +989,7 @@ function renderPulse(msg) {
     window.glassShell.paneSessions([...panes.values()].map((p) => p.sessionId).filter(Boolean));
   }   // #24.2b tab state, on the same 2s pulse
   else if (msg.type === 'month') renderPulseMonth(msg.data);
-  else if (msg.type === 'updateStatus') renderPulseUpdate(msg);
+  else if (msg.type === 'updateStatus') { renderPulseUpdate(msg); rotationOnFramework(msg.framework); }   // #293
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
@@ -4206,6 +4206,7 @@ function setActive(id) {
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
   if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
      rather than collapsing the split. Collapsing would make every tab click destroy the
@@ -4298,7 +4299,7 @@ function ensureActive(z) {
    mid-download would fail, so the button is disabled rather than offering something that
    cannot work. The click handler is attached once at creation and re-checks state, because a
    disabled attribute alone is a style, not a guarantee. */
-function showUpdatePill(version, state = 'ready', pct = null) {
+function showUpdatePill(version, state = 'ready', pct = null, unchecked = false) {
   const acts = document.getElementById('dragacts');
   if (!acts) return;
   let pill = document.getElementById('updPill');
@@ -4342,7 +4343,8 @@ function showUpdatePill(version, state = 'ready', pct = null) {
   pill.disabled = downloading;
   if (state === 'offer') {
     pill.textContent = t('update.pillOffer');
-    pill.title = t('update.tipOffer', { version: version || '' });
+    /* #318: on Windows an installer whose signature nobody could check is offered from its release page, not installed. */
+    pill.title = t(unchecked ? 'update.tipUnchecked' : 'update.tipOffer', { version: version || '' });
   } else if (downloading) {
     /* A percentage only appears once electron-updater reports one. Rendering "0%" before the
        first progress event would claim precision we do not have, and a download that stalls at
@@ -4428,7 +4430,7 @@ if (window.glassShell.onUpdater) {
       tellUpdaterUnattended();
     }
     else if (channel === 'available') showUpdatePill((payload || {}).version, 'downloading');
-    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer');
+    else if (channel === 'offer') showUpdatePill((payload || {}).version, 'offer', null, (payload || {}).unchecked === true);
     else if (channel === 'progress') {
       /* Progress can arrive without a version in the payload, and it must not blank the one
          'available' already gave us — the tooltip names the version being fetched. */
@@ -4765,7 +4767,12 @@ function dropPathsInto(id, p, paths) {
   if (p && p.view === 'chat' && p.chatSkin && p.chatSkin.input) { chatSkinInsertPaths(p.chatSkin, paths); return; }
   if (untypable(...paths)) return;   // a file name can hold a control character; quoting does not stop it
   noteOperatorKeys(p, 'drop');   // #81: a dropped path is a draft
-  window.glassShell.ptyWrite(id, paths.map(xQuote).join(' ') + ' ');
+  const text = paths.map(xQuote).join(' ') + ' ';
+  /* AS A PASTE (#292), through the terminal's own paste: when the program has turned bracketed paste on (Claude Code,
+     zsh, bash 5.1+), xterm wraps it in ESC[200~ … ESC[201~, so the program reads pasted text and never keys it binds.
+     term.paste() reaches the pty through onData, the same path as typing. */
+  if (p && p.term && typeof p.term.paste === 'function') p.term.paste(text);
+  else window.glassShell.ptyWrite(id, text);
 }
 function attachPaneDropTarget(p, id) {
   /* mousedown, not click: it fires before focus moves into xterm's textarea, so the marks update
@@ -5329,12 +5336,23 @@ function closePane(id) {
   paintZoneView();   // the last Claude pane in the main pane takes its switch with it
 }
 
+/* #317: the address a browser tab is saved and reopened with: an absolute http(s) URL, else ''. The same rule the
+   New tab menu applies when it opens one, so a restart never brings back anything else (file:, javascript:, data:). */
+function browserRestoreUrl(u) {
+  const s = String(u || '').trim();
+  if (!/^https?:\/\//i.test(s) || s.length > 4096) return '';
+  try { const x = new URL(s); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; }
+}
+
 // In-app browser pane (#14): open a URL in a tab (Electron <webview>) instead of
 // the external browser — the Manual + any operator-opened URL. Modeled on the view
 // pane; kind 'browser' so closePane skips ptyKill. Isolated persistent partition.
-function openBrowserPane(url, label) {
+/* `background` (#317, a restart reopening the tab): the tab is placed without taking focus, and its page loads only
+   when the tab is first opened (setActive wakes it), like a restored session, so a restart never fires a burst of
+   page loads. Returns the pane id. */
+function openBrowserPane(url, label, { background = false } = {}) {
   for (const [id, pane] of panes) {
-    if (pane.kind === 'browser' && pane.url === url) { setActive(id); return; }
+    if (pane.kind === 'browser' && pane.url === url) { if (!background) setActive(id); return id; }
   }
   const id = 'b' + (++viewSeq);
   const el = document.createElement('div');
@@ -5348,17 +5366,26 @@ function openBrowserPane(url, label) {
   acts.appendChild(ext); head.appendChild(acts);
   const body = document.createElement('div'); body.className = 'vbody';
   const wv = document.createElement('webview');
-  wv.setAttribute('src', url);
+  if (!background) wv.setAttribute('src', url);
   wv.setAttribute('partition', 'persist:aios-browser');
   wv.style.cssText = 'flex:1;width:100%;height:100%;border:0;';
   body.appendChild(wv);
   el.append(head, body);
   const tab = makeTab(id, label || 'browser', 'html');
   const paneObj = { kind: 'browser', name: label || 'browser', el, tab, url };
+  /* #317: the page the tab shows NOW, so a restart reopens where the operator was: its last URL, never its history. */
+  const follow = (e) => {
+    const at = e && e.isMainFrame !== false ? browserRestoreUrl(e.url) : '';
+    if (at && at !== paneObj.at) { paneObj.at = at; persistSessions(); }
+  };
+  wv.addEventListener('did-navigate', follow);
+  wv.addEventListener('did-navigate-in-page', follow);
+  if (background) paneObj.wake = () => { paneObj.wake = null; wv.setAttribute('src', url); };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
-  homePane(id, paneObj, { fresh: true });
-  setActive(id);
+  homePane(id, paneObj, { fresh: !background });
+  if (!background) setActive(id);
+  return id;
 }
 
 /* Re-flow xterm AND tell the pty its new size. Fitting without resizing the pty leaves the
@@ -6147,6 +6174,20 @@ function resumeAsTabs(picked) {
    ENDED (its pty exited) is left out; one the operator CLOSED leaves the list with its tab. */
 /* (state declared beside `panes` — see the note there) */
 
+/* #317: the App's own pages a restart reopens, each through the opener the menu uses. Home and What's New are not
+   here: they open on their own. Anything else answers null and is never saved. */
+function restorablePage(path) {
+  switch (path) {
+    case '::settings': return openSettingsTab;
+    case '::setup': return openSetupTab;
+    case '::plugins': return openPluginsTab;
+    case '::designer': return openDesignerTab;
+    case '::shortcuts': return openShortcutsTab;
+    case '::nextsteps': return openNextStepsTab;
+    default: return null;
+  }
+}
+
 function sessionsSnapshot() {
   const sessions = [];
   for (const z of ['main', 'term']) {
@@ -6172,7 +6213,11 @@ function sessionsSnapshot() {
       if (!p || p.sessionId) continue;
       const group = tgOf(id) ? { group: tgOf(id) } : {};
       if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
-      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // '::home' and the like open on their own
+      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });
+      /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
+         not saved: they open on their own (What's New once per version). */
+      else if (p.kind === 'browser') { const url = browserRestoreUrl(p.at || p.url); if (url) others.push({ kind: 'browser', url, name: String(p.name || '').slice(0, 80), ...group }); }
+      else if (p.kind === 'view' && restorablePage(p.path)) others.push({ kind: 'page', path: p.path, ...group });
     }
   }
   const groups = [...new Set([...sessions, ...others].map((x) => x.group).filter(Boolean))]
@@ -6329,6 +6374,17 @@ async function restoreOthers(saved) {
         await openViewer(o.path);
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
+      } else if (o && o.kind === 'browser' && browserRestoreUrl(o.url)) {
+        /* #317: placed without focus; the page loads when the tab is first opened. */
+        const url = browserRestoreUrl(o.url);
+        id = openBrowserPane(url, String(o.name || '').slice(0, 80) || url.replace(/^https?:\/\//, '').split('/')[0], { background: true });
+      } else if (o && o.kind === 'page' && restorablePage(o.path)) {
+        /* #317: the App's own page, through the opener the menu uses; the focus stays where it was. */
+        const snap = snapshotFocus();
+        restorablePage(o.path)();
+        const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
+        id = hit ? hit[0] : null;
+        restoreFocus(snap, id);
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
@@ -6928,6 +6984,7 @@ async function openViewer(p) {
 
   paint();
   setActive(id);
+  persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
 /* Vault-note sanitizer. Same shape as chatSanitize (inert <template>, walk, rebuild), but a looser
@@ -7215,7 +7272,10 @@ function droppedPaths(ev) {
   const files = [...(dt.files || [])].map((f) => window.glassShell.pathForFile(f)).filter(Boolean);
   if (files.length) return Object.assign(tag(files, 'files'), { files: [...dt.files] });
   // Last resort: a URI list, which some sources give instead of File objects.
-  const list = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+  /* text/plain only beside a file (#292): Finder and Explorer put the file's URL there too, while text/plain ALONE is a
+     selection dragged from a browser or another app, which is not a path and is never typed into a session. */
+  const plainOk = [...(dt.types || [])].includes('Files');
+  const list = dt.getData('text/uri-list') || (plainOk ? dt.getData('text/plain') : '') || '';
   return tag(list.split(/\r?\n/).map((u) => u.trim()).filter((u) => u && !u.startsWith('#'))
     .map(fileUrlToPath), 'text');
 }
@@ -7273,7 +7333,9 @@ function attachDropZone(elm, onPath, opts = {}) {
      called preventDefault, and the browser rejected the drop: the zone lit up (that comes
      from the window-level dragenter) but nothing ever happened when you released.
      My synthetic test missed it because a hand-made dataTransfer has no protected mode. */
-  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'text/plain', 'Files'];
+  /* No 'text/plain' (#292): on its own it is a text selection, not a file. A file drag that also carries it is accepted
+     through 'Files' or our own type; droppedPaths reads text/plain only then. */
+  const DROP_TYPES = ['application/x-aios-path', 'text/uri-list', 'Files'];
   const ok = (ev) => {
     const types = [...(ev.dataTransfer?.types || [])];
     // Explicit refusal, not refusal-by-omission: a tab reorder must never be read as a path,
@@ -8460,13 +8522,42 @@ async function closeTabsByName(m) {
   }
 }
 
+/* ONE UPDATE SESSION (#312). The pill and the self-update both open `claude --name update '/aios:update'`. A session restored
+   under that name (from an earlier click) then shared the name with the new run: two tabs reading "update", and once both
+   were live the bus refused the name. So before the new run starts, a LIVE update session is revealed instead (it is the
+   update the operator already has), and a restored one that was never resumed (a placeholder, no process) is closed: the
+   new run replaces it. */
+const isUpdateRequest = (m) => m.name === 'update' && /'\/aios:update'/.test(String(m.cmd || ''));
+function updateSessionSlot(list) {
+  let live = null;
+  const placeholders = [];
+  for (const [id, q] of list) {
+    if (!q || q.name !== 'update') continue;
+    if (q.kind === 'restore') placeholders.push(id);
+    else if (q.kind === 'term' && !q.exited && live == null) live = id;
+  }
+  return { live, placeholders };
+}
+
+/** True when the update request is already answered by a live update session (revealed); placeholders are closed. */
+function settleUpdateSlot() {
+  const slot = updateSessionSlot(panes);
+  if (slot.live != null) { setActive(slot.live); toast(t('update.alreadyOpen')); return true; }
+  for (const id of slot.placeholders) closePane(id);
+  if (slot.placeholders.length) toast(t('update.restoredReplaced'));
+  return false;
+}
+
 window.glassShell.onIntent(async (m) => {
+  if (m.kind === 'terminal' && isUpdateRequest(m) && settleUpdateSlot()) return;   // #312: one session named update
   switch (m.kind) {
     case 'terminal': {
       // cwd: a bus request's validated directory (main/busCwd); absent = the framework root.
       const id = await createPane({ name: m.name || 'terminal', cmd: m.cmd, cwd: typeof m.cwd === 'string' ? m.cwd : undefined, background: busBackground(m), bus: m.bus === true });   // bus: #182's trust watch
       // group: a bus spawn/resume asked for a tab group by name (core/commandBus parseGroup).
       if (id && typeof m.group === 'string' && m.group) tgJoinByName(id, m.group, typeof m.color === 'string' ? m.color : '');   // #190: the colour, only for a new group
+      // #313: the self-update run is marked only once its session opened; a refused pane (setup gate, a held name) is not.
+      if (typeof m.pairRun === 'string' && m.pairRun) { try { window.glassShell.pairRunOpened(m.pairRun, !!id); } catch { /* main not ready */ } }
       return;
     }
     case 'toggleChatView': void chatSkinToggleMode(); return;
@@ -8709,11 +8800,21 @@ function shq(s) {
 const RITUAL_BOOTSTRAP = 'Start session';
 
 /* Where Setup runs (main/aios planSetupCwd, #208): the folder, or a refusal in one plain sentence
-   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts. */
+   when the folder already holds a vault that is not a framework. A refusal is said and nothing starts.
+   `partialClone` (#290): an interrupted Setup left a clone of the framework there, to be continued. */
 async function setupCwdOrSay() {
   const r = await window.glassShell.prepareSetupCwd().catch(() => null);
-  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null }; }
-  return { refused: false, cwd: typeof r === 'string' ? r : null };
+  if (r && typeof r === 'object' && typeof r.refused === 'string') { toast(r.refused); return { refused: true, cwd: null, partialClone: false }; }
+  const dir = r && typeof r === 'object' && typeof r.dir === 'string' ? r.dir : null;
+  return { refused: false, cwd: dir, partialClone: !!(dir && r.partialClone === true) };
+}
+
+/* #290: the setup session's first prompt, when the folder holds an interrupted clone of the framework. Without it the
+   session is told to set up from scratch, and `git clone` into the half-cloned folder fails. Empty otherwise. */
+function setupContinueCloneLine(partialClone) {
+  return partialClone
+    ? 'A previous Setup left a partial clone of https://github.com/The-AIOS/aios in this folder: continue it (fetch, check out, finish the steps), do not clone again. '
+    : '';
 }
 
 /* Spawn a session whose NAME carries its identity. Everything that wants an agent to BE
@@ -8823,7 +8924,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'term'], [3, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.2: framework, terminal, update safety)
+    for (const [n, glyph] of [[1, 'download'], [2, 'globe'], [3, 'term'], [4, 'sync'], [5, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.3: Intel Macs, restored tabs, terminals and sessions, the update session, Setup)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -8845,8 +8946,56 @@ function openWhatsNewTab() {
        anything the operator had skipped. */
     link.addEventListener('click', () => void window.glassShell.openExternal('https://github.com/The-AIOS/aios-app/releases'));
     foot.appendChild(link);
+    wrap.appendChild(starAskCard());
     wrap.appendChild(foot);
   });
+}
+
+/* #200: ask once for a star, through the framework's shared check (hooks/pipeline/aios-star-check, main/starAsk).
+   The check owns every rule (a week of use, the decline in .aios-update, fail closed); this only shows what its verdict
+   allows, and only while a person is looking at What's New. `unstarred` asks, naming each repo in the order given;
+   `link` (no gh to star with) offers the App repo's page and records that it was shown; anything else shows nothing.
+   Closing the tab without an answer records nothing. */
+function starAskCard() {
+  const card = el('div', 'wnstar');
+  card.hidden = true;
+  const show = async () => {
+    const ask = await window.glassShell.starCheck().catch(() => null);
+    if (!ask || (ask.kind !== 'ask' && ask.kind !== 'link') || !Array.isArray(ask.repos) || !ask.repos.length) return;
+    card.append(el('div', 'wnstartext', t('star.ask')), el('div', 'wnstarrepos', ask.repos.join(' · ')));
+    const acts = el('div', 'wnstaracts');
+    const said = el('div', 'wnstarsaid');
+    const done = (text) => { acts.remove(); said.textContent = text; card.appendChild(said); };
+    const yes = el('button', 'wnlink', t(ask.kind === 'ask' ? 'star.yes' : 'star.open'));
+    const no = el('button', 'wnlink', t('star.no'));
+    yes.addEventListener('click', async () => {
+      if (ask.kind === 'link') { void window.glassShell.starOpen(); done(t('star.opened')); return; }
+      yes.disabled = true; no.disabled = true;
+      const r = await window.glassShell.starStar().catch(() => null);
+      done(starResultLine(r, ask.repos));
+    });
+    no.addEventListener('click', () => { void window.glassShell.starDecline(); done(t('star.declined')); });
+    acts.append(yes, no);
+    card.appendChild(acts);
+    card.hidden = false;
+    if (ask.kind === 'link') void window.glassShell.starShown();   // shown once: the check will not offer the links again
+  };
+  /* Only while someone is looking: a What's New opened behind another window waits until it is seen. */
+  if (!document.hidden) void show();
+  else document.addEventListener('visibilitychange', function once() {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', once);
+    void show();
+  });
+  return card;
+}
+
+/* What the check confirmed, in words: every repo starred, or which ones failed. */
+function starResultLine(r, repos) {
+  if (!r || !Array.isArray(r.starred) || !Array.isArray(r.failed)) return t('star.failed', { repos: repos.join(', ') });
+  if (!r.failed.length) return t('star.done', { repos: r.starred.join(', ') });
+  if (!r.starred.length) return t('star.failed', { repos: r.failed.join(', ') });
+  return t('star.partly', { starred: r.starred.join(', '), failed: r.failed.join(', ') });
 }
 
 /**
@@ -8868,7 +9017,7 @@ function openWhatsNewTab() {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -13680,6 +13829,9 @@ function openToolTab(key, titleText, build, opts) {
   homePane(id, paneObj, { fresh: true });
   build(body, head);
   setActive(id);
+  /* A page a restart brings back (#317) is saved the moment it opens. setActive saves only for a session, and a quit
+     writes only a save already pending, so a page opened after the last save was lost (0.18.3 hand test, A3). */
+  if (restorablePage(key)) persistSessions();
 }
 
 function row(parent, label, control, hint) {
@@ -13735,23 +13887,31 @@ function settingsRotationRows(wrap) {
     box.appendChild(warn);
     const need = el('div', 'thint', t('settings.rotationNeedsUpdate'));   // an older framework: why the rows take no edit
     box.appendChild(need);
-    return { tog, fields, warn, need };
+    const unread = el('div', 'thint', t('settings.rotationUnread'));   // the ask failed: nothing to do with the framework's age (#293)
+    unread.hidden = true;
+    box.appendChild(unread);
+    return { tog, fields, warn, need, unread };
   };
   /* `saved`: the field this repaint answers. A field that has focus and is not that one keeps what the operator is typing
      (its own change event saves it next); every other field shows the value in force. */
   const paint = (s, saved) => {
     if (!ui) ui = build(s);
-    if (!s) {
-      /* Not sent (an older framework): the rows stay in the page, disabled, and the line under them says why; a disabled
-         row sends nothing. A failed read after a setting painted keeps what is shown. */
+    if (!s || !s.fiveHour) {
+      /* No setting to show: the rows stay in the page, disabled, and the line under them says why; a disabled row sends
+         nothing. Main says why (#293): 'update' (the framework does not send it), 'unread' (the ask failed, or its answer
+         could not be read; a null is a failed call), 'empty' (no accounts listed: no line, it says nothing about the
+         framework). A failed read after a setting painted keeps what is shown. */
       if (last) return;
+      const why = s && s.state ? s.state : 'unread';
       ui.tog.disabled = true;
       for (const key of ['fiveHour', 'sevenDay']) ui.fields[key].inp.disabled = true;
       ui.warn.hidden = true;
-      ui.need.hidden = false;
+      ui.need.hidden = why !== 'update';
+      ui.unread.hidden = why !== 'unread';
       return;
     }
     ui.need.hidden = true;
+    ui.unread.hidden = true;
     ui.tog.checked = !!s.enabled.value;
     ui.tog.disabled = s.enabled.source === 'environment';
     for (const key of ['fiveHour', 'sevenDay']) {
@@ -13781,7 +13941,20 @@ function settingsRotationRows(wrap) {
   };
   const ask = () => Promise.resolve(window.glassShell.rotationGet()).then(paint).catch(() => paint(null));
   void ask();
-  return ask;   // asked again, rows drawn disabled come alive once the framework sends the setting
+  /* Asked again only while the rows are disabled and still in the page (#293): the caller runs it when the framework's
+     status changes (an update landed), so the rows come alive without reopening Settings. */
+  return () => (last || box.isConnected === false ? Promise.resolve() : ask());
+}
+/* The open Settings tab's re-ask for the rotation rows (#293), run when the framework itself changed: its .aios-update hash
+   moved (an update landed). Not on every status post: the check repeats (focus, the poll, a failed check's retries), and
+   each re-ask would ask the framework again for nothing. */
+let settingsRotationAsk = null;
+let rotationFrameworkSeen = null;
+function rotationOnFramework(framework) {
+  const hash = (framework && framework.hash) || '';
+  const changed = rotationFrameworkSeen !== null && hash !== rotationFrameworkSeen;
+  rotationFrameworkSeen = hash;
+  if (changed && settingsRotationAsk) void settingsRotationAsk();
 }
 
 /* Claude's language, its own choice right under the App's (0.17.0, hand test): "the language you write in" (no value in
@@ -14553,9 +14726,10 @@ function openSettingsTab() {
     mkBtn(t('settings.swapAccount'), () => void accountSwapFlow());
     mkBtn(t('settings.login'), () => void createPane({ name: 'login', cmd: CLAUDE + ' /login' }));
     mkBtn(t('settings.logout'), () => void createPane({ name: 'logout', cmd: CLAUDE + ' /logout' }));
-    mkBtn(t('settings.updateFramework'), () => void createPane(ritual('update', '/aios:update')));
+    /* #312: the pill's own command, so it meets the one-session gate in onIntent (a live update session is revealed). */
+    mkBtn(t('settings.updateFramework'), () => pulse.cmd('aios.updateFramework'));
     wrap.appendChild(acts);
-    settingsRotationRows(wrap);
+    settingsRotationAsk = settingsRotationRows(wrap);
 
     // ── Advanced ── the power-user drawer: session/permission utilities, logs, and the
     // Claude CLI command. Nothing here is needed for normal operation.
@@ -14808,6 +14982,7 @@ function openSetupTab() {
          noticed the mismatch and had to decide which to believe. The list is the source of truth
          and it counts itself. */
       'Set up my AI-OS from https://github.com/The-AIOS/aios — read its SETUP.md and follow the sequence in the "Reading this as Claude?" block. '
+      + setupContinueCloneLine(sc.partialClone)
       + 'I reached you from the AIOS App, so the app is already my execution surface: do not send me to install an IDE or the Glass extension. '
       /* GitHub is the App's own step, BEFORE this session, and skippable. Without this line SETUP.md's
          step 1 asks for `! gh auth login` up front — a second ask for something the operator already
@@ -14943,6 +15118,8 @@ function openSetupTab() {
             tickInstallClock();
           } else mkBtn(acts, t('setup.phase1'), async () => {
             const script = await window.glassShell.phase1Script().catch(() => '');
+            /* #265: Windows runs the setup scripts only with our signature; a refusal comes back as words, never run. */
+            if (script && typeof script === 'object') { toast(String(script.refused || t('setup.phase1Missing'))); return; }
             if (!script) { toast(t('setup.phase1Missing')); return; }
             // win32: phase1Script() already returns a full `powershell … -File '…ps1'` invocation,
             // so run it as-is; POSIX gets the .sh path run through bash.

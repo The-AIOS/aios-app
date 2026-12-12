@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { frameworkLadder, modelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
+import { bashLookup } from '../core/bashResolve';
 
 test('the framework v0.8.21 ladder (real resolve-tier --list output) gives the current family, Fable 5.2 included', () => {
   const list = fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.21.txt', 'utf8');
@@ -36,14 +37,16 @@ test('labels come from the id', () => {
   assert.equal(modelLabel('claude-opus-5'), 'Opus 5');
 });
 
-test('the wiring: modelOptions merges the framework ladder by the ladder\'s rank; a failed refresh keeps the menu; bash is found once', () => {
+test('the wiring: modelOptions merges the framework ladder by the ladder\'s rank; a failed refresh keeps the menu; bash is found once, and looked for again while missing', () => {
   const src = fs.readFileSync('src/main/aios.ts', 'utf8');
   assert.match(src, /export function modelOptions\(\): \{ label: string; value: string \}\[\] \{\s*\n\s*refreshFrameworkLadder\(\);[\s\S]{0,300}const out = mergeLadder\(fwLadder\.models, MODEL_LADDER\);/);
   assert.match(src, /run\(\['--list'\]\)[\s\S]{0,120}run\(\['--launch-model', 'judgment'\]\)/);
   const refresh = src.slice(src.indexOf('function refreshFrameworkLadder('), src.indexOf('export function modelOptions('));
   assert.match(refresh, /models: ladderAfterRefresh\(fwLadder\.models, list, judgment\)/, 'the answer goes through ladderAfterRefresh');
   assert.doesNotMatch(refresh, /models: \[\]/, 'no failure path empties the menu');
-  assert.match(refresh, /if \(ladderBash === undefined\) ladderBash = resolveBash\(\);/, 'Windows `where bash` runs once, not on every refresh');
+  assert.match(src, /const ladderBash = bashLookup\(resolveBashAsync\);/, '#289: found once, asked again while not found, never blocking');
+  assert.match(refresh, /void \(async \(\) => \{\s*const bash = await ladderBash\(\);\s*if \(!bash\) \{ fwLadder = \{ models: fwLadder\.models, at: Date\.now\(\) \}; return; \}/, 'the lookup runs inside the background refresh');
+  assert.doesNotMatch(refresh, /resolveBash\(\)/, 'no synchronous `where bash` on the picker\'s path');
   const ladder = src.slice(src.indexOf('const MODEL_LADDER = ['), src.indexOf('];', src.indexOf('const MODEL_LADDER = [')));
   assert.ok(ladder.indexOf("'claude-fable-5-1'") > ladder.indexOf("'claude-haiku-5-5'"), 'Fable 5.1 is listed only as a previous generation');
 });
@@ -81,4 +84,17 @@ test('core/modelLadder.ts is byte-identical with AIOS Glass\'s copy (until the s
   const crypto = await import('node:crypto');
   const sha = crypto.createHash('sha256').update(fs.readFileSync('src/core/modelLadder.ts')).digest('hex').slice(0, 16);
   assert.equal(sha, '0163748cd64d69d5', 'core/modelLadder.ts changed: make the same edit in AIOS Glass and update the pin in both');
+});
+
+test('#289: a bash not found is asked for again on the next refresh; a bash found is not', async () => {
+  const answers: (string | null)[] = [null, null, 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\other\\bash.exe'];
+  let asked = 0;
+  const lookup = bashLookup(async () => answers[asked++]);
+  assert.equal(await lookup(), null, 'no Git Bash yet');
+  assert.equal(await lookup(), null, 'still none: asked again');
+  assert.equal(asked, 2);
+  assert.equal(await lookup(), 'C:\\Program Files\\Git\\bin\\bash.exe', 'Setup installed it: found without a restart');
+  assert.equal(await lookup(), 'C:\\Program Files\\Git\\bin\\bash.exe', 'kept');
+  assert.equal(await lookup(), 'C:\\Program Files\\Git\\bin\\bash.exe');
+  assert.equal(asked, 3, 'a found bash is not looked up again');
 });

@@ -113,6 +113,39 @@ export interface AssertInput {
    * them to look in the wrong place — the diagnosis has to name the surface it measured.
    */
   where?: string;
+  /**
+   * darwin only: the architectures `package.json` → `build.mac.target` builds (see macArchsFromBuild).
+   * When they include an Intel build (x64 or universal), the feed must offer an Intel Mac a zip its
+   * updater will take. Omitted means arm64-only, and the rule only reports.
+   */
+  macArchs?: string[];
+}
+
+/** The architectures `build.mac.target` builds, de-duplicated, in first-seen order. */
+export function macArchsFromBuild(pkg: unknown): string[] {
+  const target = (pkg as { build?: { mac?: { target?: unknown } } })?.build?.mac?.target;
+  const out: string[] = [];
+  for (const t of Array.isArray(target) ? target : []) {
+    const arch = (t as { arch?: unknown })?.arch;
+    for (const a of Array.isArray(arch) ? arch : typeof arch === 'string' ? [arch] : []) {
+      if (typeof a === 'string' && !out.includes(a)) out.push(a);
+    }
+  }
+  return out;
+}
+
+/**
+ * The files electron-updater's MacUpdater would download, from the feed's updatable entries, on an
+ * Apple-silicon Mac (isArm64Mac) or an Intel one. Mirrors MacUpdater.filterFilesForArch: a file is
+ * "arm64" when its name contains `arm64`; an Apple-silicon Mac takes the arm64 files when there are
+ * any, and otherwise — like every Intel Mac — only the files WITHOUT `arm64` in the name. So a feed
+ * that lists only AIOS-arm64.zip leaves an Intel Mac nothing at all, and a universal build named
+ * with "arm64" in it would be invisible to the very Macs it was built for.
+ */
+export function macUpdateFiles(urls: string[], isArm64Mac: boolean): string[] {
+  const isArm64File = (u: string): boolean => u.includes('arm64');
+  if (isArm64Mac && urls.some(isArm64File)) return urls.filter(isArm64File);
+  return urls.filter((u) => !isArm64File(u));
 }
 
 export interface AssertResult {
@@ -194,6 +227,34 @@ export function assertReleaseAssets(input: AssertInput): AssertResult {
   }
   if (m.urls.length && m.urls.every((u) => assets.includes(u))) {
     checks.push(`all ${m.urls.length} files[] entries are ${where}`);
+  }
+
+  /* AN INTEL MAC MUST FIND ITS UPDATE. Every rule above passes on a feed that lists only
+     AIOS-arm64.zip, and an Intel client of that release would download nothing, silently, forever:
+     MacUpdater drops every file with "arm64" in its name on an Intel Mac. It only matters once the
+     build ships Intel, so the build config decides — no switch to remember to flip. (#303) */
+  if (platform === 'darwin') {
+    /* MacUpdater filters the WHOLE files[] list by architecture first, and only then looks for a zip
+       in what is left. So the order matters: an arm64-named dmg in the feed (say, an old-name alias of
+       a universal installer) leaves an Apple-silicon Mac with that dmg and no zip at all. */
+    const zipIn = (files: string[]): string | undefined => files.find((u) => ext(u, feed.updatable));
+    const archs = input.macArchs ?? [];
+    const intel = zipIn(macUpdateFiles(m.urls, false));
+    const apple = zipIn(macUpdateFiles(m.urls, true));
+    const shipsIntel = archs.includes('x64') || archs.includes('universal');
+    if (!apple) {
+      errors.push(`${feed.manifest} offers an Apple-silicon Mac no zip once ${feed.updater} keeps only the files `
+        + `with "arm64" in their name (${macUpdateFiles(m.urls, true).join(', ') || 'none'}) — every arm64 client's update fails`);
+    }
+    if (!shipsIntel) {
+      checks.push(`Intel Macs are not served: build.mac targets ${archs.join(', ') || 'arm64'} only`);
+    } else if (!intel) {
+      errors.push(`build.mac targets ${archs.join(', ')}, but ${feed.manifest} offers an Intel Mac no zip `
+        + `(${m.urls.join(', ') || 'none'}): ${feed.updater} drops every file with "arm64" in its name there, `
+        + `so Intel clients would never update`);
+    } else if (apple) {
+      checks.push(`an Intel Mac's ${feed.updater} takes "${intel}"; an Apple-silicon Mac's takes "${apple}"`);
+    }
   }
 
   /* A release with a working updater and nothing a NEW user can install is half a release — and

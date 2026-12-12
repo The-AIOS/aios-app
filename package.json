@@ -1,7 +1,7 @@
 {
   "name": "aios-app",
   "productName": "AIOS",
-  "version": "0.18.2",
+  "version": "0.18.3",
   "desktopName": "aios.desktop",
   "description": "AIOS App — the one-for-all AIOS desktop application. Glass, not engine.",
   "license": "GPL-2.0-or-later",
@@ -62,6 +62,8 @@
       "out/**/*",
       "!out/test/**",
       "!**/node_modules/node-pty/prebuilds/win32-arm64/**",
+      "!**/node_modules/node-pty/prebuilds/darwin-*/**",
+      "!**/node_modules/node-pty/bin/**",
       "!**/node_modules/node-pty/third_party/conpty/*/win10-arm64/**",
       "renderer/**/*",
       "package.json",
@@ -83,13 +85,13 @@
         {
           "target": "dmg",
           "arch": [
-            "arm64"
+            "universal"
           ]
         },
         {
           "target": "zip",
           "arch": [
-            "arm64"
+            "universal"
           ]
         }
       ],
@@ -191,7 +193,7 @@
   ],
   "aios": {
     "requires": {
-      "framework": "v0.8.22"
+      "framework": "v0.8.24"
     }
   },
   "overrides": {

@@ -554,9 +554,11 @@ test('a ritual launches as a named SESSION, never an anonymous terminal', () => 
   // no ritual may be launched the old way — a bare slash command with no --name
   const orphans = [...app.matchAll(/cmd: CLAUDE \+ " '\/[a-z:-]+'"/g)].map((m) => m[0]);
   assert.deepEqual(orphans, [], `these launch a ritual without --name: ${orphans.join(', ')}`);
-  for (const r of ['today', 'close-day', 'update', 'cold-start', 'goal', 'schedule', 'perms']) {
+  for (const r of ['today', 'close-day', 'cold-start', 'goal', 'schedule', 'perms']) {
     assert.ok(app.includes(`ritual('${r}'`), `${r} must go through the builder`);
   }
+  /* update is the exception: every way to start it sends the pill's command (updateFrameworkCommand, also --name
+     update), so it meets the one-session gate (#312; oneUpdateSession.test). */
   const panel = fs.readFileSync('src/main/panelHost.ts', 'utf8');
   /* #259: the pill and the self-update type the same line, built in one place. */
   assert.match(panel, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(/, 'the update pill uses the one builder');
@@ -698,7 +700,7 @@ test("what's new opens once after an update, and its copy cannot describe the la
   /* THE COPY EXISTS IN EVERY LANGUAGE — this is the only screen that would otherwise ship
      English-only in a three-language app. */
   const KEYS = ['whatsnew.tab', 'whatsnew.title', 'whatsnew.sub', 'whatsnew.more', 'whatsnew.for',
-    'whatsnew.h1', 'whatsnew.b1', 'whatsnew.h2', 'whatsnew.b2', 'whatsnew.h3', 'whatsnew.b3'];
+    'whatsnew.h1', 'whatsnew.b1', 'whatsnew.h2', 'whatsnew.b2', 'whatsnew.h3', 'whatsnew.b3', 'whatsnew.h4', 'whatsnew.b4', 'whatsnew.h5', 'whatsnew.b5'];
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
   for (const loc of ['en', 'es', 'pt-br']) {
     const d = JSON.parse(fs.readFileSync(`src/i18n/locales/${loc}.json`, 'utf8')) as Record<string, string>;

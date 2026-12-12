@@ -107,6 +107,24 @@ jobs:
           Expand-Archive cst.zip -DestinationPath "$env:RUNNER_TEMP\cst"
           Add-Content -Path $env:GITHUB_ENV -Value "CODE_SIGN_TOOL_DIR=$env:RUNNER_TEMP\cst"
 
+      # #265: the setup scripts are committed signed (the owner signs a script when its content
+      # changes); this lane never signs them, it asks Windows that both carry OUR signature before
+      # anything is packed, and again for the copies inside the packed tree below.
+      - name: The setup scripts carry our signature
+        shell: pwsh
+        run: |
+          $want = 'FB5094ACEA1A03FB3D2CB1C6D560409B4CE17185'   # src/core/setupSignature.ts, SETUP_SIGNER_THUMBPRINT
+          $bad = $false
+          foreach ($f in @('scripts/setup/phase1-prerequisites.ps1', 'scripts/setup/install-tool.ps1')) {
+            $s = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $f)
+            "{0}: {1} · {2}" -f $f, $s.Status, $s.SignerCertificate.Thumbprint
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $want) {
+              $bad = $true
+              Write-Host "::error file=$f::$f does not carry our signature ($($s.Status)); the owner re-signs it (RELEASING.md, Signing the setup scripts)"
+            }
+          }
+          if ($bad) { exit 1 }
+
       # Build the nsis installer and verify the SHIPPED tree (PE .node + ConPTY helpers + a launch
       # of the packaged AIOS.exe --smoke). No xvfb — Windows runners have a desktop session.
       # Signing happens INSIDE this step (scripts/sign-windows.cjs, electron-builder's signer hook),
@@ -137,6 +155,21 @@ jobs:
           $files = @('dist\win-unpacked\AIOS.exe') + (Get-ChildItem dist\*.exe | ForEach-Object { $_.FullName })
           node scripts/verify-publisher.cjs dist\win-unpacked @files
           if ($LASTEXITCODE -ne 0) { throw "the Windows build is not signed by a listed publisher, or the App's own check refuses it" }
+
+      - name: The packed setup scripts carry our signature
+        shell: pwsh
+        run: |
+          $want = 'FB5094ACEA1A03FB3D2CB1C6D560409B4CE17185'   # src/core/setupSignature.ts, SETUP_SIGNER_THUMBPRINT
+          $bad = $false
+          foreach ($f in @('dist\win-unpacked\resources\app.asar.unpacked\scripts\setup\phase1-prerequisites.ps1', 'dist\win-unpacked\resources\app.asar.unpacked\scripts\setup\install-tool.ps1')) {
+            $s = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $f)
+            "{0}: {1} · {2}" -f $f, $s.Status, $s.SignerCertificate.Thumbprint
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $want) {
+              $bad = $true
+              Write-Host "::error file=$f::$f does not carry our signature ($($s.Status)); the owner re-signs it (RELEASING.md, Signing the setup scripts)"
+            }
+          }
+          if ($bad) { exit 1 }
 
       # The installer as a run artifact, so a signed build can be installed and checked by hand
       # BEFORE any release exists (a dispatch against an already-published tag builds, signs and

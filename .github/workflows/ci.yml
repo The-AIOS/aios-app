@@ -187,6 +187,23 @@ jobs:
             else { Write-Host "$f parses clean" }
           }
           if ($bad) { exit 1 }
+      # #265: the App runs its two setup scripts only when Windows says they carry OUR signature
+      # (src/core/setupSignature.ts). Asked on every PR, so an edit committed without re-signing fails
+      # here, before review, and never on an operator's machine. Verify only: nothing here signs.
+      - name: The setup scripts carry our signature
+        shell: pwsh
+        run: |
+          $want = 'FB5094ACEA1A03FB3D2CB1C6D560409B4CE17185'   # src/core/setupSignature.ts, SETUP_SIGNER_THUMBPRINT
+          $bad = $false
+          foreach ($f in @('scripts/setup/phase1-prerequisites.ps1', 'scripts/setup/install-tool.ps1')) {
+            $s = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $f)
+            "{0}: {1} · {2}" -f $f, $s.Status, $s.SignerCertificate.Thumbprint
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $want) {
+              $bad = $true
+              Write-Host "::error file=$f::$f does not carry our signature ($($s.Status)); the owner re-signs it (RELEASING.md, Signing the setup scripts)"
+            }
+          }
+          if ($bad) { exit 1 }
       # And the POSIX sibling, for the same reason — bash ships on the runner.
       - name: The .sh setup script must at least parse
         run: bash -n scripts/setup/phase1-prerequisites.sh && echo "phase1-prerequisites.sh parses clean"
@@ -219,6 +236,91 @@ jobs:
             dist/*.exe
             dist/*.exe.blockmap
             dist/latest.yml
+          if-no-files-found: warn
+          retention-days: 7
+
+  mac-intel:
+    # The mirror of linux-dist and windows-dist for Intel Macs (#303). The App ships for Apple silicon
+    # only today, and every macOS job above runs on an Apple-silicon runner, so nothing has ever run
+    # this code on an Intel CPU. An x64 bundle cross-builds fine on Apple silicon, but there its smoke
+    # can only run under Rosetta — slow enough to lose the fast gates' 25 s race with no gate failing
+    # (measured, three runs out of three) — so the only honest place to run it is a real x64 runner.
+    #
+    # It measures before anything ships: unit tests (pty round-trips included) on native x64, the
+    # smoke from source, then the universal bundle the release builds, through verify-package (which
+    # runs its x64 slice natively here) and the update-feed gate. Both smokes print how
+    # much of the 25 s ceiling they used; that number is what decides whether Intel needs more.
+    #
+    # Unsigned on purpose: PR runners get no signing identity, and signing proves nothing about the
+    # CPU. Free on a public repo, gated to PRs + manual like the other dist jobs.
+    name: Intel Mac build + packaged verify (x64)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel   # GitHub's x64 macOS image; x64 macOS runners end with this image's retirement (fall 2027)
+    timeout-minutes: 45   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
+    env:
+      # Never a model call from CI. The real-session chat gate skips when there is no signed-in
+      # claude, which is what keeps the Linux and Windows jobs from spending one; this says it out
+      # loud, so a runner image that one day ships claude still cannot spend a session per PR.
+      AIOS_SMOKE_CHAT: '0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      # A job that claims to test Intel must prove it is on Intel. A label that one day resolved to
+      # an Apple-silicon image, or a Node running translated, would make every step below measure
+      # the wrong CPU and stay green.
+      - name: This runner is a native x64 Mac
+        run: |
+          echo "uname -m: $(uname -m) · cpu: $(sysctl -n machdep.cpu.brand_string) · macOS $(sw_vers -productVersion)"
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::expected an x86_64 runner, got $(uname -m)"; exit 1; }
+          [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0 ] || { echo "::error::this shell runs under Rosetta"; exit 1; }
+          [ "$(node -p process.arch)" = x64 ] || { echo "::error::node is $(node -p process.arch), not x64"; exit 1; }
+
+      - run: npm ci
+      - run: npx electron-rebuild -f -w node-pty
+      - run: npm run compile
+      - run: node --test --test-timeout=120000 "out/test/*.test.js"
+
+      # Same fixture and strictness as the Apple-silicon smoke job: a gate that can skip will
+      # eventually skip silently, so here "did not run" is a failure.
+      - name: Minimal framework fixture, so the gates run instead of skipping
+        run: node scripts/make-vault-fixture.mjs --out "$RUNNER_TEMP/aios-fixture"
+
+      - name: Six-gate smoke from source, native x64 (prints its share of the 25 s ceiling)
+        run: npm run smoke
+        env:
+          GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
+          AIOS_SMOKE_STRICT: '1'
+
+      # The SAME targets the release builds (package.json's build.mac: universal dmg + zip), so the
+      # x64 slice that runs here is the one Intel users get. identity=null skips signing (there is none
+      # on a PR runner) and so notarization; nothing else differs from release.yml's build.
+      - name: Build the universal bundle as the release does, unsigned, and verify it (x64 slice, native)
+        run: |
+          npx electron-builder --mac --publish never -c.mac.identity=null -c.mac.notarize=false
+          npm run verify:package
+        env:
+          GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
+          AIOS_SMOKE_STRICT: '1'
+
+      # The feed this build wrote, through the same gate the release runs: an Intel Mac and an
+      # Apple-silicon Mac must each find a zip they will take.
+      - name: Is the macOS update feed usable on both CPUs?
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          node scripts/assert-release-assets.mjs --tag "$TAG" --platform darwin --local
+
+      - name: Keep the unsigned universal build for a tester with an Intel Mac (7 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-universal-unsigned
+          path: |
+            dist/*.dmg
+            dist/latest-mac.yml
           if-no-files-found: warn
           retention-days: 7
 
@@ -266,7 +368,19 @@ jobs:
             console.log(`${ok ? 'ok ' : 'BAD'} ${how}: ${file}: ${v.status} - ${v.subject}`);
             if (!ok) bad++;
           }
-          process.exit(bad ? 1 : 0);
+          // #319: electron-updater's own check, watched as the lane runs it, with Windows as the listed publisher: a real
+          // verdict (accepted), never counted as skipped.
+          const { verifySignature } = require('electron-updater/out/windowsExecutableCodeSignatureVerifier');
+          const watched = vp.watchedUpdater(verifySignature, (m) => console.log(m));
+          (async () => {
+            for (const file of process.argv.slice(2)) {
+              const r = await watched(['CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'], file);
+              const good = r.result == null && r.skipped === false;
+              console.log(`${good ? 'ok ' : 'BAD'} updater: ${file}: ${JSON.stringify(r)}`);
+              if (!good) bad++;
+            }
+            process.exit(bad ? 1 : 0);
+          })();
           '@ | Set-Content -Encoding utf8 proof.cjs
           $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
           node proof.cjs @files
@@ -279,3 +393,44 @@ jobs:
           $files = @("$env:SystemRoot\System32\notepad.exe") + (Get-ChildItem "$env:SystemRoot\System32\notepad.exe" | ForEach-Object { $_.FullName })
           "PSModulePath after Get-ChildItem: $env:PSModulePath"
           node proof.cjs @files
+      # #318: the App's own update check (src/core/updateSignature.ts), compiled and run as the App runs it, from pwsh, so
+      # the process carries PowerShell 7's module path the way an App started from a pwsh prompt does.
+      - name: The App's own update signature check, against notepad.exe
+        shell: pwsh
+        run: |
+          npx tsc -p ./
+          @'
+          const us = require('./out/core/updateSignature.js');
+          const file = process.argv[2];
+          const MS = ['CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'];
+          const logs = [];
+          const base = { run: us.nodeRun, env: process.env, log: (l, m) => { logs.push(m); console.log(`  ${l} ${m}`); } };
+          const none = (label, exe) => ({ label, exe: `C:\\no-such-dir\\${exe}` });
+          let bad = 0;
+          const expect = (name, ok) => { console.log(`${ok ? 'ok ' : 'BAD'} ${name}`); if (!ok) bad++; };
+          (async () => {
+            console.log(`PSModulePath in this process: ${process.env.PSModulePath}`);
+            let r = await us.verifyUpdateSignature(MS, file, base);
+            expect('Windows PowerShell answers Valid for the listed publisher: accepted', r === null && logs.some((m) => /^update signature \(Windows PowerShell\): accepted: Valid/.test(m)));
+            r = await us.verifyUpdateSignature(['CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY'], file, base);
+            expect('another publisher: refused on the verdict', typeof r === 'string' && /not a listed publisher/.test(r) && !us.isUncheckedRefusal(r));
+            logs.length = 0;
+            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), us.asked(process.env)[1]] });
+            expect('Windows PowerShell cannot run: PowerShell 7 answers, accepted', r === null && logs.some((m) => /^update signature \(PowerShell 7\): accepted: Valid/.test(m)));
+            r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), none('PowerShell 7', 'pwsh.exe')] });
+            expect('neither can run: refused, as unchecked', typeof r === 'string' && us.isUncheckedRefusal(r));
+            /* A download path holding a typographic quote, as under a user name like O’Brien: still read, still accepted. */
+            logs.length = 0;
+            r = await us.verifyUpdateSignature(MS, process.argv[3], base);
+            expect(`a path holding \u2019 (${process.argv[3]}): accepted`, r === null && logs.some((m) => /^update signature \(Windows PowerShell\): accepted: Valid/.test(m)));
+            /* For contrast, never fails the job: Windows PowerShell asked with this process's module path kept. */
+            const raw = await us.nodeRun('powershell.exe', us.verdictArgs(file), process.env, us.TIMEOUT_MS);
+            console.log(`contrast, PSModulePath kept: verdict ${JSON.stringify(us.parseVerdict(raw.stdout))}; stderr: ${raw.stderr.trim().split(/\r?\n/)[0] || '-'}`);
+            process.exit(bad ? 1 : 0);
+          })();
+          '@ | Set-Content -Encoding utf8 proof318.cjs
+          $odd = Join-Path $env:RUNNER_TEMP "O$([char]0x2019)Brien"
+          New-Item -ItemType Directory -Force -Path $odd | Out-Null
+          Copy-Item "$env:SystemRoot\System32\notepad.exe" (Join-Path $odd 'notepad.exe')
+          node proof318.cjs "$env:SystemRoot\System32\notepad.exe" (Join-Path $odd 'notepad.exe')
+          if ($LASTEXITCODE -ne 0) { throw "the App's own update signature check did not decide as it should on a file Windows signs" }

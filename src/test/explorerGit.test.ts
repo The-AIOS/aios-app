@@ -131,8 +131,8 @@ test('a dragged row carries its own is-directory flag, so no drop needs to ask a
 
 test('a dropped path is INSERTED, never submitted', () => {
   // it is the start of a command the operator is still writing
-  const drops = app.match(/ptyWrite\(id, paths\.map\(xQuote\)\.join\(' '\) \+ ' '\)/g) || [];
-  assert.equal(drops.length, 1, 'one place types a dropped path into a terminal, with a trailing space');
+  const drops = app.match(/const text = paths\.map\(xQuote\)\.join\(' '\) \+ ' ';/g) || [];
+  assert.equal(drops.length, 1, 'one place types a dropped path into a terminal, with a trailing space (as a paste since #292)');
   assert.ok((app.match(/dropPathsInto\(/g) || []).length >= 3, 'and both the pane and zone handlers go through it');
   assert.doesNotMatch(app, /submitToPty\([^)]*(dropped|paths)/, 'a drop must not press Enter');
 });
@@ -187,7 +187,7 @@ test('the drop accept-test reads TYPES, never getData — dragover is protected'
   // getData() returns ''. Testing getData there made the accept test always false, so
   // preventDefault was never called and the browser rejected every drop — the zone lit up
   // (that comes from the window-level dragenter) and releasing did nothing.
-  assert.match(app, /const DROP_TYPES = \['application\/x-aios-path', 'text\/uri-list', 'text\/plain', 'Files'\];/);
+  assert.match(app, /const DROP_TYPES = \['application\/x-aios-path', 'text\/uri-list', 'Files'\];/);   // no text/plain on its own (#292)
   // Intent, not layout: the accept test must READ types and must not call getData. Pinning
   // the two lines as ADJACENT broke when a tab-drag guard was inserted between them.
   assert.match(app, /const ok = \(ev\) => \{[\s\S]{0,400}?ev\.dataTransfer\?\.types[\s\S]{0,800}?types\.some\(/, 'ok() must read dataTransfer.types');
@@ -230,7 +230,7 @@ test('OS drops resolve File objects BEFORE text/plain — Finder puts a URL ther
   // A Finder drag populates text/plain with a file:// URL, not a path. Preferring text/plain
   // handed that URL to the opener (which failed) and never reached the File branch that
   // webUtils actually resolves — which is why Finder → editor did nothing.
-  const order = app.slice(app.indexOf('function droppedPaths'), app.indexOf('function droppedPaths') + 1400);
+  const order = app.slice(app.indexOf('function droppedPaths'), app.indexOf('\n}\n', app.indexOf('function droppedPaths')));
   const iOwn = order.indexOf("getData('application/x-aios-path')");
   const iFiles = order.indexOf('pathForFile');
   const iPlain = order.indexOf("getData('text/plain')");

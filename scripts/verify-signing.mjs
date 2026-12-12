@@ -17,39 +17,33 @@
 // macOS-only (uses codesign/spctl); it is a release tool, not part of the app.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { platform } from 'node:os';
+import { bundlesToJudge, findMacBundles } from './macArch.mjs';
 
 if (platform() !== 'darwin') {
   console.error('verify-signing: macOS only (needs codesign/spctl).');
   process.exit(1);
 }
 
-function locateApp() {
+function locateApps() {
   const arg = process.argv[2];
-  if (arg) return arg;
-  const dist = 'dist';
-  if (!existsSync(dist)) fail(`no dist/ — run electron-builder first`);
-  // electron-builder emits per-arch dirs: dist/mac-arm64/, dist/mac/, dist/mac-universal/
-  const candidates = readdirSync(dist)
-    .filter((d) => d === 'mac' || d.startsWith('mac-'))
-    .map((d) => join(dist, d, 'AIOS.app'))
-    .filter((p) => existsSync(p));
-  if (candidates.length === 0) fail(`no AIOS.app found under dist/mac*/`);
-  /* AMBIGUITY IS LOUD, never resolved by guessing. `candidates[0]` picked dist/mac/ — a stale
-     UNSIGNED x86_64 bundle from an earlier run — while the freshly signed arm64 build sat in
-     dist/mac-arm64/. It reported FAILED on a perfectly good release. The mirror case is the
-     dangerous one: had the stale bundle been the signed one and the new build broken, this would
-     have reported PASSED and cleared a broken artifact for publication. A release gate must never
-     choose which artifact to judge. */
-  if (candidates.length > 1) {
-    fail(`more than one AIOS.app under dist/ — refusing to guess which one you are shipping:\n`
-      + candidates.map((c) => `     ${c}`).join('\n')
-      + `\n\n   Either pass the one you mean:  node scripts/verify-signing.mjs <path-to-.app>`
+  if (arg) return [arg];
+  if (!existsSync('dist')) fail(`no dist/ — run electron-builder first`);
+  /* A release gate must never CHOOSE which artifact to judge. `candidates[0]` once picked dist/mac/ —
+     a stale UNSIGNED x86_64 bundle from an earlier run — while the freshly signed arm64 build sat in
+     dist/mac-arm64/, and reported FAILED on a perfectly good release; the mirror case would have
+     cleared a broken artifact. So it judges EVERY bundle electron-builder left — a build for Intel
+     and Apple silicon legitimately leaves two (dist/mac/ for x64, dist/mac-arm64/) — and refuses only
+     when two bundles cover the same architecture, which can only mean one is a leftover. Which
+     architecture a bundle is comes from its Mach-O header, never its folder name (#303). */
+  const { apps, error } = bundlesToJudge(findMacBundles('dist'));
+  if (error) {
+    fail(`${error}\n\n   Either pass the one you mean:  node scripts/verify-signing.mjs <path-to-.app>`
       + `\n   or clear the stale ones:        rm -rf dist/mac dist/mac-* && npm run dist`);
   }
-  return candidates[0];
+  return apps;
 }
 
 function run(cmd, args) {
@@ -76,85 +70,88 @@ function fail(msg) {
   process.exit(1);
 }
 
-const appPath = locateApp();
-console.log(`verify-signing: ${appPath}\n`);
+for (const appPath of locateApps()) {
+  console.log(`verify-signing: ${appPath}\n`);
 
-// 1 — signature valid, deep (every nested binary), strict.
-try {
-  run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
-  console.log('✓ codesign --verify --deep --strict');
-} catch (e) {
-  fail(`codesign --verify: ${e.stderr || e.message}`);
-}
-
-// 2 — hardened runtime present (the notarization prerequisite). `codesign -dv`
-// prints `flags=0x10000(runtime)` when the hardened runtime is on.
-try {
-  const info = runBoth('codesign', ['-dv', '--verbose=4', appPath]);
-  if (!/runtime/.test(info)) fail('hardened runtime NOT set (no `runtime` flag) — notarization will be rejected');
-  console.log('✓ hardened runtime enabled');
-} catch (e) {
-  fail(`hardened-runtime check: ${e.message}`);
-}
-
-// 3 — Gatekeeper assessment: the real "will a downloaded copy open?" test.
-try {
-  run('spctl', ['--assess', '--type', 'execute', '--verbose=2', appPath]);
-  console.log('✓ spctl --assess (Gatekeeper accepts)');
-} catch (e) {
-  fail(`spctl --assess: ${e.stderr || e.message}\n   (an un-notarized or unsigned app fails here — the Gatekeeper wall a downloaded copy hits.)`);
-}
-
-/* 4 — the notarization ticket is STAPLED into the app.
-   spctl passes without a staple, because Gatekeeper will ask Apple directly when it can reach
-   the network — so an unstapled build looks perfect on the machine that built it and fails for
-   the operator opening it on a plane, behind a corporate proxy, or during an Apple outage. The
-   staple is what makes the verdict offline-durable, and it is a separate step from notarizing.
-   Confirmed against Block's Buzz — the closest precedent in our category, and installed on this
-   machine: Developer ID Application, hardened runtime, notarized AND stapled. That is the
-   complete shape we are aiming at, so it is the shape we verify. */
-try {
-  run('xcrun', ['stapler', 'validate', appPath]);
-  console.log('✓ notarization ticket stapled (opens offline, first try)');
-} catch (e) {
-  fail(`stapler validate: ${e.stderr || e.message}\n   (notarized but NOT stapled — Gatekeeper would have to reach Apple on first launch, so this fails offline.)`);
-}
-
-/* 5 — the SIGNED artifact can ask for the microphone. Claude Code's voice mode records inside our
-   PTYs, and macOS charges that to this app, so under the hardened runtime it needs both halves:
-   the audio-input entitlement (without it the request is refused silently, no prompt ever shown)
-   and NSMicrophoneUsageDescription in Info.plist (without it the process is killed on first use).
-   Read from the artifact, not from build/: this is the gate that sees what electron-builder
-   actually signed. */
-try {
-  const ents = runBoth('codesign', ['-d', '--entitlements', ':-', appPath]);
-  if (!/<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/.test(ents)) {
-    fail('signed app lacks com.apple.security.device.audio-input — voice mode in a pane is refused without a prompt');
+  // 1 — signature valid, deep (every nested binary), strict.
+  try {
+    run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
+    console.log('✓ codesign --verify --deep --strict');
+  } catch (e) {
+    fail(`codesign --verify: ${e.stderr || e.message}`);
   }
-  // ABSOLUTE path: `defaults read` treats anything else as a preferences DOMAIN name, so the
-  // relative dist/… path made it answer "does not exist" for a key that was there (v0.10.1's first
-  // release run failed exactly this way; the same app read fine with an absolute path).
-  const usage = run('defaults', ['read', resolve(appPath, 'Contents', 'Info.plist'), 'NSMicrophoneUsageDescription']).trim();
-  if (!usage) fail('Info.plist has an empty NSMicrophoneUsageDescription');
-  console.log('✓ microphone: audio-input entitlement + usage description');
-} catch (e) {
-  fail(`microphone check: ${e.stderr || e.message}\n   (no NSMicrophoneUsageDescription in Info.plist — the first recording would kill the process.)`);
-}
 
-/* 6 — the SIGNED artifact can ask for the Photos library (#215). A tool in a pane that reads Photos
-   through PhotoKit is charged to this app, so it needs the photos-library entitlement (without it the
-   request is refused silently) and NSPhotoLibraryUsageDescription in Info.plist (without it macOS
-   refuses before any prompt). Read from the artifact, as the microphone check is. */
-try {
-  const ents = runBoth('codesign', ['-d', '--entitlements', ':-', appPath]);
-  if (!/<key>com\.apple\.security\.personal-information\.photos-library<\/key>\s*<true\s*\/>/.test(ents)) {
-    fail('signed app lacks com.apple.security.personal-information.photos-library — a Photos read from a pane is refused without a prompt');
+  // 2 — hardened runtime present (the notarization prerequisite). `codesign -dv`
+  // prints `flags=0x10000(runtime)` when the hardened runtime is on.
+  try {
+    const info = runBoth('codesign', ['-dv', '--verbose=4', appPath]);
+    if (!/runtime/.test(info)) fail('hardened runtime NOT set (no `runtime` flag) — notarization will be rejected');
+    console.log('✓ hardened runtime enabled');
+  } catch (e) {
+    fail(`hardened-runtime check: ${e.message}`);
   }
-  const usage = run('defaults', ['read', resolve(appPath, 'Contents', 'Info.plist'), 'NSPhotoLibraryUsageDescription']).trim();
-  if (!usage) fail('Info.plist has an empty NSPhotoLibraryUsageDescription');
-  console.log('✓ photos: photos-library entitlement + usage description');
-} catch (e) {
-  fail(`photos check: ${e.stderr || e.message}\n   (no NSPhotoLibraryUsageDescription in Info.plist — macOS refuses a Photos read before any prompt.)`);
+
+  // 3 — Gatekeeper assessment: the real "will a downloaded copy open?" test.
+  try {
+    run('spctl', ['--assess', '--type', 'execute', '--verbose=2', appPath]);
+    console.log('✓ spctl --assess (Gatekeeper accepts)');
+  } catch (e) {
+    fail(`spctl --assess: ${e.stderr || e.message}\n   (an un-notarized or unsigned app fails here — the Gatekeeper wall a downloaded copy hits.)`);
+  }
+
+  /* 4 — the notarization ticket is STAPLED into the app.
+     spctl passes without a staple, because Gatekeeper will ask Apple directly when it can reach
+     the network — so an unstapled build looks perfect on the machine that built it and fails for
+     the operator opening it on a plane, behind a corporate proxy, or during an Apple outage. The
+     staple is what makes the verdict offline-durable, and it is a separate step from notarizing.
+     Confirmed against Block's Buzz — the closest precedent in our category, and installed on this
+     machine: Developer ID Application, hardened runtime, notarized AND stapled. That is the
+     complete shape we are aiming at, so it is the shape we verify. */
+  try {
+    run('xcrun', ['stapler', 'validate', appPath]);
+    console.log('✓ notarization ticket stapled (opens offline, first try)');
+  } catch (e) {
+    fail(`stapler validate: ${e.stderr || e.message}\n   (notarized but NOT stapled — Gatekeeper would have to reach Apple on first launch, so this fails offline.)`);
+  }
+
+  /* 5 — the SIGNED artifact can ask for the microphone. Claude Code's voice mode records inside our
+     PTYs, and macOS charges that to this app, so under the hardened runtime it needs both halves:
+     the audio-input entitlement (without it the request is refused silently, no prompt ever shown)
+     and NSMicrophoneUsageDescription in Info.plist (without it the process is killed on first use).
+     Read from the artifact, not from build/: this is the gate that sees what electron-builder
+     actually signed. */
+  try {
+    const ents = runBoth('codesign', ['-d', '--entitlements', ':-', appPath]);
+    if (!/<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/.test(ents)) {
+      fail('signed app lacks com.apple.security.device.audio-input — voice mode in a pane is refused without a prompt');
+    }
+    // ABSOLUTE path: `defaults read` treats anything else as a preferences DOMAIN name, so the
+    // relative dist/… path made it answer "does not exist" for a key that was there (v0.10.1's first
+    // release run failed exactly this way; the same app read fine with an absolute path).
+    const usage = run('defaults', ['read', resolve(appPath, 'Contents', 'Info.plist'), 'NSMicrophoneUsageDescription']).trim();
+    if (!usage) fail('Info.plist has an empty NSMicrophoneUsageDescription');
+    console.log('✓ microphone: audio-input entitlement + usage description');
+  } catch (e) {
+    fail(`microphone check: ${e.stderr || e.message}\n   (no NSMicrophoneUsageDescription in Info.plist — the first recording would kill the process.)`);
+  }
+
+  /* 6 — the SIGNED artifact can ask for the Photos library (#215). A tool in a pane that reads Photos
+     through PhotoKit is charged to this app, so it needs the photos-library entitlement (without it the
+     request is refused silently) and NSPhotoLibraryUsageDescription in Info.plist (without it macOS
+     refuses before any prompt). Read from the artifact, as the microphone check is. */
+  try {
+    const ents = runBoth('codesign', ['-d', '--entitlements', ':-', appPath]);
+    if (!/<key>com\.apple\.security\.personal-information\.photos-library<\/key>\s*<true\s*\/>/.test(ents)) {
+      fail('signed app lacks com.apple.security.personal-information.photos-library — a Photos read from a pane is refused without a prompt');
+    }
+    const usage = run('defaults', ['read', resolve(appPath, 'Contents', 'Info.plist'), 'NSPhotoLibraryUsageDescription']).trim();
+    if (!usage) fail('Info.plist has an empty NSPhotoLibraryUsageDescription');
+    console.log('✓ photos: photos-library entitlement + usage description');
+  } catch (e) {
+    fail(`photos check: ${e.stderr || e.message}\n   (no NSPhotoLibraryUsageDescription in Info.plist — macOS refuses a Photos read before any prompt.)`);
+  }
+
+  console.log(`\n✓ ${appPath} — every check passed\n`);
 }
 
 console.log('\n✅ verify-signing PASSED — safe to publish.\n');
