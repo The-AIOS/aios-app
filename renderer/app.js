@@ -6984,6 +6984,7 @@ async function openViewer(p) {
 
   paint();
   setActive(id);
+  persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
 /* Vault-note sanitizer. Same shape as chatSanitize (inert <template>, walk, rebuild), but a looser
@@ -13828,6 +13829,9 @@ function openToolTab(key, titleText, build, opts) {
   homePane(id, paneObj, { fresh: true });
   build(body, head);
   setActive(id);
+  /* A page a restart brings back (#317) is saved the moment it opens. setActive saves only for a session, and a quit
+     writes only a save already pending, so a page opened after the last save was lost (0.18.3 hand test, A3). */
+  if (restorablePage(key)) persistSessions();
 }
 
 function row(parent, label, control, hint) {

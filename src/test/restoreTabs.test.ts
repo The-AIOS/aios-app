@@ -124,3 +124,18 @@ test('wiring: a reopened browser tab loads only when first opened, and its addre
   const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
   assert.match(sa, /if \(p\.kind === 'restore'\) \{ void materializeRestore\(id\); return; \}\n\s*if \(p\.kind === 'browser' && p\.wake\) p\.wake\(\);/, 'opening the tab is what loads it');
 });
+
+test("an App page or a file tab is saved the moment it opens, so a quit right after keeps it (0.18.3 hand test, A3)", () => {
+  /* A quit writes only a save already pending, and setActive saves only for a session. Before this, Settings and the
+     Marketplace opened after the last save were missing after a restart, although sessionsSnapshot() listed them. */
+  const tool = fn(/function openToolTab\(key, titleText, build, opts\) \{[\s\S]*?\n\}/, 'openToolTab');
+  const made = tool.indexOf('panes.set(id, paneObj);');
+  assert.ok(made > 0, 'openToolTab registers its pane');
+  assert.match(tool.slice(made), /setActive\(id\);[\s\S]*if \(restorablePage\(key\)\) persistSessions\(\);\n\}$/, 'a new restorable page is saved once it is open');
+  const viewer = fn(/async function openViewer\(p\) \{[\s\S]*?\n\}/, 'openViewer');
+  const vmade = viewer.indexOf('panes.set(id, paneObj);');
+  assert.ok(vmade > 0, 'openViewer registers its pane');
+  assert.match(viewer.slice(vmade), /setActive\(id\);\n\s*persistSessions\(\);[^\n]*\n\}$/, 'a new file tab is saved once it is open');
+  const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
+  assert.match(sa, /if \(p\.sessionId\) persistSessions\(\);/, 'setActive still saves only for a session, so the save must come from the opener');
+});
