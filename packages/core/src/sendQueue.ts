@@ -1,3 +1,5 @@
+import { randomBytes } from 'crypto';
+import { needsPointer } from './busPayload';
 /**
  * Spawn-inbox send queue — the pure decisions, ported from the Glass extension's
  * src/core/sendQueue.ts so the two fulfillers provably agree. Names and semantics are
@@ -311,32 +313,49 @@ export const TIMINGS = {
 } as const;
 
 /**
- * Whose turn is it? Held `send`s to one target go out OLDEST FIRST (by first queue time).
+ * Whose turn is it? Held `send`s to one target go out OLDEST FIRST, by the fulfiller's own first-claim
+ * time (`_queuedAt`), never a file time, which whoever writes the request sets.
  *
  * #266, nothing lost by default: several messages from one sender (`from`, contract 4) to one busy
  * target are all delivered. The oldest goes first and carries the newer ones from the same sender
- * with it, as ONE prompt (`batchFor`, `batchText`); they wait behind it until then. A message
- * REPLACES older ones from its sender only when it says so, with `"replaces": true`: a coordinator
- * re-briefing a busy worker still gets only the latest brief read. A replaced message is archived as
- * `.superseded`, never dropped silently. Without `from`, nothing is batched and nothing replaced.
- * Pure: the caller lists the held sends it can see (both surfaces' `.holding` files).
+ * with it, as ONE prompt (`batchFor`, `batchText`, `batchDelivery`); they wait behind it until then.
+ *
+ * Replacing is explicit and names its target: `"replaces": "<file name>"` replaces the one held
+ * request of that name, and only when that request is a send to the same target from the same
+ * sender. `from` is a claim, not an identity, so a send can never replace another sender's message
+ * by claiming its `from` loosely: it must name the file, and the file must say the same `from`.
+ * A replaced message is archived as `.superseded`, never dropped silently. Without `from`, nothing is
+ * carried and nothing replaced. Pure: the caller lists the held sends it can see (both surfaces').
  */
 export interface QueuedSend {
   key: string; target: string; from?: string; queuedAt: number;
-  /** The request said `"replaces": true`: it replaces the older messages from its sender still waiting. */
-  replaces?: boolean;
+  /** The file name, as its sender wrote it (`w-1.json`), of the held request this one replaces. */
+  replaces?: string;
   /** A plain `send` whose text can join another's prompt (not a slash command, not a resume). */
   batchable?: boolean;
+  /** UTF-8 bytes of its text, for the batch bound. Absent counts as 0. */
+  bytes?: number;
 }
 export type QueueTurn = { do: 'go' } | { do: 'wait'; behind: string } | { do: 'superseded'; by: string };
 
+/** #266, point 7: a batch carries at most this many parts (the carrier included) and this many bytes of text. */
+export const BATCH_MAX_PARTS = 10;
+export const BATCH_MAX_BYTES = 65536;
+
 const queueOrder = (a: QueuedSend, b: QueuedSend) => a.queuedAt - b.queuedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
-/** The newest message that replaces `h`: same target, same sender, queued later, and saying `replaces`. */
+/** A held file's name as its sender wrote it: `w-1.json.holding` → `w-1.json`. */
+export const writtenName = (key: string): string => key.replace(/\.holding$/, '');
+
+/** Does `o` replace `h`? Only by naming h's file, from the same sender, to the same target. */
+function replacesIt(o: QueuedSend, h: QueuedSend): boolean {
+  return typeof o.replaces === 'string' && !!o.replaces && o.key !== h.key && o.replaces === writtenName(h.key)
+    && !!h.from && o.from === h.from && o.target === h.target;
+}
+
+/** The newest message that replaces `h`, if any. */
 function replacerOf(h: QueuedSend, all: readonly QueuedSend[]): QueuedSend | undefined {
-  if (!h.from) return undefined;
-  return all.filter((o) => o.key !== h.key && o.target === h.target && o.from === h.from && o.replaces && queueOrder(o, h) > 0)
-    .sort(queueOrder).pop();
+  return all.filter((o) => replacesIt(o, h)).sort(queueOrder).pop();
 }
 
 export function queueTurn(me: QueuedSend, held: readonly QueuedSend[]): QueueTurn {
@@ -344,8 +363,8 @@ export function queueTurn(me: QueuedSend, held: readonly QueuedSend[]): QueueTur
   const all = same.concat(me);
   const by = replacerOf(me, all);
   if (by) return { do: 'superseded', by: by.key };
-  /* An older entry only blocks if it is still going to be delivered: one a newer message from its own
-     sender replaces is about to retire, and must not hold the line. */
+  /* An older entry only blocks if it is still going to be delivered: one a newer message replaces is
+     about to retire, and must not hold the line. */
   const live = same.filter((h) => !replacerOf(h, all));
   const ahead = live.filter((h) => queueOrder(h, me) < 0).sort(queueOrder)[0];
   return ahead ? { do: 'wait', behind: ahead.key } : { do: 'go' };
@@ -354,7 +373,8 @@ export function queueTurn(me: QueuedSend, held: readonly QueuedSend[]): QueueTur
 /**
  * #266: the newer messages `me` carries when it goes, oldest first: still waiting, same target, same
  * sender, not replaced, and batchable. The run stops at the first one that cannot join (a slash
- * command), so nothing is delivered out of the order it was sent in; that one goes on its own turn.
+ * command), so nothing goes out of the order it was sent in, and before the part that would pass
+ * BATCH_MAX_PARTS or BATCH_MAX_BYTES; what is left keeps its own turn.
  */
 export function batchFor(me: QueuedSend, held: readonly QueuedSend[]): string[] {
   if (!me.from || !me.batchable) return [];
@@ -363,32 +383,57 @@ export function batchFor(me: QueuedSend, held: readonly QueuedSend[]): string[] 
   const mine = all.filter((h) => h.key !== me.key && h.target === me.target && h.from === me.from && queueOrder(h, me) > 0 && !replacerOf(h, all))
     .sort(queueOrder);
   const out: string[] = [];
-  for (const h of mine) { if (!h.batchable) break; out.push(h.key); }
+  let bytes = me.bytes ?? 0;
+  for (const h of mine) {
+    if (!h.batchable) break;
+    if (out.length + 2 > BATCH_MAX_PARTS || bytes + (h.bytes ?? 0) > BATCH_MAX_BYTES) break;
+    bytes += h.bytes ?? 0;
+    out.push(h.key);
+  }
   return out;
 }
 
 /**
- * The older holds `me` replaces (same target, same `from`, queued earlier), only when `me` says
- * `replaces`. The NEWER message retires them itself, just before it types. Measured on aiostest
+ * The older hold `me` replaces: the one it names, when that is a send to the same target from the
+ * same sender. The NEWER message retires it itself, just before it types. Measured on aiostest
  * (0.11.0 test 6.4): supersession used to be decided only by the OLDER message's own check, so when
  * the newer one was delivered and removed first, the older one found nothing newer and was delivered
- * too. Retiring them at the moment the replacement goes out makes it independent of timing.
+ * too. Retiring at the moment the replacement goes out makes it independent of timing.
  */
 export function supersedes(me: QueuedSend, held: readonly QueuedSend[]): QueuedSend[] {
-  if (!me.from || !me.replaces) return [];
-  return held.filter((h) => h.key !== me.key && h.target === me.target && h.from === me.from && queueOrder(h, me) < 0);
+  return held.filter((h) => replacesIt(me, h));
+}
+
+const ageText = (waitedMs: number): string => {
+  const min = Math.round(Math.max(0, waitedMs) / 60000);
+  return min < 1 ? 'under 1 min' : min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`;
+};
+
+/**
+ * #266: the one prompt a batch is delivered as. Every part opens with a header the fulfiller writes,
+ * `[part <i> of <n> · from <from> · queued <age> ago · <m>]`, on its own line; <m> is a random marker
+ * made for this merge (`batchMarker`), so a part's own text, written before it existed, cannot forge a
+ * header that carries it. One blank line between parts. Such a prompt has line breaks, so it always
+ * goes by payload file (`batchDelivery`).
+ */
+export function batchText(parts: readonly { text: string; waitedMs: number; from?: string }[], marker: string): string {
+  const n = parts.length;
+  return parts.map((p, i) => `[part ${i + 1} of ${n} · from ${p.from ?? '?'} · queued ${ageText(p.waitedMs)} ago · ${marker}]\n${p.text}`).join('\n\n');
+}
+
+/** A fresh marker for one merge: 8 lowercase hex characters from the OS random source. */
+export function batchMarker(): string {
+  return randomBytes(4).toString('hex');
 }
 
 /**
- * #266: the one prompt a batch is typed as. Every part keeps its own `[queued … ago by <from>]` line,
- * whatever its age, so the receiver sees each message, who sent it, and how long it waited.
+ * #266, points 2 and 5: how a prompt is delivered. Several parts always go by payload file, whole, with
+ * one pointer line typed (they hold line breaks, and a line break typed into a terminal submits early).
+ * One part keeps today's rule: inline only when it is one line, without control characters, within
+ * the inline limit. Nothing is ever cut.
  */
-export function batchText(parts: readonly { text: string; waitedMs: number; from?: string }[]): string {
-  return parts.map((p) => {
-    const min = Math.round(Math.max(0, p.waitedMs) / 60000);
-    const age = min < 1 ? 'under 1 min' : min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`;
-    return `[queued ${age} ago${p.from ? ` by ${p.from}` : ''}] ${p.text}`;
-  }).join('\n\n');
+export function batchDelivery(partCount: number, text: string): 'inline' | 'payload' {
+  return partCount > 1 || needsPointer(text) ? 'payload' : 'inline';
 }
 
 /**

@@ -412,8 +412,8 @@ test('Report this and What\'s in it? open the canonical agents with a brief — 
 test('The App waits for the next idle, in order, nothing lost (#266), aged — and verifies from the first type', () => {
   const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
   assert.match(bus, /decideSend\(target, Date\.now\(\) - queuedAt, TIMINGS\.QUEUE_CEILING_MS\)/, 'a live busy target is held to the ceiling, from its FIRST queue time');
-  assert.match(bus, /const me = \{ key: path\.basename\(heldPath\), target: sessionKey\(req\.name\), from: req\.from, queuedAt, replaces: req\.replaces === true, batchable: [^\n]*\};\s*const turn = queueTurn\(me, heldSends\(\)\);/);
-  assert.match(bus, /for \(const old of supersedes\(me, heldSends\(\)\)\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), old\.key\), me\.key\);/, 'operator test 6.4: the correction retires what it replaces before typing');
+  assert.match(bus, /const me = \{ key: path\.basename\(heldPath\), target: sessionKey\(req\.name\), from: req\.from, queuedAt, replaces: req\.replaces, batchable: [^\n]*\};\s*const turn = queueTurn\(me, heldSends\(\)\);/);
+  assert.match(bus, /const replaced = supersedes\(me, heldSends\(\)\);\s*for \(const old of replaced\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), old\.key\), me\.key\);/, 'operator test 6.4: the correction retires what it replaces before typing');
   assert.match(bus, /const stamped = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);[\s\S]{0,400}deliverText = needsPointer\(stamped\) && !needsPointer\(rawDeliver\) \? rawDeliver : stamped;\s*\}\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the text actually typed (stamped, unless the stamp would cross the limit)');
   assert.match(bus, /heldMs: Date\.now\(\) - firstTypedAt,/, 'a message that queued for hours still gets its whole verification window');
   assert.doesNotMatch(bus, /Date\.now\(\) - claimedAt >= MAX_HOLD_MS/);

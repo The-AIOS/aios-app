@@ -14,9 +14,12 @@ export function supersededName(heldBasename: string): string {
 }
 
 /** The archived body: the request as written, plus why it was not delivered. */
-export function supersededBody(body: Record<string, unknown>, by: string, surface: string, nowMs: number): Record<string, unknown> {
-  return { ...body, _superseded: { by, at: nowMs, surface, reason: 'a newer message from the same sender replaced it before delivery' } };
+export function supersededBody(body: Record<string, unknown>, by: string, surface: string, nowMs: number, replaced?: string): Record<string, unknown> {
+  return { ...body, _superseded: { by, ...(replaced ? { replaced } : {}), at: nowMs, surface, reason: 'a newer message from the same sender named it and replaced it before delivery' } };
 }
+
+/** #266, point 8: what is archived is written owner-only. */
+export const ARCHIVE_MODE = 0o600;
 
 /**
  * #266: a message carried inside an older one's prompt (`batchFor`) leaves the inbox as
