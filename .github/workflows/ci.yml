@@ -83,7 +83,7 @@ jobs:
       # page, a spawn claimed while it is gone is held, and the page comes back by itself. The unit job installs
       # without Electron, so there these skip; here they run, and STRICT turns a skip into a failure.
       - name: The page's lifecycle, end to end (strict)
-        run: node --test --test-timeout=180000 out/test/viewGone.e2e.test.js
+        run: node --test --test-timeout=180000 "out/test/view*.e2e.test.js"
         env:
           AIOS_VIEW_E2E_STRICT: '1'
 
