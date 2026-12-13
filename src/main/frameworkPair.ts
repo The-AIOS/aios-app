@@ -15,7 +15,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { frameworkRoot } from './aios';
-import { resolvePairs, type Pairs } from '../core/frameworkPair';
+import { resolvePairs, pairRunLedger, type Pairs } from '../core/frameworkPair';
 
 export function requiredFramework(): string {
   try {
@@ -57,3 +57,6 @@ export function markRan(appVersion: string): void {
   ranThisLaunch.add(appVersion);
   try { fs.writeFileSync(ranFile(), JSON.stringify({ ranFor: appVersion })); } catch { /* ran this launch at least; the next shows the offer */ }
 }
+
+/* One ledger for every window: the run is asked for once per launch and marked only once its session opened (#313). */
+export const pairRun = pairRunLedger(ranFor, markRan);
