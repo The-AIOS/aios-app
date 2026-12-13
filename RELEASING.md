@@ -45,6 +45,33 @@ any build author:
   - Apple ID + **app-specific password** + Team ID, or
   - an **App Store Connect API key** (Issuer ID + Key ID + `.p8`).
 
+## Signing the setup scripts (Windows, #265)
+
+`scripts/setup/phase1-prerequisites.ps1` and `scripts/setup/install-tool.ps1` are committed **signed**, with the
+certificate that signs `AIOS.exe`. The App runs either one only when Windows says its signature is Valid and carries
+our thumbprint (`src/core/setupSignature.ts`), so an edit to either file that is committed without re-signing breaks
+Setup on Windows, and the Windows CI lane fails the PR first.
+
+- **When:** whenever either script's content changes, as the last change to it before review; never at a release.
+  Every PR touching them is re-signed before it merges.
+- **Who:** the certificate's owner, on their own machine (the eSigner credentials never leave it):
+
+  ```bash
+  CODE_SIGN_TOOL_DIR=/path/to/unzipped/CodeSignTool \
+  ES_USERNAME=… ES_PASSWORD=… ES_CREDENTIAL_ID=… ES_TOTP_SECRET=… \
+  node scripts/sign-setup-scripts.mjs
+  ```
+
+  Java 11 or later on PATH. Two signings from the eSigner plan per run. The eSigner password and TOTP secret reach
+  CodeSignTool as command-line arguments: never printed, but visible to `ps` from any local account while it runs, so
+  run it only on your own single-user machine. Commit both files as they are: `.gitattributes`
+  keeps their bytes (no line-ending conversion).
+- **The release lane verifies, never signs:** "The setup scripts carry our signature" runs before the installer is
+  packed, and again on the copies inside the packed tree.
+- **A renewed certificate** (the current one is valid until 2027-11-05): re-sign both scripts with it and change
+  `SETUP_SIGNER_THUMBPRINT` plus the thumbprint in `ci.yml` and `release-windows.yml`, in one release. The scripts ship
+  inside the App that checks them, so the pin and the signature always change together.
+
 ## Path A — local signed build (fastest; for handing a fresh user a build today)
 
 On this Mac, once the Developer-ID cert is in the login keychain:
@@ -217,6 +244,40 @@ and one branch per open PR.
   Release and reads its `latest-mac.yml`. We deliberately do **not** copy Buzz's
   separate rolling `-latest` release: that is a Tauri-updater idiom; the
   electron-native shape is simpler and correct.
+
+## One Mac build for both CPUs — and the download names (#303)
+
+The Mac build is **universal**: one `AIOS.app` holding an arm64 and an x86_64 slice, so the same
+installer runs on Apple Silicon and on Intel. `build.mac.target` lists `universal` for the dmg and
+the zip; electron-builder builds each architecture and merges them with `lipo`.
+
+- **Files:** `AIOS-universal.dmg` (install) and `AIOS-universal.zip` (update), about 223 MB each
+  against 125 MB for the old arm64-only build.
+- **Never put `arm64` in the name of a file the feed lists.** electron-updater's `MacUpdater` drops
+  every file with `arm64` in its name on an Intel Mac. On an Apple-silicon Mac it keeps *only* those,
+  when there are any. Either way, a wrongly named file breaks somebody's update. The feed gate
+  (`src/core/releaseAssets.ts`) checks both CPUs against what `latest-mac.yml` lists.
+- **Download names.** Up to 0.18.1 the installer was `AIOS-arm64.dmg`, and old links point at
+  `releases/latest/download/AIOS-arm64.dmg`. `release.yml` therefore attaches the universal dmg a
+  second time under that name. It is install-only: it is copied after electron-builder writes
+  `latest-mac.yml`, and the step fails if the feed ever names it. Keep it until the README, the site
+  and anything else that is ours links to `AIOS-universal.dmg`, and for a few releases after that
+  for links we don't control. Dropping it later means removing that one step. Old links then 404.
+- **Existing arm64 users** take the universal zip on their next update: with no arm64-named zip in
+  the feed, `MacUpdater` falls back to the others. It is a full download. That is not new, because
+  the release attaches no `*.zip.blockmap`, so every Mac update has always been a full download
+  (`MacUpdater` falls back when the blockmap is missing).
+- **Native module.** node-pty's prebuilt binaries (`prebuilds/darwin-*`) and `electron-rebuild`'s
+  copy (`bin/`) stay out of the package. They are single-architecture files identical in both
+  slices, which the merge refuses, and node-pty loads `build/Release`, which electron-builder
+  rebuilds per architecture and merges. `verify-package` checks that each slice finds a `pty.node`
+  and a `spawn-helper` it can load.
+- **Where each slice is tested.** The release runs on Apple silicon, so its packaged smoke runs the
+  arm64 slice. The x64 slice is smoked natively by `ci.yml` › `mac-intel` on every PR, on
+  `macos-15-intel`. GitHub's Intel macOS runners end with that image, in fall 2027. Without one,
+  nothing tests Intel, and that is the signal to go back to arm64-only.
+- **Signing and notarization** cover one bigger bundle: every Mach-O is now fat. That means one
+  notarization upload of about 223 MB instead of 125 MB, inside the job's 60-minute limit.
 
 ## Canary — a signed build without cutting a version
 
