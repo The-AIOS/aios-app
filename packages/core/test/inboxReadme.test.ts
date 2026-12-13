@@ -177,3 +177,13 @@ test('the README tells whoever looks in the folder what the claiming file is, an
   assert.match(line as string, /an instant/);
   assert.match(line as string, /Do not rename or edit it by hand: it is put back by itself\./);
 });
+
+test('the text names Claude Code\'s folder as the writer gives it, and only that changes', () => {
+  const plain = buildInboxReadme({ surface: 'glass', version: '0.6.0' });
+  const moved = buildInboxReadme({ surface: 'glass', version: '0.6.0', claudeDir: '/Users/op/.claude-work' });
+  assert.ok(plain.includes('~/.claude/sessions/*.json'), 'the default folder');
+  assert.ok(moved.includes('/Users/op/.claude-work/sessions/*.json'));
+  assert.ok(!moved.includes('~/.claude/'), 'no default path left when a folder is given');
+  assert.equal(moved.split('/Users/op/.claude-work').join('~/.claude'), plain, 'nothing else differs');
+  assert.equal(readmeStamp({ surface: 'glass', version: '0.6.0', claudeDir: '/x' }), readmeStamp({ surface: 'glass', version: '0.6.0' }), 'the same revision either way');
+});

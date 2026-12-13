@@ -41,6 +41,10 @@ export interface ReadmeWriter {
   surface: 'app' | 'glass';
   /** The surface's own version, e.g. the App's 0.18.0. */
   version: string;
+  /** Claude Code's folder as this machine has it, for the paths the text names (CLAUDE_CONFIG_DIR
+   *  moves the registry and the transcripts). Absent: `~/.claude`. The text revision is the same
+   *  whichever folder is named, so two surfaces on one machine never trade the file over it. */
+  claudeDir?: string;
 }
 
 const WRITER_NAME = { app: 'AIOS App', glass: 'AIOS Glass' } as const;
@@ -106,6 +110,7 @@ export function shouldWrite(existing: string | undefined, ours: string, w: Readm
  * Mechanism is stated only where the two genuinely differ.
  */
 export function buildInboxReadme(w: ReadmeWriter): string {
+  const cc = w.claudeDir || '~/.claude';
   return `# The AIOS spawn-inbox — the command bus
 
 _Written by ${WRITER_NAME[w.surface]} v${w.version} when it started. **Do not edit** — it is rewritten to match the handler actually running._
@@ -172,7 +177,7 @@ Why this exists: Claude's auto-mode classifier gates agent-invoked \`spawn\`/\`s
 - \`spawn\` gives you a fresh **something**; \`resume\` gives you back the same **someone** — its
   memory of the work, the corrections it absorbed, the shape of the thing you were building.
   Reach for it whenever a closed session has context worth more than a clean start.
-- The name is resolved from the transcripts on disk (\`~/.claude/projects/*/*.jsonl\`), not the
+- The name is resolved from the transcripts on disk (\`${cc}/projects/*/*.jsonl\`), not the
   live session registry — the registry only holds RUNNING sessions, and a closed one is the only
   kind this verb is for. A session that renamed itself resolves by its **latest** name.
 - **Already running?** It is revealed and your \`prompt\` is delivered into it, exactly as
@@ -326,7 +331,7 @@ No match is a legitimate answer, not an error: a session started by the \`spawn\
 
 The session registry is the **only** truth. One file per pid:
 
-    ls ~/.claude/sessions/*.json    # each: { "name", "pid", "status", "sessionId", "cwd" }
+    ls ${cc}/sessions/*.json    # each: { "name", "pid", "status", "sessionId", "cwd" }
 
 Do **not** use \`pgrep\`, and do **not** trust a terminal tab title: a **resumed** session keeps whatever its tab was called, so matching by process or tab name silently fails and a live session looks dead. \`kill\` resolves the target's pid from the registry, which is what lets it reach resumed and externally-started sessions — not just ones this surface spawned.
 
@@ -342,7 +347,7 @@ A spawned worker messages its coordinator back the same way — \`send\` to the 
 - **If you RECEIVE a pointer**, the file it names IS the message — read it and follow what is inside; the line you were sent is not the instruction.
 - A **busy** target is never delivered into: text sent mid-turn is dropped, not queued. So a \`send\` to a working session WAITS (you will see \`.holding\` on disk) and lands at its **next idle, however long that takes** (up to 24 h; it dead-letters at once only if the session is gone). A message that waited is typed with its age: \`[queued 47 min ago by <from>]\`.
 - **In order, nothing lost.** Several \`send\`s to one session are delivered oldest first. The newer \`send\`s from the **same \`from\`** still waiting are delivered **with** the oldest, as one prompt, oldest first, each part with its own \`[queued … ago by <from>]\` line; each leaves the inbox as \`_archive/<name>.json.batched\`, naming the request that carried it. A slash command is never joined: it keeps its own turn. **Replacing is explicit:** a \`send\` with \`"replaces": true\` replaces the older ones from its sender still waiting, so a coordinator re-briefing a busy worker gets the latest brief read. The replaced message moves to \`_archive/<name>.json.superseded\`, naming what replaced it (kept 7 days). Without \`from\`, nothing is joined or replaced. A vanished file means *picked up*, never *dropped*.
-- The file disappearing now means delivery was **verified** in the target's transcript — but to check what a session actually DID with it, read that transcript: \`~/.claude/projects/*/<sessionId>.jsonl\` (\`sessionId\` comes from its registry file). When verifying, COUNT occurrences rather than checking presence: exactly one is the pass condition.
+- The file disappearing now means delivery was **verified** in the target's transcript — but to check what a session actually DID with it, read that transcript: \`${cc}/projects/*/<sessionId>.jsonl\` (\`sessionId\` comes from its registry file). When verifying, COUNT occurrences rather than checking presence: exactly one is the pass condition.
 - Requests dropped while the App was closed are drained on its next start — the inbox is durable, not live-only.
 - If **both** the App and Glass are running they watch the same directory and race per request; whichever picks it up first acts, so the session may open in either surface. Single-surface is the normal case.
 - For \`send\` / \`kill\`, \`name\` must match a **live** registry name. Malformed or name-less requests are dead-lettered or ignored, and logged: by the App as \`[command-bus]\`, by Glass in the *AIOS Glass* output channel.
