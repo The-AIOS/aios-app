@@ -10,8 +10,9 @@ name: Release (Linux)
 #
 # Two triggers:
 #   workflow_dispatch  re-run the Linux lane for a tag whose release is still a DRAFT
-#   push: tags v*      the normal path: attach to mac's draft; the gate publishes once all three
-#                      feeds are attached AND usable. A PUBLISHED release is never touched.
+#   push: tags v*      the normal path: attach to mac's draft; the gate checks that all three feeds
+#                      are attached AND usable and leaves it a draft for the hand check (#342), which
+#                      "Publish release" then publishes. A PUBLISHED release is never touched.
 #
 # WHY `ref` IS A SEPARATE INPUT, AND WHEN IT MATTERS:
 # Normally you build the tag you are attaching to, and `ref` should be left blank. But the first
@@ -170,9 +171,10 @@ jobs:
           echo "✓ the mac feed is byte-identical; no mac client sees anything from this run"
 
       # ALL OR NOTHING (operator's decision, 0.11.0). The Release is a DRAFT until every platform's
-      # feed is attached; this lane publishes it only if it completes the set. A missing feed just
-      # leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
-      - name: Publish only when all three platforms are attached
+      # feed is attached; the lane that completes the set checks every feed and leaves it a draft for
+      # the hand check (#342), and only the "Publish release" workflow publishes it. A missing feed
+      # just leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
+      - name: Check the draft; it stays a draft for the hand check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}

@@ -8,8 +8,9 @@
  *
  * Now macOS creates it as a DRAFT (electron-updater ignores drafts, so nobody sees it), every lane
  * attaches to the draft, and each lane ends by asking this function whether the set is complete.
- * Whichever lane completes it publishes. A missing manifest is not a failure here — another lane
- * may still be running — it simply leaves the draft a draft. Pure.
+ * The lane that completes it checks every feed and leaves it a draft for the hand check; it is published
+ * only by a gate run with --publish (#342, gateMode below). A missing manifest is not a failure here —
+ * another lane may still be running — it simply leaves the draft a draft. Pure.
  */
 export const REQUIRED_MANIFESTS = ['latest-mac.yml', 'latest.yml', 'latest-linux.yml'] as const;
 
@@ -48,4 +49,17 @@ export function publishArgs(tag: string): string[] | null {
   if (/^v\d+\.\d+\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--latest'];
   if (/^v\d+\.\d+\.\d+-beta\.\d+$/.test(tag)) return ['release', 'edit', tag, '--draft=false', '--prerelease', '--latest=false'];   // only -beta.N, as the refusal says
   return null;
+}
+
+/**
+ * #342: the hold for the hand check. A release lane that completes the set no longer publishes: the release stays a
+ * DRAFT with every file attached and every feed checked, and the gate says it is ready. It goes public only when the
+ * gate is run with `--publish`, which only `.github/workflows/release-publish.yml` does: a run someone starts by hand
+ * after the hand check, in the `release` environment, so it waits for the owner's approval. Holding is the default,
+ * so a gate run without the flag (every lane, or a hand run) can never publish. The flag must be exactly `--publish`.
+ */
+export type GateMode = 'hold' | 'publish';
+
+export function gateMode(argv: readonly string[]): GateMode {
+  return argv.includes('--publish') ? 'publish' : 'hold';
 }

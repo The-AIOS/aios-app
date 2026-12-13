@@ -512,7 +512,8 @@ test('release gate (review blocker): every feed must be USABLE before publishing
   const j = gate.indexOf("execFileSync('gh', publish,");   // the publish (#259: its arguments are core/releaseGate publishArgs)
   assert.ok(i > 0 && j > i, 'all three feeds are asserted BEFORE the draft is flipped');
   assert.match(gate, /execFileSync\('node', \['scripts\/assert-release-assets\.mjs', '--tag', tag, '--platform', platform\]/);
-  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
+  /* #342: the hold for the hand check sits between the feed checks and the publish (releaseHold.test.ts). */
+  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*\/\* #342[^\n]*\*\/\s*if \(mode === 'hold'\) \{\n[^\n]*\n\s*process\.exit\(0\);\s*\}\s*try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
   /* #194: that exit first looks again, in case the other lane just published; it always ends the process (0 only for a release
      already public with every manifest, which is the other lane's publish, never this lane's). */
   const fn = gate.slice(gate.indexOf('async function failUnlessPublishedElsewhere'), gate.indexOf('let rel;'));

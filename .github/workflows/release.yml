@@ -183,7 +183,7 @@ jobs:
           cmp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg && echo "AIOS-arm64.dmg is a byte-identical copy of AIOS-universal.dmg, absent from latest-mac.yml"
 
       # Create the Release as a DRAFT after verify + manifest assertion (the gate at the end of each
-      # lane publishes it once every platform is attached). One versioned Release carries the
+      # lane checks it, and "Publish release" publishes it after the hand check). One versioned Release carries the
       # .dmg(s) + blockmaps + latest-mac.yml; electron-updater polls the newest PUBLISHED Release.
       - name: Attach to the draft Release (created here if absent)
         env:
@@ -224,9 +224,10 @@ jobs:
         run: node scripts/assert-release-assets.mjs --tag "$RELEASE_TAG" --platform darwin
 
       # ALL OR NOTHING (operator's decision, 0.11.0). The Release is a DRAFT until every platform's
-      # feed is attached; this lane publishes it only if it completes the set. A missing feed just
-      # leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
-      - name: Publish only when all three platforms are attached
+      # feed is attached; the lane that completes the set checks every feed and leaves it a draft for
+      # the hand check (#342), and only the "Publish release" workflow publishes it. A missing feed
+      # just leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
+      - name: Check the draft; it stays a draft for the hand check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}

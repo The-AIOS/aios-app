@@ -141,6 +141,18 @@ re-run that lane for the tag.
 to the GitHub Release → confirm the assets landed. Verify runs *before* publish,
 so a broken signature never reaches a user.
 
+### The hold for the hand check, then *Publish release* (#342)
+
+Each lane ends at `scripts/release-gate.mjs`. When the last lane completes the set, the gate checks every
+platform's feed on the draft and **leaves it a draft**: its log reads `READY and stays a DRAFT for the hand
+check`. No updater reads a draft, so the signed files can be checked first (for the App, the Intel install on
+the draft's universal dmg).
+
+After the hand check passes, start **Actions → Publish release → Run workflow** from `main` with the tag. It
+runs in the `release` environment, so approve it like the lanes. It checks all three feeds on the draft again and
+publishes: a release tag as the latest release, a `-beta.N` tag as a pre-release. A draft still missing a
+platform is refused, and the run fails. If the hand check fails, do not run it: the draft stays a draft.
+
 ## Before you tag — the framework this release pairs with (#259)
 
 Each App release ships against one framework release, and declares it in `package.json`:
