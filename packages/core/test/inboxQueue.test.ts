@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { decideSend, queueTurn, stampAge, batchFor, batchText, batchDelivery, TIMINGS, type QueuedSend } from '../src/sendQueue';
+import { decideSend, queueTurn, stampAge, batchFor, batchText, batchDelivery, batchRetires, TIMINGS, type QueuedSend } from '../src/sendQueue';
 
 const FIX = path.join(__dirname, '..', '..', 'cases', 'inbox-queue.conformance.json');
 const fx = JSON.parse(fs.readFileSync(FIX, 'utf8')) as { cases: Record<string, unknown>[] };
@@ -30,6 +30,9 @@ for (const c of fx.cases) {
         const headers = out.split('\n').filter((l) => new RegExp(`^\\[part \\d+ of \\d+ · from .* · queued .* ago · ${b.marker}\\]$`).test(l));
         assert.equal(headers.length, c.expectHeaders, 'only the fulfiller writes a header with the marker');
       } else assert.equal(out, c.expect);
+    } else if (c.batchRetires) {
+      const r = c.batchRetires as { carried: QueuedSend[]; held: QueuedSend[] };
+      assert.deepEqual(batchRetires(r.carried, r.held).map((x) => [x.old.key, x.by]), c.expect);
     } else if (c.deliver) {
       const d = c.deliver as { parts: number; text: string };
       assert.equal(batchDelivery(d.parts, d.text), c.expect);

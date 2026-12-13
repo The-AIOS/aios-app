@@ -751,6 +751,84 @@
     "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
    },
    "expect": "payload"
+  },
+  {
+   "case": "batchRetires: a carried part's replace is retired by the carrier",
+   "batchRetires": {
+    "carried": [
+     {
+      "key": "c.json.holding",
+      "target": "w",
+      "from": "s",
+      "queuedAt": 3000,
+      "batchable": true,
+      "replaces": "b.json"
+     }
+    ],
+    "held": [
+     {
+      "key": "a.json.holding",
+      "target": "w",
+      "from": "s",
+      "queuedAt": 1000,
+      "batchable": true
+     },
+     {
+      "key": "b.json.holding",
+      "target": "w",
+      "from": "s",
+      "queuedAt": 2000,
+      "batchable": true
+     },
+     {
+      "key": "c.json.holding",
+      "target": "w",
+      "from": "s",
+      "queuedAt": 3000,
+      "batchable": true,
+      "replaces": "b.json"
+     }
+    ]
+   },
+   "expect": [
+    [
+     "b.json.holding",
+     "c.json.holding"
+    ]
+   ]
+  },
+  {
+   "case": "batchRetires: never another sender's message",
+   "batchRetires": {
+    "carried": [
+     {
+      "key": "c.json.holding",
+      "target": "w",
+      "from": "x",
+      "queuedAt": 3000,
+      "batchable": true,
+      "replaces": "b.json"
+     }
+    ],
+    "held": [
+     {
+      "key": "b.json.holding",
+      "target": "w",
+      "from": "s",
+      "queuedAt": 2000,
+      "batchable": true
+     },
+     {
+      "key": "c.json.holding",
+      "target": "w",
+      "from": "x",
+      "queuedAt": 3000,
+      "batchable": true,
+      "replaces": "b.json"
+     }
+    ]
+   },
+   "expect": []
   }
  ]
 }
