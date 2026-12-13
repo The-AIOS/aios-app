@@ -31,7 +31,7 @@ import { decideKill, KILL_EXPECT_CAPABILITY } from '../core/killGuard';
 import {
   INBOX_CONTRACT, HOLD_SUFFIX, UNDELIVERED_SUFFIX, undeliveredPathFor, TIMINGS, decideAfterVerifyMiss,
   isHoldPath, decideSend, safeNeedle, parseClaim,
-  shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, maxAttemptsFor,
+  shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, isBusy, maxAttemptsFor,
   triedBy, withTried, fulfillerId, type SendTarget,
   queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, batchRetires, writtenName, type QueuedSend,
 } from '@the-aios/surface-core/sendQueue';
@@ -39,8 +39,10 @@ import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs }
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
 import { MY_SURFACE } from './surface';
 import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/surface-core/busPayload';
-import { TranscriptSince, readTranscript, SubagentsSince, subagentStates } from './transcriptSince';
+import { TranscriptSince, readTranscript, SubagentsSince, subagentStates, turnStateOf } from './transcriptSince';
 import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '@the-aios/surface-core/subagentGate';
+import { busyHoldStep, holdText, backgroundGiveUpReason, DELIVER_WHEN_TURN_IDLE, type HoldWhy } from '../core/turnGate';
+import { writeHoldNote } from './holdNote';
 import { writeHandoffFile } from './handoffDir';   // aios#231: one private folder per handed-over file
 import { resolveBusCwd, grantBusCwd, resolveBusAddDirs } from './busCwd';
 import { decideOpen, readChecked, rememberDecided, prepareRoots, type DecidedOpen, type PreparedRoot } from '@the-aios/surface-core/openRequest';
@@ -875,6 +877,7 @@ async function runSend(
   claimedAt: number,
 ): Promise<void> {
   if (!req.prompt) { markUndelivered(heldPath, req, "send request carried no 'prompt'"); return; }
+  if (req.fieldError) { markUndelivered(heldPath, req, req.fieldError.reason); return; }
   /* Two live sessions answer to this name: typed into either, the message may reach the wrong one.
      Refused here, naming them, on both surfaces (@the-aios/surface-core/nameResolve). */
   const clash = ambiguousNames(req.name);
@@ -925,6 +928,20 @@ async function runSend(
   };
   let heldForSubagents = false;   // one log line per request while subagents hold it
   let subHoldSince = 0;           // when this send first found subagents running (the pre-type cap counts from here)
+  /* A busy target whose TURN is idle is busy only on background agents (core/turnGate). Time held on that alone is
+     counted across the send and capped like #179's hold; with `"deliver":"when-turn-idle"` it is typed at once. */
+  const whenTurnIdle = req.deliver === DELIVER_WHEN_TURN_IDLE;
+  let backgroundMs = 0;
+  let lastBackgroundAt = 0;
+  let heldForBackground = false;   // one log line per request
+  let typedPastBackground = false; // one log line per request
+  /* Why it is waiting, written into the held file (`_hold`) when the reason changes, so a sender can read it there. */
+  let heldWhy: HoldWhy | '' = '';
+  const noteHold = (why: HoldWhy | null, text = ''): void => {
+    if ((why ?? '') === heldWhy) return;
+    heldWhy = why ?? '';
+    writeHoldNote(heldPath, why ? { why, text, since: Date.now(), surface: MY_SURFACE } : null);
+  };
   /* A transcript we cannot read cannot verify anything, and re-typing on that is how one message
      arrived three times. Typed once → done, said plainly; never typed → nothing to finish here. */
   const finishUnverifiable = (): void => {
@@ -959,9 +976,13 @@ async function runSend(
     const target = targetByName(req.name);
     if (!target && stoppedByAmbiguity()) return;
     /* A live but busy target is waited on until its next idle (QUEUE_CEILING_MS), not
-       30 min; the never-type-into-busy rule is unchanged. */
+       30 min. Text is never typed into a running turn; a target busy only on background agents is
+       told apart from one by its transcript, just below. */
     const decision = decideSend(target, Date.now() - queuedAt, TIMINGS.QUEUE_CEILING_MS);
     if (decision.do === 'undeliverable') { markUndelivered(heldPath, req, decision.reason); return; }
+    /* The sender opted in and the target's turn is idle: typed even with background agents running (the #179
+       subagent hold below is skipped too; its landed-in-a-subagent guard is not). */
+    let typeIntoIdleTurn = decision.do === 'deliver' && whenTurnIdle;
     if (decision.do === 'hold') {
       if (!fs.existsSync(heldPath)) return;   // adopted or cleaned up elsewhere
       /* Once typed, the hold is MAX_HOLD_MS, not the 24 h queue ceiling. The budget was checked only on the branches a
@@ -979,8 +1000,36 @@ async function runSend(
         markUndelivered(heldPath, req, `sent to '${req.name}' ${attempts}x; it has been busy since, and in ${Math.round((Date.now() - firstTypedAt) / 60000)} min the message never appeared in its transcript`);
         return;
       }
-      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
-      continue;
+      if (target && isBusy(target.status)) {
+        /* Claude Code says busy for a running turn AND for background agents with the turn idle, and does not say
+           which. The transcript does: a turn (or no answer) holds as always; agents alone get #179's cap back. */
+        const step = busyHoldStep({ turn: turnStateOf(target.sessionId), whenTurnIdle, backgroundMs, lastBackgroundAt, now: Date.now() });
+        backgroundMs = step.backgroundMs;
+        lastBackgroundAt = step.lastBackgroundAt;
+        if (step.do === 'give-up') {
+          if (firstTypedAt && landedInSubagent(target.sessionId)) return;
+          const late = firstTypedAt && baseline !== undefined ? count(target.sessionId) : null;
+          if (late !== null && baseline !== undefined && late > baseline) {
+            try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+            log(`delivered → '${req.name}' (verified late)`);
+            return;
+          }
+          markUndelivered(heldPath, req, backgroundGiveUpReason(req.name, backgroundMs, !!firstTypedAt));
+          return;
+        }
+        if (step.do === 'hold') {
+          if (step.why === 'background' && !heldForBackground) { heldForBackground = true; log(`holding a message for '${req.name}': it is idle at its prompt with background agents running`); }
+          noteHold(step.why, holdText(step.why, req.name));
+          await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+          continue;
+        }
+        if (!typedPastBackground) { typedPastBackground = true; log(`send → '${req.name}': its turn is idle with background agents running; typing it now, as the sender asked (deliver: ${DELIVER_WHEN_TURN_IDLE})`); }
+        typeIntoIdleTurn = true;
+      } else {
+        noteHold('status', holdText('status', req.name, decision.reason, target?.status ?? ''));
+        await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+        continue;
+      }
     }
     /* One at a time, oldest first; a newer message from the same sender replaces an older
        one still waiting. Only before the first type: once typed, a message is in flight. */
@@ -997,6 +1046,7 @@ async function runSend(
       }
       if (turn.do === 'wait') {
         if (!fs.existsSync(heldPath)) return;
+        noteHold('queue', holdText('queue', req.name, turn.behind));
         await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
         continue;
       }
@@ -1055,7 +1105,7 @@ async function runSend(
        unreadable transcript after a type is finished, never retyped; the hold clock counts only time on subagents. */
     const step = preTypeStep({
       firstTypedAt, mainNow: firstTypedAt ? count(sessionId) : 0, baseline, now: Date.now(), maxHoldMs: MAX_HOLD_MS,
-      subLive: liveSubagents(subagentStates(sessionId), Date.now()), holdSince: subHoldSince,
+      subLive: typeIntoIdleTurn ? 0 : liveSubagents(subagentStates(sessionId), Date.now()), holdSince: subHoldSince,
     });
     subHoldSince = step.holdSince;
     const subHold = step.do;
@@ -1072,6 +1122,7 @@ async function runSend(
         return;
       }
       if (!fs.existsSync(heldPath)) return;
+      noteHold('subagents', holdText('subagents', req.name));
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
     }
@@ -1115,6 +1166,7 @@ async function runSend(
         return;
       }
       if (!fs.existsSync(heldPath)) return;
+      noteHold('draft', holdText('draft', req.name));
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
     }
@@ -1132,6 +1184,7 @@ async function runSend(
     /* The request must still exist at the moment of typing. A hold deleted by hand (or
        retired by a newer message) between attempts was typed anyway — the "re-send from memory". */
     if (!fs.existsSync(heldPath)) return;
+    noteHold(null);   // no longer waiting: being typed, then verified
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
     emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
