@@ -72,7 +72,7 @@ test('The panel, notifications and the palette use the operator list; the bus ke
   /* Since the one effective status (main/sessionStatus): the overlay is effectiveSessions(); the source is still the operator list. */
   assert.match(host, /const registry = aios\.listOperatorSessions\(\);[\s\S]{0,300}const running = effectiveSessions\(registry\);\s*lastShownStatuses = running\.map\(\(a\) => a\.status\);\s*this\.attention\.tick/, 'panel rows + "needs you" notifications');
   assert.match(main, /running: effectiveSessions\(aios\.listOperatorSessions\(\)\),/, 'the palette session list');
-  assert.match(bus, /const all = aios\.listRunningAgents\(\);\s*const real = resolveSessionName\(name, all\.map\(\(a\) => a\.name\)\);/, 'send/kill still find background agents by name (the full list, any case)');
+  assert.match(bus, /const all = aios\.listRunningAgents\(\);\s*const v = resolveName\(name, all\.map\(\(a\) => a\.name\)\);/, 'send/kill still find background agents by name (the full list, any case)');
 });
 
 /* What's New for someone who skipped a release (operator's question, 2026-09-23). */

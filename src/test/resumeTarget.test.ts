@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentNamesIn, latestAgentName, pickResume, isSafeSessionId, staleResumeName, type ResumeCandidate } from '../core/resumeTarget';
+import { agentNamesIn, latestAgentName, pickResume, isSafeSessionId, staleResumeName, type ResumeCandidate } from '@the-aios/surface-core/resumeTarget';
 import { parseRequest, buildResumeCmd, buildSpawnCmd } from '../core/commandBus';
 
 const rec = (name: string, sid = 's1') =>
@@ -104,7 +104,7 @@ test('a WRITTEN but unrecognised verb is refused, not defaulted to spawn', () =>
 });
 
 test('every known verb survives a round trip, case-insensitively', () => {
-  for (const v of ['spawn', 'kill', 'send', 'resume']) {
+  for (const v of ['spawn', 'kill', 'send', 'resume', 'open']) {
     assert.equal(parseRequest(`{"action":"${v.toUpperCase()}","name":"w","prompt":"p"}`)?.action, v);
   }
 });

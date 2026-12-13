@@ -64,13 +64,27 @@ test('the dispatcher sends the SIGTERM only after decideKill, and has no other p
   assert.ok(start > 0, 'the kill branch must exist');
   const branch = src.slice(start, src.indexOf("} else if (req.action === 'resume')", start));
   const guard = branch.indexOf('decideKill(');
-  const sigterm = branch.indexOf("process.kill(t.pid, 'SIGTERM')");
+  const sigterm = branch.indexOf('closeSession(t.name, t.pid)');
   assert.ok(guard > 0 && sigterm > guard, 'decideKill runs before the SIGTERM');
   const refusal = branch.slice(guard, sigterm);
   assert.match(refusal, /if \(!verdict\.kill\) \{[\s\S]*?return;\s*\}/, 'a refusal returns before the SIGTERM');
   assert.match(refusal, /if \(verdict\.byExpect\) \{[^\n]*archiveRefusedKill\(heldPath, verdict\.reason\); \}\s*else markUndelivered\(heldPath, req, verdict\.reason\);/,
     '#70: refused by expect → archived; any other refusal → dead letter');
-  assert.equal((src.match(/process\.kill\(t\.pid, 'SIGTERM'\)/g) || []).length, 1, 'one SIGTERM site');
+  /* The kill itself is the shared one (@the-aios/surface-core/killSession). One call site, behind the guard;
+     and the only `process.kill` that can carry a real signal in this file is the one inside killIo. */
+  assert.equal((src.match(/closeSession\(t\.name, t\.pid\)/g) || []).length, 1, 'one kill site');
+  assert.equal((src.match(/closeSession\(/g) || []).length, 2, 'the definition and that one call');
+  assert.equal((src.match(/process\.kill\(/g) || []).length, 1, 'no other signal is sent from this file');
+  assert.match(src, /const scope = killScope\(rows, pid, process\.pid, others, process\.platform, parentCommand\);/, 'what is signalled is decided by the shared rule, with its default rules (a session is `claude`; a parent that leads the group must be the wrapper\'s launcher)');
+  assert.match(src, /signal: \(pidOrGroup, sig\) => \{ process\.kill\(pidOrGroup, sig\); \},/);
+  /* And a SIGKILL can only follow while the SAME process is still there: its start time is taken
+     when the kill begins, and a pid that now belongs to something else reads as "not running". */
+  assert.match(src, /const born = procIdentity\(pid\)\?\.startedAt;/);
+  const cs = src.slice(src.indexOf('function closeSession('));
+  assert.ok(cs.indexOf('const born = procIdentity(pid)?.startedAt;') > 0 && cs.indexOf('const born = procIdentity(pid)?.startedAt;') < cs.indexOf('processTable()'), 'the identity is read BEFORE the process table, so a pid reused in between is caught');
+  assert.match(src, /if \(p !== pid \|\| born === undefined\) return false;/);
+  assert.match(src, /return !!now && !now\.zombie && now\.startedAt === born;/);
+  assert.match(src, /void terminate\(scope, pid, killIoFor\(pid, born\)\)/);
   assert.doesNotMatch(branch, /catch \{ \/\* parsed once already \*\/ \}/, 'the swallowed re-read is gone');
 });
 
@@ -110,10 +124,10 @@ test('a request claimed WITHOUT expect and rewritten to add one is a change too'
 test('the dispatcher takes the guard from the claimed body, not from the re-read', () => {
   const src = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   assert.match(src, /const verdict = decideKill\(body, \(\) => fs\.readFileSync\(heldPath, 'utf8'\), t,/, 'decideKill gets the claimed body first');
-  assert.match(src, /function runImmediate\(.*, body: Record<string, unknown>\): void \{/, 'runImmediate requires the body');
-  assert.match(src, /return \{ heldPath, req, at, body: bodyForTried \};/, 'claim hands back the body it parsed');
+  assert.match(src, /function runImmediate\(.*, body: Record<string, unknown>(, seen = \{[^}]*\})?\): void \{/, 'runImmediate requires the body (contract 5 adds when the request was first seen, for open)');
+  assert.match(src, /return \{ heldPath: r\.heldPath, req, at: r\.at, body: r\.body \};/, 'claim hands back the body as it was written, from the shared claim');
   assert.equal((src.match(/runImmediate\(win, [^)]*\);/g) || []).length, 2, 'both callers');
-  assert.match(src, /runImmediate\(win, held\.heldPath, held\.req, held\.body\);/);
+  assert.match(src, /runImmediate\(win, held\.heldPath, held\.req, held\.body(, seen)?\);/);
   assert.match(src, /runImmediate\(win, p, real, body\);/);
 });
 
@@ -240,12 +254,12 @@ test('the App declares kill-expect in its presence record; a record without it d
     assert.equal(presenceHonoursExpect(r), false, JSON.stringify(r));
   }
   const src = fs.readFileSync('src/main/commandBus.ts', 'utf8');
-  assert.match(src, /function presenceBody\([^)]*\)[^{]*\{\s*return \{[^}]*capabilities: \[KILL_EXPECT_CAPABILITY\]/, 'presence carries the capability');
+  assert.match(src, /function presenceBody\([^)]*\)[^{]*\{\s*return serializePresenceRecord\(buildPresenceRecord\(\{[^}]*capabilities: \[KILL_EXPECT_CAPABILITY\]/, 'presence carries the capability, in the record shape both surfaces write');
   assert.equal((src.match(/const body = presenceBody\(root, appVersion\);/g) || []).length, 2, 'both presence writers (announce and heal) use it');
 });
 
 test('the inbox README tells writers to check the capability and pin the surface', () => {
-  const src = fs.readFileSync('src/core/inboxReadme.ts', 'utf8');
+  const src = fs.readFileSync('packages/core/src/inboxReadme.ts', 'utf8');   // the one text both surfaces write
   assert.match(src, /"kill-expect"/);
   assert.match(src, /"surface": "app"/);
   assert.match(src, /reduces the risk/);

@@ -225,8 +225,10 @@ test('What the App records is what canonical provenance.py recognises — across
 test('Every bus delivery records the exact text the session receives, before it is typed', () => {
   const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
   assert.match(bus, /recordTyped\(deliverText, req\.name, 'send', req\.from\);[^\n]*\n\s*emit\(win\(\), 'sendByName'/);
-  assert.match(bus, /recordTyped\(taskFile \? taskFileInstruction\(taskFile\) : \(req\.task \|\| 'Start session'\), req\.name, 'spawn'\);/);
-  assert.match(bus, /if \(req\.prompt\) recordTyped\(taskFile \? taskFileInstruction\(taskFile\) : req\.prompt, req\.name, 'resume', req\.from\);/);
+  /* The first prompt depends on how a spilled task travels (core TaskTransport): the task itself when
+     the shell reads the file, the read-the-file line when the session does. firstPromptText decides. */
+  assert.match(bus, /recordTyped\(firstPromptText\(req\.task \|\| 'Start session', taskFile, taskVia\) as string, req\.name, 'spawn'\);/);
+  assert.match(bus, /const typed = firstPromptText\(req\.prompt, taskFile, taskVia\);\s*if \(typed\) recordTyped\(typed, req\.name, 'resume', req\.from\);/);
 });
 
 test('#24 contrast: every text token clears 4.5:1 on every surface, in both themes — read from theme.css', () => {
@@ -415,7 +417,7 @@ test('The App waits for the next idle, in order, superseding, aged — and verif
   assert.match(bus, /const stamped = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);[\s\S]{0,400}deliverText = needsPointer\(stamped\) && !needsPointer\(rawDeliver\) \? rawDeliver : stamped;\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the text actually typed (stamped, unless the stamp would cross the limit)');
   assert.match(bus, /heldMs: Date\.now\(\) - firstTypedAt,/, 'a message that queued for hours still gets its whole verification window');
   assert.doesNotMatch(bus, /Date\.now\(\) - claimedAt >= MAX_HOLD_MS/);
-  const readme = fs.readFileSync(path.join(ROOT, 'src', 'core', 'inboxReadme.ts'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'packages', 'core', 'src', 'inboxReadme.ts'), 'utf8');
   assert.match(readme, /\*\*In order, latest wins\.\*\*/);
 });
 

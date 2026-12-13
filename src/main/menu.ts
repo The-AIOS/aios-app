@@ -1,5 +1,7 @@
 import { app, Menu, BrowserWindow, shell } from 'electron';
 import { t } from '../i18n';
+import { updateFrameworkCommand } from '../core/frameworkPair';
+import { shellSettings } from './aios';
 
 /** ⇧⌘A — *Launch agent*, the in-app agent picker, as before the quick bar. */
 export const LAUNCH_AGENT_ACCEL = 'CmdOrCtrl+Shift+A';
@@ -67,7 +69,7 @@ export function installMenu(getWin: () => BrowserWindow | undefined): void {
            AIOS" read as the same thing). Windows and Linux have no app menu, so both are in Help there. Set Up & Health Check
            lives in Help only: it was listed twice. */
         { label: t('menu.checkUpdates'), click: () => intent('checkUpdates') },
-        { label: t('menu.updateFramework'), click: () => term('update', "claude '/aios:update'") },
+        { label: t('menu.updateFramework'), click: () => term('update', updateFrameworkCommand(shellSettings().claudeCmd)) },
         { type: 'separator' },
         { label: t('menu.syncCompanies'), click: () => term('company-sync', "claude '/aios:company --sync-all'") },
         { type: 'separator' },
@@ -277,7 +279,7 @@ export function installMenu(getWin: () => BrowserWindow | undefined): void {
     template.shift(); // non-mac: fold app menu into defaults
     /* …which took both update items with it: on Windows and Linux they live in Help, where those platforms keep them. */
     const help = template.find((m) => m.role === 'help');
-    if (help && Array.isArray(help.submenu)) help.submenu.push({ type: 'separator' }, { label: t('menu.checkUpdates'), click: () => intent('checkUpdates') }, { label: t('menu.updateFramework'), click: () => term('update', "claude '/aios:update'") });
+    if (help && Array.isArray(help.submenu)) help.submenu.push({ type: 'separator' }, { label: t('menu.checkUpdates'), click: () => intent('checkUpdates') }, { label: t('menu.updateFramework'), click: () => term('update', updateFrameworkCommand(shellSettings().claudeCmd)) });
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   void app; // (referenced for platform docs)
