@@ -79,6 +79,14 @@ jobs:
           GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
           AIOS_SMOKE_STRICT: '1'
 
+      # The page's own lifecycle, against the real Electron: a request left in the inbox before launch waits for the
+      # page, a spawn claimed while it is gone is held, and the page comes back by itself. The unit job installs
+      # without Electron, so there these skip; here they run, and STRICT turns a skip into a failure.
+      - name: The page's lifecycle, end to end (strict)
+        run: npm run test:e2e:view
+        env:
+          AIOS_VIEW_E2E_STRICT: '1'
+
   linux-dist:
     # Why this exists: a contributor's "it builds and the gates pass on Linux Mint" is a claim,
     # and the repo's own doctrine is that a check you ran beats a claim you were handed. This is
