@@ -32,7 +32,7 @@ import {
   isHoldPath, decideSend, safeNeedle, parseClaim,
   shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, maxAttemptsFor,
   triedBy, withTried, fulfillerId, type SendTarget,
-  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, writtenName, type QueuedSend,
+  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, batchRetires, writtenName, type QueuedSend,
 } from '@the-aios/surface-core/sendQueue';
 import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
@@ -968,7 +968,14 @@ async function runSend(
          as one prompt, oldest first, each with its own queue line. Each is first recorded in this
          request's own file (`_batch`), so a dead letter for it carries every part, then archived as
          `.batched`. A batch is spilled to a payload file like any long prompt. */
-      const batch = takeBatch(heldPath, batchFor(me, heldSends()));
+      const heldNow = heldSends();
+      const batchKeys = batchFor(me, heldNow);
+      /* A carried part that replaces a held send never runs its own turn: retire what it replaces here, first. */
+      for (const r of batchRetires(heldNow.filter((h) => batchKeys.includes(h.key)), heldNow)) {
+        archiveSuperseded(path.join(path.dirname(heldPath), r.old.key), r.by);
+        log(`retired ${r.old.key} — superseded by ${r.by}, which rides with ${me.key}`);
+      }
+      const batch = takeBatch(heldPath, batchKeys);
       if (batch.length) {
         const now = Date.now();
         const combined = batchText([{ text: req.prompt, waitedMs: now - queuedAt, from: req.from },

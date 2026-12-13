@@ -69,7 +69,8 @@ test('points 2 and 5: a merge always goes whole by payload file, one pointer lin
   assert.equal(batchDelivery(1, 'hello there'), 'inline');
   assert.equal(batchDelivery(1, 'two\nlines'), 'payload');
   assert.equal(batchDelivery(1, 'x'.repeat(1025)), 'payload');
-  const go = bus.indexOf('const batch = takeBatch(heldPath, batchFor(me, heldSends()));');
+  const go = bus.indexOf('const batch = takeBatch(heldPath, batchKeys);');
+  assert.match(bus, /for \(const r of batchRetires\(heldNow\.filter\(\(h\) => batchKeys\.includes\(h\.key\)\), heldNow\)\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), r\.old\.key\), r\.by\);/, 'the carrier retires what a carried part replaces, before it takes the batch');
   const typed = bus.indexOf("emit(win(), 'sendByName'");
   assert.ok(go > 0 && typed > go, 'taken at go time, before anything is typed');
   const seg = bus.slice(go, go + 2400);

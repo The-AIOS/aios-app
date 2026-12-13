@@ -404,6 +404,20 @@ export function supersedes(me: QueuedSend, held: readonly QueuedSend[]): QueuedS
   return held.filter((h) => replacesIt(me, h));
 }
 
+/**
+ * #266: what the carrier must retire for the parts it carries. A carried part that names a held send
+ * to replace never runs its own turn, so it would never retire that send, which would then be
+ * delivered after all. The carrier retires it instead, as superseded by that part.
+ */
+export function batchRetires(carried: readonly QueuedSend[], held: readonly QueuedSend[]): { old: QueuedSend; by: string }[] {
+  const out: { old: QueuedSend; by: string }[] = [];
+  for (const h of held) {
+    const by = carried.filter((p) => replacesIt(p, h)).sort(queueOrder).pop();
+    if (by && !carried.some((p) => p.key === h.key)) out.push({ old: h, by: by.key });
+  }
+  return out;
+}
+
 const ageText = (waitedMs: number): string => {
   const min = Math.round(Math.max(0, waitedMs) / 60000);
   return min < 1 ? 'under 1 min' : min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`;
