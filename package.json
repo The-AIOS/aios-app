@@ -16,6 +16,7 @@
     "start": "npm run compile && electron .",
     "rebuild": "electron-rebuild -f -w node-pty",
     "test": "npm run compile && npm test -w @the-aios/surface-core && node --test --test-timeout=120000 \"out/test/*.test.js\"",
+    "test:e2e:view": "node --test --test-timeout=180000 \"out/test/view*.e2e.test.js\"",
     "smoke": "npm run compile && electron . --smoke",
     "sync-core": "node scripts/sync-core.mjs",
     "check:tokens": "node scripts/check-forbidden-tokens.mjs",
