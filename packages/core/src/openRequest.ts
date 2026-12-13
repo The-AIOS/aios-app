@@ -138,7 +138,7 @@ export function windowsShape(p: string): 'bad-path' | 'not-absolute' | null {
   const rest = p.slice(2);
   if ([...p].length > MAX_PATH || /[\\/]$/.test(p) || rest.includes(':')) return 'bad-path';
   for (const seg of rest.split(/[\\/]+/).filter(Boolean)) {
-    if (seg === '.' || seg === '..' || /[. ]$/.test(seg) || /~[0-9]/.test(seg) || RESERVED.test(fold(seg.split('.')[0].replace(/ +$/, '')))) return 'bad-path';
+    if (seg === '.' || seg.startsWith('..') || /[. ]$/.test(seg) || /~[0-9]/.test(seg) || RESERVED.test(fold(seg.split('.')[0].replace(/ +$/, '')))) return 'bad-path';
   }
   return null;
 }
@@ -205,7 +205,9 @@ export function looksLikeFramework(root: string, fs: OpenFs = nodeOpenFs): boole
 /**
  * Check 9: walk `p` (already inside a root as text) one segment at a time from the resolved root. A
  * link is read, not followed; if its target, as text, is outside every resolved root the walk stops
- * there and the target is never touched. Null for a missing segment, a loop, or a way out.
+ * there and the target is never touched. Null for a missing segment, a loop, or a way out; for a
+ * segment starting with '..'; and for anything but a folder (or a link to one) before the last segment,
+ * so `<file>/..namedfork/rsrc` and its like never resolve.
  */
 export function resolveWithin(p: string, roots: readonly PreparedRoot[], fs: OpenFs, platform: NodeJS.Platform): string | null {
   const f = form(p, platform);
@@ -220,9 +222,11 @@ export function resolveWithin(p: string, roots: readonly PreparedRoot[], fs: Ope
   let hops = 0;
   while (queue.length) {
     const c = queue.shift() as string;
+    if (c.startsWith('..')) return null;
     const cand = cur === '/' ? '/' + c : cur + '/' + c;
     const st = fs.lstat(cand);
     if (!st) return null;
+    if (st.kind !== 'symlink' && queue.length && st.kind !== 'dir') return null;
     if (st.kind === 'symlink') {
       if (++hops > MAX_HOPS) return null;
       const target = fs.readlink(cand);
@@ -272,7 +276,8 @@ export function decideOpen(i: OpenInput): OpenDecision {
     if (w) return no(w, w === 'bad-path' ? `that path form is never opened: ${p}` : `'path' must be absolute: ${p}`, name);
   } else {
     if (p.startsWith('~') || !p.startsWith('/')) return no('not-absolute', `'path' must be absolute: ${p}`, name);
-    if (p.split('/').some((s) => s === '.' || s === '..')) return no('bad-path', `'path' must not contain . or .. segments: ${p}`, name);
+    /* A segment that starts with '..' is refused whole: on macOS `<file>/..namedfork/rsrc` reads a file's resource fork. */
+    if (p.split('/').some((s) => s === '.' || s.startsWith('..'))) return no('bad-path', `'path' must not contain a . segment or one starting with ..: ${p}`, name);
   }
   if ([...p].length > MAX_PATH || /[\\/]$/.test(p)) return no('bad-path', `'path' must name a file, in at most ${MAX_PATH} characters`, name);
   // 6. line
