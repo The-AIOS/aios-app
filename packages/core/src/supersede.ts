@@ -17,3 +17,18 @@ export function supersededName(heldBasename: string): string {
 export function supersededBody(body: Record<string, unknown>, by: string, surface: string, nowMs: number): Record<string, unknown> {
   return { ...body, _superseded: { by, at: nowMs, surface, reason: 'a newer message from the same sender replaced it before delivery' } };
 }
+
+/**
+ * #266: a message carried inside an older one's prompt (`batchFor`) leaves the inbox as
+ * `_archive/<name>.json.batched`, naming the request that carried it. It was delivered with that one:
+ * if that one ends as a dead letter, the dead letter holds this message's text too (`_batch`).
+ */
+export const BATCHED_SUFFIX = '.batched';
+
+export function batchedName(heldBasename: string): string {
+  return heldBasename.replace(/\.holding$/, '') + BATCHED_SUFFIX;
+}
+
+export function batchedBody(body: Record<string, unknown>, into: string, surface: string, nowMs: number): Record<string, unknown> {
+  return { ...body, _batched: { into, at: nowMs, surface, reason: 'delivered as part of an older message from the same sender, in one prompt' } };
+}

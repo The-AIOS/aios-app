@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { decideSend, queueTurn, stampAge, TIMINGS, type QueuedSend } from '../src/sendQueue';
+import { decideSend, queueTurn, stampAge, batchFor, batchText, TIMINGS, type QueuedSend } from '../src/sendQueue';
 
 const FIX = path.join(__dirname, '..', '..', 'cases', 'inbox-queue.conformance.json');
 const fx = JSON.parse(fs.readFileSync(FIX, 'utf8')) as { cases: Record<string, unknown>[] };
@@ -20,6 +20,11 @@ for (const c of fx.cases) {
     } else if (c.queue) {
       const q = c.queue as { me: QueuedSend; held: QueuedSend[] };
       assert.deepEqual(queueTurn(q.me, q.held), c.expect);
+    } else if (c.batch) {
+      const q = c.batch as { me: QueuedSend; held: QueuedSend[] };
+      assert.deepEqual(batchFor(q.me, q.held), c.expect);
+    } else if (c.batchText) {
+      assert.equal(batchText(c.batchText as { text: string; waitedMs: number; from?: string }[]), c.expect);
     } else if (c.stamp) {
       const s = c.stamp as { text: string; waitedMs: number; from?: string };
       assert.equal(stampAge(s.text, s.waitedMs, s.from), c.expect);
@@ -38,7 +43,7 @@ test('review blocker 5: an adopted hold keeps its FIRST queue time, so a correct
   withQueuedAt(A, 30 * 60_000);   // the App restarts at 10:30 and ADOPTS A — re-claiming must not move it
   assert.equal(queuedAtOf(A, 0), 10 * 60_000, '_queuedAt is set once and kept');
   const qA = { key: 'A', target: 'w', from: 'buddai', queuedAt: queuedAtOf(A, 0) };
-  const qB = { key: 'B', target: 'w', from: 'buddai', queuedAt: queuedAtOf(B, 0) };
+  const qB = { key: 'B', target: 'w', from: 'buddai', queuedAt: queuedAtOf(B, 0), replaces: true };   // #266: a correction says it replaces
   assert.deepEqual(queueTurn(qA, [qB]), { do: 'superseded', by: 'B' }, 'the old message is the one retired');
   assert.deepEqual(queueTurn(qB, [qA]), { do: 'go' }, 'and the correction is delivered');
 });

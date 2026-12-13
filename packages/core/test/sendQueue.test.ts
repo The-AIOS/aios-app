@@ -340,7 +340,7 @@ import { supersedes as supersedes64, queueTurn as queueTurn64 } from '../src/sen
 test('operator test 6.4: a correction retires the older message itself, whatever order the checks run in', () => {
   // The run that failed: an older RESUME (prompt) and a newer SEND, same sender, same busy target.
   const older = { key: 'q-resume.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 1000 };
-  const newer = { key: 'q-send.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 21000 };
+  const newer = { key: 'q-send.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 21000, replaces: true };   // #266: a correction says so
   const inbox = new Set([older.key, newer.key]);
   const held = () => [older, newer].filter((h) => inbox.has(h.key));
   // The target goes idle and the NEWER checks first (the order that broke it).
@@ -354,4 +354,5 @@ test('operator test 6.4: a correction retires the older message itself, whatever
   assert.deepEqual(supersedes64({ ...newer, from: undefined }, [older, newer]), [], 'without a sender nothing is superseded');
   assert.deepEqual(supersedes64(newer, [{ ...older, from: 'someone-else' }]), [], 'another sender\'s message is never retired');
   assert.deepEqual(supersedes64(older, [older, newer]), [], 'an older message never retires a newer one');
+  assert.deepEqual(supersedes64({ ...newer, replaces: undefined }, [older, newer]), [], '#266: a newer message that does not say replaces retires nothing');
 });

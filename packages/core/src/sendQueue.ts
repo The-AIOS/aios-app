@@ -311,39 +311,84 @@ export const TIMINGS = {
 } as const;
 
 /**
- * Whose turn is it? Held `send`s to one target go out OLDEST FIRST (by claim time), and
- * a newer message from the same sender (`from`, contract 4) SUPERSEDES an older one still waiting:
- * a coordinator re-briefing a busy builder wants the latest brief read, not every draft in a row.
+ * Whose turn is it? Held `send`s to one target go out OLDEST FIRST (by first queue time).
+ *
+ * #266, nothing lost by default: several messages from one sender (`from`, contract 4) to one busy
+ * target are all delivered. The oldest goes first and carries the newer ones from the same sender
+ * with it, as ONE prompt (`batchFor`, `batchText`); they wait behind it until then. A message
+ * REPLACES older ones from its sender only when it says so, with `"replaces": true`: a coordinator
+ * re-briefing a busy worker still gets only the latest brief read. A replaced message is archived as
+ * `.superseded`, never dropped silently. Without `from`, nothing is batched and nothing replaced.
  * Pure: the caller lists the held sends it can see (both surfaces' `.holding` files).
  */
-export interface QueuedSend { key: string; target: string; from?: string; queuedAt: number }
+export interface QueuedSend {
+  key: string; target: string; from?: string; queuedAt: number;
+  /** The request said `"replaces": true`: it replaces the older messages from its sender still waiting. */
+  replaces?: boolean;
+  /** A plain `send` whose text can join another's prompt (not a slash command, not a resume). */
+  batchable?: boolean;
+}
 export type QueueTurn = { do: 'go' } | { do: 'wait'; behind: string } | { do: 'superseded'; by: string };
+
+const queueOrder = (a: QueuedSend, b: QueuedSend) => a.queuedAt - b.queuedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+/** The newest message that replaces `h`: same target, same sender, queued later, and saying `replaces`. */
+function replacerOf(h: QueuedSend, all: readonly QueuedSend[]): QueuedSend | undefined {
+  if (!h.from) return undefined;
+  return all.filter((o) => o.key !== h.key && o.target === h.target && o.from === h.from && o.replaces && queueOrder(o, h) > 0)
+    .sort(queueOrder).pop();
+}
 
 export function queueTurn(me: QueuedSend, held: readonly QueuedSend[]): QueueTurn {
   const same = held.filter((h) => h.key !== me.key && h.target === me.target);
-  const order = (a: QueuedSend, b: QueuedSend) => a.queuedAt - b.queuedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  if (me.from) {
-    const newer = same.filter((h) => h.from === me.from && order(h, me) > 0).sort(order).pop();
-    if (newer) return { do: 'superseded', by: newer.key };
-  }
-  /* An older entry only blocks if it is still going to be delivered — one that a newer message
-     from its own sender supersedes is about to retire, and must not hold the line. */
-  const live = same.filter((h) => !(h.from && same.concat(me).some((o) => o.from === h.from && order(o, h) > 0)));
-  const ahead = live.filter((h) => order(h, me) < 0).sort(order)[0];
+  const all = same.concat(me);
+  const by = replacerOf(me, all);
+  if (by) return { do: 'superseded', by: by.key };
+  /* An older entry only blocks if it is still going to be delivered: one a newer message from its own
+     sender replaces is about to retire, and must not hold the line. */
+  const live = same.filter((h) => !replacerOf(h, all));
+  const ahead = live.filter((h) => queueOrder(h, me) < 0).sort(queueOrder)[0];
   return ahead ? { do: 'wait', behind: ahead.key } : { do: 'go' };
 }
 
 /**
- * The older holds `me` replaces (same target, same `from`, queued earlier). The NEWER message retires
- * them itself, just before it types. Measured on aiostest (0.11.0 test 6.4): supersession used to be
- * decided only by the OLDER message's own check, so when the newer one was delivered and removed
- * first, the older one found nothing newer and was delivered too — a stale brief, after its own
- * correction. Retiring them at the moment the replacement goes out makes it independent of timing.
+ * #266: the newer messages `me` carries when it goes, oldest first: still waiting, same target, same
+ * sender, not replaced, and batchable. The run stops at the first one that cannot join (a slash
+ * command), so nothing is delivered out of the order it was sent in; that one goes on its own turn.
+ */
+export function batchFor(me: QueuedSend, held: readonly QueuedSend[]): string[] {
+  if (!me.from || !me.batchable) return [];
+  const all = held.filter((h) => h.key !== me.key).concat(me);
+  if (replacerOf(me, all)) return [];   // it is about to retire: it carries nothing
+  const mine = all.filter((h) => h.key !== me.key && h.target === me.target && h.from === me.from && queueOrder(h, me) > 0 && !replacerOf(h, all))
+    .sort(queueOrder);
+  const out: string[] = [];
+  for (const h of mine) { if (!h.batchable) break; out.push(h.key); }
+  return out;
+}
+
+/**
+ * The older holds `me` replaces (same target, same `from`, queued earlier), only when `me` says
+ * `replaces`. The NEWER message retires them itself, just before it types. Measured on aiostest
+ * (0.11.0 test 6.4): supersession used to be decided only by the OLDER message's own check, so when
+ * the newer one was delivered and removed first, the older one found nothing newer and was delivered
+ * too. Retiring them at the moment the replacement goes out makes it independent of timing.
  */
 export function supersedes(me: QueuedSend, held: readonly QueuedSend[]): QueuedSend[] {
-  if (!me.from) return [];
-  const order = (a: QueuedSend, b: QueuedSend) => a.queuedAt - b.queuedAt || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  return held.filter((h) => h.key !== me.key && h.target === me.target && h.from === me.from && order(h, me) < 0);
+  if (!me.from || !me.replaces) return [];
+  return held.filter((h) => h.key !== me.key && h.target === me.target && h.from === me.from && queueOrder(h, me) < 0);
+}
+
+/**
+ * #266: the one prompt a batch is typed as. Every part keeps its own `[queued … ago by <from>]` line,
+ * whatever its age, so the receiver sees each message, who sent it, and how long it waited.
+ */
+export function batchText(parts: readonly { text: string; waitedMs: number; from?: string }[]): string {
+  return parts.map((p) => {
+    const min = Math.round(Math.max(0, p.waitedMs) / 60000);
+    const age = min < 1 ? 'under 1 min' : min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`;
+    return `[queued ${age} ago${p.from ? ` by ${p.from}` : ''}] ${p.text}`;
+  }).join('\n\n');
 }
 
 /**

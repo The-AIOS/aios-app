@@ -18,7 +18,7 @@ import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
 import { staleResumeName } from '@the-aios/surface-core/resumeTarget';
 import { trustBlockedReason } from '../core/trustPrompt';
-import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS } from '@the-aios/surface-core/supersede';
+import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS, batchedName, batchedBody, BATCHED_SUFFIX } from '@the-aios/surface-core/supersede';
 import { resolveSessionName, resolveFormerName, sessionKey } from '@the-aios/surface-core/nameMatch';
 import { resolveName, ambiguousReason, ambiguousAfterTypedReason } from '@the-aios/surface-core/nameResolve';
 import { pidAlive, ownPidAlive } from '@the-aios/surface-core/pidAlive';
@@ -32,7 +32,7 @@ import {
   isHoldPath, decideSend, safeNeedle, parseClaim,
   shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, maxAttemptsFor,
   triedBy, withTried, fulfillerId, type SendTarget,
-  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, type QueuedSend,
+  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, type QueuedSend,
 } from '@the-aios/surface-core/sendQueue';
 import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
@@ -616,7 +616,11 @@ function heldSends(): QueuedSend[] {
       /* A hold whose holder is DEAD is not in line (review should-fix 8): it would block its target
          until someone adopts it. The periodic adoption below picks it up. */
       if (c && !alive(c.pid)) continue;
-      out.push({ key: n, target: sessionKey(b.name), from: cleanFrom(b.from), queuedAt: queuedAtOf(b, c ? c.at : fs.statSync(path.join(dir, n)).mtimeMs) });
+      out.push({
+        key: n, target: sessionKey(b.name), from: cleanFrom(b.from), queuedAt: queuedAtOf(b, c ? c.at : fs.statSync(path.join(dir, n)).mtimeMs),
+        replaces: b.replaces === true,   // #266: only an explicit replace retires an older message
+        batchable: normalizeVerb(b.action) === 'send' && typeof b.prompt === 'string' && !!b.prompt && !/^\s*\//.test(b.prompt),
+      });
     } catch { /* mid-write or gone */ }
   }
   return out;
@@ -740,6 +744,47 @@ function archiveSuperseded(heldPath: string, by: string): void {
       try { if (Date.now() - fs.statSync(path.join(dir, n)).mtimeMs > SUPERSEDED_KEEP_MS) fs.unlinkSync(path.join(dir, n)); } catch { /* gone */ }
     }
   } catch { try { fs.unlinkSync(heldPath); } catch { /* already gone */ } }
+}
+
+/**
+ * #266: take the batch `batchFor` chose. Each part is read, recorded in the carrying request's own
+ * held file under `_batch` (so its dead letter, if it gets one, holds every part), and only then moved
+ * to `_archive/<name>.json.batched`. A part that vanished or cannot be read is left out, never guessed.
+ */
+function takeBatch(heldPath: string, keys: readonly string[]): { key: string; prompt: string; from?: string; queuedAt: number }[] {
+  if (!keys.length) return [];
+  const dir = path.dirname(heldPath);
+  const parts: { key: string; prompt: string; from?: string; queuedAt: number; body: Record<string, unknown> }[] = [];
+  for (const key of keys) {
+    try {
+      const body = JSON.parse(fs.readFileSync(path.join(dir, key), 'utf8')) as Record<string, unknown>;
+      if (typeof body.prompt !== 'string' || !body.prompt) continue;
+      parts.push({ key, prompt: body.prompt, from: cleanFrom(body.from), queuedAt: queuedAtOf(body, Date.now()), body });
+    } catch { /* gone or mid-write: not taken */ }
+  }
+  if (!parts.length) return [];
+  try {
+    const mine = JSON.parse(fs.readFileSync(heldPath, 'utf8')) as Record<string, unknown>;
+    mine._batch = parts.map((p) => ({ key: p.key, from: p.from, prompt: p.prompt, _queuedAt: p.queuedAt }));
+    fs.writeFileSync(heldPath, JSON.stringify(mine, null, 2) + '\n');
+  } catch { return []; }   // cannot record them: deliver this one alone, and the others keep their own turn
+  const archive = path.join(dir, '_archive');
+  try { fs.mkdirSync(archive, { recursive: true }); } catch { /* exists */ }
+  const taken: { key: string; prompt: string; from?: string; queuedAt: number }[] = [];
+  for (const p of parts) {
+    try {
+      fs.writeFileSync(path.join(archive, batchedName(p.key)), JSON.stringify(batchedBody(p.body, path.basename(heldPath), MY_SURFACE, Date.now()), null, 2) + '\n');
+      fs.unlinkSync(path.join(dir, p.key));
+      taken.push({ key: p.key, prompt: p.prompt, from: p.from, queuedAt: p.queuedAt });
+    } catch { /* still in the inbox: it keeps its own turn */ }
+  }
+  try {
+    for (const n of fs.readdirSync(archive)) {
+      if (!n.endsWith(BATCHED_SUFFIX)) continue;
+      try { if (Date.now() - fs.statSync(path.join(archive, n)).mtimeMs > SUPERSEDED_KEEP_MS) fs.unlinkSync(path.join(archive, n)); } catch { /* gone */ }
+    }
+  } catch { /* no archive */ }
+  return taken;
 }
 
 /* #70 — a kill its own `expect` refused. Kept beside superseded messages (same week-long keep), so
@@ -894,7 +939,7 @@ async function runSend(
       /* Retired before its first type by the newer message that replaces it (below, on either
          surface): it must not be delivered. */
       if (!fs.existsSync(heldPath)) return;
-      const me = { key: path.basename(heldPath), target: sessionKey(req.name), from: req.from, queuedAt };
+      const me = { key: path.basename(heldPath), target: sessionKey(req.name), from: req.from, queuedAt, replaces: req.replaces === true, batchable: !/^\s*\//.test(req.prompt) };
       const turn = queueTurn(me, heldSends());
       if (turn.do === 'superseded') {
         archiveSuperseded(heldPath, turn.by);   // review nit: archived with what replaced it, never silently deleted
@@ -913,11 +958,28 @@ async function runSend(
         archiveSuperseded(path.join(path.dirname(heldPath), old.key), me.key);
         log(`retired ${old.key} — superseded by ${me.key}`);
       }
-      /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
-         message past the limit is left off (and said), so what is typed is what was measured. */
-      const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
-      if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
-      deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
+      /* #266, nothing lost: the newer messages from this sender still waiting go out WITH this one,
+         as one prompt, oldest first, each with its own queue line. Each is first recorded in this
+         request's own file (`_batch`), so a dead letter for it carries every part, then archived as
+         `.batched`. A batch is spilled to a payload file like any long prompt. */
+      const batch = takeBatch(heldPath, batchFor(me, heldSends()));
+      if (batch.length) {
+        const now = Date.now();
+        const combined = batchText([{ text: req.prompt, waitedMs: now - queuedAt, from: req.from },
+          ...batch.map((b) => ({ text: b.prompt, waitedMs: now - b.queuedAt, from: b.from }))]);
+        if (needsPointer(combined)) {
+          const spilled = writePayload(req.name, combined);
+          if (!spilled) { markUndelivered(heldPath, req, `a batch of ${batch.length + 1} messages is ${byteLength(combined)} bytes and the payload file could not be written`); return; }
+          deliverText = pointerText(spilled);
+        } else deliverText = combined;
+        log(`send → '${req.name}' carries ${batch.length} newer message(s) from '${req.from}' in one prompt: ${batch.map((b) => b.key).join(', ')}`);
+      } else {
+        /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
+           message past the limit is left off (and said), so what is typed is what was measured. */
+        const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+        if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
+        deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
+      }
       needle = safeNeedle(deliverText);
     }
     // idle → deliver, then prove it in the target's own transcript

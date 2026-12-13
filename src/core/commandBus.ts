@@ -54,6 +54,8 @@ export interface BusRequest {
      which is the honest default — silently spawning would hand back a fresh SOMETHING when the
      caller asked for the same SOMEONE, and that substitution is the whole point of the verb. */
   fallback?: 'spawn';
+  /* #266, send: true only when the request says `"replaces": true`. */
+  replaces?: true;
   /* spawn/resume: the directory the session's terminal opens in, AS WRITTEN. Validated (absolute,
      existing, a directory, inside home) by the main side, which has the filesystem — a value it
      cannot honour is dead-lettered naming the field. Absent = the framework root, as before. */
@@ -215,6 +217,9 @@ export function parseRequest(raw: string): BusRequest | null {
        to, so a future second fallback does not need a second field — and an unrecognised value
        means no fallback rather than a guessed one. */
     fallback: j.fallback === 'spawn' ? 'spawn' : undefined,
+    /* #266, send only: this message replaces the older ones from its sender still waiting. Only the
+       JSON value true counts; anything else leaves every message to be delivered. */
+    replaces: action === 'send' && j.replaces === true ? true : undefined,
     /* A non-string is kept (stringified) rather than dropped, so it reaches validation and is
        refused by name instead of quietly opening the session somewhere else. */
     cwd: j.cwd === undefined || j.cwd === null ? undefined : (typeof j.cwd === 'string' ? j.cwd : JSON.stringify(j.cwd)),
