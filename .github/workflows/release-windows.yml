@@ -308,9 +308,10 @@ jobs:
           echo "✓ the mac feed is byte-identical; no mac client sees anything from this run"
 
       # ALL OR NOTHING (operator's decision, 0.11.0). The Release is a DRAFT until every platform's
-      # feed is attached; this lane publishes it only if it completes the set. A missing feed just
-      # leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
-      - name: Publish only when all three platforms are attached
+      # feed is attached; the lane that completes the set checks every feed and leaves it a draft for
+      # the hand check (#342), and only the "Publish release" workflow publishes it. A missing feed
+      # just leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
+      - name: Check the draft; it stays a draft for the hand check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
