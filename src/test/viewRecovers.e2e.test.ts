@@ -64,7 +64,11 @@ test('the page comes back after its process dies, every terminal still running a
     /* the names the operator saw */
     assert.deepEqual(await back.eval(`${JSON.stringify(ids)}.map((id) => panes.get(id).name)`), ['uno', 'dos']);
     /* what the terminal printed before the crash is on screen (main's tail), and it still answers both ways */
-    assert.ok((await back.eval<string>(textOf(ids[0]))).includes('antes-42'), 'the output from before the crash is not shown');
+    /* The tail is written into the terminal as the tab mounts, and xterm applies a write asynchronously: wait for it to be
+       on screen (bounded), never read the buffer at the instant the tabs reappear. It is still a failure if it never comes. */
+    const shown = await waitFor('the output from before the crash to be on screen', async () =>
+      ((await back.eval<string>(textOf(ids[0]))).includes('antes-42') ? true : undefined), 10_000).catch(() => false);
+    assert.ok(shown, 'the output from before the crash is not shown');
     await typeAndSee(back, ids[0], 'echo despues-$((40+3))', 'despues-43');
     await typeAndSee(back, ids[1], 'echo dos-$((40+4))', 'dos-44');
     assert.match(app.busLog(), /view: the window's page ended \(crashed[^)]*\); reloading it in 500 ms \(attempt 1\/3\), terminals kept/);
