@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readSwapRule, swapOffer } from '../main/swapOffer';
-import { parseAvailability } from '../core/accounts';
+import { parseAvailability } from '@the-aios/core/accounts';
 
 const ROOT = path.join(__dirname, '..', '..');
 const row = (email: string, extra: Record<string, unknown> = {}) => ({

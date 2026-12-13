@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { hasControlChar } from '../core/busPayload';
+import { hasControlChar } from '@the-aios/core/busPayload';
 import * as os from 'os';
 import * as path from 'path';
 

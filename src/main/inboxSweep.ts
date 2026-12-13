@@ -28,7 +28,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { parsePresenceRecord } from '../core/presence';
+import { parsePresenceRecord } from '@the-aios/core/presence';
 
 /** How often a surface re-examines the requests still waiting in the inbox. */
 export const INBOX_SWEEP_MS = 60_000;

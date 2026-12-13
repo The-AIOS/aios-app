@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { needsTaskFile, buildSpawnCmd, taskFileInstruction } from '../core/commandBus';
-import { needsPointer, hasControlChar, CONTROL_CHAR } from '../core/busPayload';
+import { needsPointer, hasControlChar, CONTROL_CHAR } from '@the-aios/core/busPayload';
 
 test('every C0 and C1 control character, and DEL, sends a task by file and a prompt by pointer', () => {
   for (let c = 0; c <= 0x9f; c++) {
