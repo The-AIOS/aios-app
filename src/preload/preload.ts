@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
+  /** The terminals main still runs, for a page that came back after its process died (main/viewRecovery.ts). */
+  ptyLive: (): Promise<Array<{ id: number; pid: number; name: string; cmd: string; cwd: string; modes: string; tail: string }>> => ipcRenderer.invoke('pty:live'),
   onPtyData: (cb: (m: { id: number; data: string }) => void) => ipcRenderer.on('pty:data', (_e, m) => cb(m)),
   onPtyExit: (cb: (m: { id: number; exitCode: number }) => void) => ipcRenderer.on('pty:exit', (_e, m) => cb(m)),
   // panel bridge: panel iframe ⇄ main PanelHost

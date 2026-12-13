@@ -6,6 +6,8 @@ import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
+import { installViewRecovery } from './viewRecovery';
+import { ModeTracker } from './ptyModes';
 import { installWebPermissionPolicy, installBrowserPermissionPolicy, hardenWebviewAttach, BROWSER_PARTITION } from './webPermissions';
 import { withDefaultLocale } from './termLocale';
 import { createTranscriptTail, isSessionId } from './transcriptTail';
@@ -176,6 +178,11 @@ const ptys = new Map<number, pty.IPty>();
    painted would otherwise never know the TUI is waiting. The monitor is seeded from this tail. */
 const PTY_TAIL_CHARS = 16384;
 const ptyTails = new Map<number, string>();
+/* What each terminal was opened as. Only the page knew it, so a page that died took it along; kept here, a page that comes
+   back after its process died can mount a tab on each terminal still running (pty:live, main/viewRecovery.ts). */
+const ptyMeta = new Map<number, { name: string; cmd: string; cwd: string }>();
+/* The modes each terminal's program turned on (alternate screen, mouse, bracketed paste…), replayed to a remounted tab (ptyModes.ts). */
+const ptyModes = new Map<number, ModeTracker>();
 aios.setPtyPidSource(() => [...ptys.values()].map((p) => p.pid));   // review blocker 6: pane membership from the tree
 aios.setPtyPaneLookup((pid) => { for (const [id, p] of ptys) if (p.pid === pid) return id; return undefined; });   // #223: and WHICH pane
 let nextId = 1;
@@ -407,6 +414,9 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   });
   const id = nextId++;
   ptys.set(id, p);
+  ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
+  const modes = new ModeTracker();
+  ptyModes.set(id, modes);
   /* #182: a tab the BUS opened with --add-dir (a spawn or resume) can stop on Claude Code's
      folder-trust question before the session exists. Watch its first output for that question;
      on a match, mark the tab, tell the operator and leave a dead letter, removed once the session
@@ -414,7 +424,8 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   const spawnedAt = Date.now();
   const trustWatch = opts.bus === true && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
   p.onData((data) => {
-    if (!e.sender.isDestroyed()) e.sender.send('pty:data', { id, data });
+    /* not to a page whose process died: Electron logs every send to it, one per chunk, until the page is back (viewRecovery) */
+    if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:data', { id, data });
     if (recordings.has(id)) recordWrite(id, outputLine(Date.now() - recordings.get(id)!.t0, data));
     if (trustWatch && trustWatch.until) {
       if (Date.now() > trustWatch.until) { trustWatch.until = 0; trustWatch.buf = ''; }
@@ -431,11 +442,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
         }
       }
     }
-    ptyTails.set(id, ((ptyTails.get(id) ?? '') + data).slice(-PTY_TAIL_CHARS));   // so a chat view opened mid-dialog can still see the dialog
+    ptyTails.set(id, ((ptyTails.get(id) ?? '') + data).slice(-PTY_TAIL_CHARS));
+    modes.push(data);   // so a chat view opened mid-dialog can still see the dialog
     const sk = skins.get(id);
     if (sk && !sk.screenFed) sk.monitor.push(data);   // chat skin only: is the TUI waiting on a dialog? Until the renderer sends real screens, the raw stream is the best guess
   });
-  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed()) e.sender.send('pty:exit', { id, exitCode }); });
+  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
   /* THE COMMAND IS NOT WRITTEN HERE ANY MORE — see `pty:run`.
      It used to run right at spawn, while the pty was still at the hardcoded 80×24 the renderer
      passes before it has measured anything. A shell prompt survives that (it reflows), but a
@@ -508,7 +520,11 @@ ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on:
     return { file };
   } catch { return { file: '' }; }
 });
-ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); void endSkin(id, false); });
+ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
+/* The terminals still running, for a page that starts while main holds some: one that came back after its process died
+   (main/viewRecovery.ts). Each with what it was opened as and the last output it printed, so the new tab shows something
+   before the program repaints. Empty at a normal launch and after a Reload, which ends the terminals first. */
+ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '' })));
 
 /* ── CHAT SKIN ───────────────────────────────────────────────────────────────────────────────────
    The chat view is a SKIN over a terminal pane, not a second session. The pty and the `claude`
@@ -3008,14 +3024,37 @@ app.whenReady().then(() => {
   /* #91 — the rule above sees only the top frame. A board's frame may only reload its own page. */
   guardBoardNavigation(win.webContents, (from, to) => boardProbeHooks.onBlock?.(from, to));
   let navigations = 0;
+  /* Set by the recovery below for the one reload it starts: that page comes back to terminals that never stopped and mounts
+     a tab on each (renderer adoptLivePtys), so this reload must not end them. Cleared by the navigation it was set for. */
+  let recovering = false;
   win.webContents.on('did-navigate', (_e, url) => {
     if (!isAppPage(url)) return;   // never the case after the guard above; and ending sessions needs certainty
     if (++navigations === 1) return;
+    if (recovering) { recovering = false; return; }
     for (const id of [...ptys.keys()]) {
       try { ptys.get(id)?.kill(); } catch { /* already gone */ }
-      ptys.delete(id); ptyTails.delete(id); void endSkin(id, false);
+      ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false);
     }
   });
+  /* The page's process ended (a crash, or a signal from outside): reload only the page, keep every terminal, bounded
+     (main/viewRecovery.ts). Not in the QA modes, which judge a page they loaded once. */
+  if (!SMOKE && !SHOT && !EVAL && !CHAT_SHOT) {
+    const recovery = installViewRecovery(win, {
+      quitting: isQuitting,
+      beforeReload: () => {
+        recovering = true;
+        for (const id of [...skins.keys()]) void endSkin(id, false);   // the chat views belonged to the old page; the new one asks again
+      },
+      gaveUp: () => {
+        if (E2E_HIDDEN || win.isDestroyed()) return;
+        void dialog.showMessageBox(win, {
+          type: 'warning', message: t('viewGone.message'), detail: t('viewGone.detail'),
+          buttons: [t('viewGone.retry'), t('viewGone.later')], defaultId: 0, cancelId: 1,
+        }).then((r) => { if (r.response === 0) recovery.retry(); });
+      },
+      log: (m) => appLog('view', m),
+    });
+  }
   if (CHAT_SHOT) { lockWindowHidden(win); void runChatShot(win); return; }
   if (EVAL) {
     const expr = EVAL.slice('--eval='.length);
