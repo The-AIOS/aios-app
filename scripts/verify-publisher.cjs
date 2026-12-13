@@ -84,9 +84,10 @@ function checkFile(file, verdict, list) {
   return '';
 }
 
-/** The whole check, effects injected. Returns the problems found; empty means the build may ship. */
+/** The whole check, effects injected. Returns the problems found; empty means the build may ship. The array also carries
+ *  `accepted` (files electron-updater's own check accepted) and `skipped` (files it could not check at all). */
 async function verify({ pkg, unpacked, files, read, exec, updaterVerify, log }) {
-  const problems = [];
+  const problems = Object.defineProperties([], { accepted: { value: 0, writable: true }, skipped: { value: 0, writable: true } });   // counters, not problems: not enumerated
   const cfg = configuredPublishers(pkg);
   if (cfg.error) return [cfg.error];
   const list = cfg.list;
@@ -102,12 +103,42 @@ async function verify({ pkg, unpacked, files, read, exec, updaterVerify, log }) 
     log(`${file}: ${v.status} · ${v.subject}`);
     const why = checkFile(file, v, list);
     if (why) { problems.push(why); continue; }
-    // The updater's own verdict, with the list the App ships: null is its "accepted".
-    let result;
-    try { result = await updaterVerify(list, file); } catch (e) { result = `the updater's verifier failed: ${e && e.message}`; }
+    // The updater's own verdict, with the list the App ships: null is its "accepted". `updaterVerify` answers the verdict,
+    // or { result, skipped } when it can tell that electron-updater did not check at all (see watchedUpdater).
+    let answer;
+    try { answer = await updaterVerify(list, file); } catch (e) { answer = `the updater's verifier failed: ${e && e.message}`; }
+    const { result, skipped } = answer && typeof answer === 'object' && 'result' in answer ? answer : { result: answer, skipped: false };
+    if (skipped) {
+      /* Its null came without a check: not the App accepting the file. Said, and not counted; checks 1 to 3 above, which
+         already passed for this file, stand on their own for it. */
+      problems.skipped++;
+      log(`::warning::${file}: electron-updater's own check could not run here, so it is not counted as accepted`);
+      continue;
+    }
     if (result != null) problems.push(`${file}: electron-updater refuses it: ${String(result).split('\n')[0]}`);
+    else problems.accepted++;
+  }
+  /* One skipped file is a warning; ALL of them skipped means nothing proved the App's own check would accept this
+     release, so the lane stops. */
+  if (files.length && problems.skipped === files.length) {
+    problems.push(`electron-updater's own check could not run for any of the ${files.length} file(s): nothing shows the App would accept this release`);
   }
   return problems;
+}
+
+/** electron-updater's own check, watched. When its PowerShell call cannot run it logs "Ignoring signature validation" and
+ *  answers null, its "accepted", without having checked anything; that answer is reported as skipped. */
+function watchedUpdater(verifySignature, print) {
+  return async (list, file) => {
+    let ignored = false;
+    const logger = {
+      info: () => {}, debug: () => {},
+      warn: (m) => { print(`  updater: ${m}`); if (/Ignoring signature validation/i.test(String(m))) ignored = true; },
+      error: (m) => print(`  updater: ${m}`),
+    };
+    const result = await verifySignature(list, file, logger);
+    return { result, skipped: result == null && ignored };
+  };
 }
 
 async function main(argv) {
@@ -115,19 +146,21 @@ async function main(argv) {
   if (!unpacked) { console.error('usage: node scripts/verify-publisher.cjs <dist/win-unpacked> <file> [<file> …]'); return 2; }
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const { verifySignature } = require('electron-updater/out/windowsExecutableCodeSignatureVerifier');
-  const quiet = { info: () => {}, warn: (m) => console.log(`  updater: ${m}`), error: (m) => console.log(`  updater: ${m}`), debug: () => {} };
   const problems = await verify({
     pkg, unpacked, files,
     read: (p) => fs.readFileSync(p, 'utf8'),
     exec: childProcess.execFileSync,
-    updaterVerify: (list, file) => verifySignature(list, path.resolve(file), quiet),
+    updaterVerify: ((watched) => (list, file) => watched(list, path.resolve(file)))(watchedUpdater(verifySignature, (m) => console.log(m))),
     log: (m) => console.log(m),
   });
   for (const p of problems) console.error(`::error::${p}`);
-  if (!problems.length) console.log(`ok: ${files.length} file(s) signed by a listed publisher, and the App's own check accepts each`);
+  if (!problems.length) {
+    console.log(`ok: ${files.length} file(s) signed by a listed publisher; the App's own check accepted ${problems.accepted}`
+      + (problems.skipped ? ` and could not run for ${problems.skipped}` : ''));
+  }
   return problems.length ? 1 : 0;
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(e); process.exit(1); });
 
-module.exports = { configuredPublishers, subjectMatches, packagedPublishers, ps51Env, authenticode, checkFile, verify, main };
+module.exports = { configuredPublishers, subjectMatches, packagedPublishers, ps51Env, authenticode, checkFile, verify, watchedUpdater, main };
