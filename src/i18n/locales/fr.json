@@ -1266,7 +1266,7 @@
   "whatsnew.title": "Nouveautés d’AIOS {version}",
   "whatsnew.sub": "Les messages à une session occupée attendent et arrivent ensemble, une session peut vous montrer un fichier dans l’App, et la fenêtre revient d’elle-même si sa page s’arrête.",
   "whatsnew.h1": "Rien de ce que vous envoyez à une session occupée ne se perd",
-  "whatsnew.b1": "Les messages à une session qui travaille attendent sa prochaine pause, puis arrivent ensemble en un seul message, chaque partie indiquant qui l’a envoyée et combien de temps elle a attendu. Un message plus récent n’en remplace un plus ancien que s’il le nomme. Un message retenu seulement parce que les agents en arrière-plan de la session tournent encore attend au plus une heure, et le fichier en attente dit pourquoi. Passé ce délai, il revient à son expéditeur comme non distribué, avec la raison.",
+  "whatsnew.b1": "Les messages à une session qui travaille attendent sa prochaine pause, puis arrivent ensemble en un seul message, chaque partie indiquant qui l’a envoyée et combien de temps elle a attendu. Un message plus récent n’en remplace un plus ancien que s’il le nomme. Un message retenu seulement parce que les agents en arrière-plan de la session tournent encore attend au plus une heure, et le fichier en attente dit pourquoi. Passé ce délai, il est mis de côté comme non distribué, et son fichier dit pourquoi ; il n’est jamais tapé en retard.",
   "whatsnew.h2": "Une session peut vous montrer un fichier",
   "whatsnew.b2": "Une session peut ouvrir un fichier de votre dossier du framework dans la visionneuse de l’App, au lieu de le confier à une autre application. Les fichiers hors du framework, les secrets et les programmes sont refusés.",
   "whatsnew.h3": "La fenêtre revient",

@@ -1266,7 +1266,7 @@
   "whatsnew.title": "Novidades do AIOS {version}",
   "whatsnew.sub": "Mensagens para uma sessão ocupada esperam e chegam juntas, uma sessão pode mostrar um arquivo para você no App, e a janela volta sozinha se a página dela parar.",
   "whatsnew.h1": "Nada que você envia a uma sessão ocupada se perde",
-  "whatsnew.b1": "Mensagens para uma sessão que está trabalhando esperam a próxima pausa dela e chegam juntas, como uma só mensagem, e cada parte diz quem a enviou e quanto tempo esperou. Uma mensagem nova substitui uma anterior só quando a nomeia. Uma mensagem retida só porque os agentes em segundo plano da sessão ainda estão rodando espera no máximo uma hora, e o arquivo em espera diz por quê. Passado esse tempo, ela volta para quem a enviou como não entregue, com o motivo.",
+  "whatsnew.b1": "Mensagens para uma sessão que está trabalhando esperam a próxima pausa dela e chegam juntas, como uma só mensagem, e cada parte diz quem a enviou e quanto tempo esperou. Uma mensagem nova substitui uma anterior só quando a nomeia. Uma mensagem retida só porque os agentes em segundo plano da sessão ainda estão rodando espera no máximo uma hora, e o arquivo em espera diz por quê. Passado esse tempo, ela é posta de lado como não entregue, e o arquivo dela diz por quê; nunca é digitada com atraso.",
   "whatsnew.h2": "Uma sessão pode mostrar um arquivo para você",
   "whatsnew.b2": "Uma sessão pode abrir um arquivo da sua pasta do framework no visualizador do próprio App, em vez de entregá-lo a outro aplicativo. Arquivos fora do framework, segredos e programas são recusados.",
   "whatsnew.h3": "A janela volta",
