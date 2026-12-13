@@ -66,7 +66,7 @@ function harness() {
   const t = (key: string, vars?: Record<string, string>) =>
     `${key}${vars ? '|' + JSON.stringify(vars) : ''}`;
 
-  const m = /function showUpdatePill\(version, state = 'ready', pct = null\) \{[\s\S]*?\n\}/.exec(app);
+  const m = /function showUpdatePill\(version, state = 'ready', pct = null, unchecked = false\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(m, 'showUpdatePill must be findable with its state/pct signature');
   const fn = new Function('document', 't', 'window', `${m![0]} return showUpdatePill;`)(
     document, t, { confirm: () => false, glassShell: { updaterInstall: async () => {} } },
@@ -117,7 +117,7 @@ test('the click handler re-checks state — a disabled attribute is a style, not
      path). Belt and braces on the one action that closes the operator's live terminals. */
   const { fn, pill } = harness();
   let installs = 0;
-  const m = /function showUpdatePill\(version, state = 'ready', pct = null\) \{[\s\S]*?\n\}/.exec(app)!;
+  const m = /function showUpdatePill\(version, state = 'ready', pct = null, unchecked = false\) \{[\s\S]*?\n\}/.exec(app)!;
   let created = false;   // the pill does not exist until showUpdatePill creates it
   const document = {
     getElementById: (id: string) =>
