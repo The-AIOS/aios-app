@@ -161,6 +161,27 @@ jobs:
           ls -la dist/*.yml dist/*.dmg dist/*.zip
           node scripts/assert-release-assets.mjs --tag "$RELEASE_TAG" --platform darwin --local
 
+      # THE OLD DOWNLOAD NAME KEEPS WORKING (#303). Up to 0.18.x the Mac installer was AIOS-arm64.dmg,
+      # and the README, the site and every link anyone pasted point at
+      # releases/latest/download/AIOS-arm64.dmg. The universal build is AIOS-universal.dmg, so on the
+      # day it ships, that link would 404 for everyone who has not yet been sent the new one. This
+      # attaches the same file a second time under the old name: an Intel or Apple-silicon Mac that
+      # follows an old link gets the universal installer.
+      #
+      # Install-only, never in the feed: latest-mac.yml is written by electron-builder before this
+      # copy exists, and the check below refuses to go on if it ever names the alias. A file with
+      # "arm64" in its name in the feed would make an Apple-silicon Mac's updater keep only the
+      # arm64-named files — the alias dmg — and find no zip to update with. Keep it until the old
+      # links have had time to move (RELEASING.md › Download names); dropping it is one step.
+      - name: Attach the universal dmg under its old name too (AIOS-arm64.dmg, install-only)
+        run: |
+          cp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg
+          # url:/path: lines only — the sha512 values are base64 and could spell anything.
+          if grep -Eq '^[[:space:]]*(- url|path):.*arm64' dist/latest-mac.yml; then
+            echo "::error::latest-mac.yml names an arm64 file — the alias must never be part of the update feed"; exit 1
+          fi
+          cmp dist/AIOS-universal.dmg dist/AIOS-arm64.dmg && echo "AIOS-arm64.dmg is a byte-identical copy of AIOS-universal.dmg, absent from latest-mac.yml"
+
       # Create the Release as a DRAFT after verify + manifest assertion (the gate at the end of each
       # lane publishes it once every platform is attached). One versioned Release carries the
       # .dmg(s) + blockmaps + latest-mac.yml; electron-updater polls the newest PUBLISHED Release.

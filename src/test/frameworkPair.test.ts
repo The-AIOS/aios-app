@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { publishArgs } from '../core/releaseGate';
-import { parsePairsLine, resolvePairs, versionBelow, frameworkBelow, pairDecision, updateFrameworkCommand, remoteTags, type PairInput } from '../core/frameworkPair';
+import { parsePairsLine, resolvePairs, versionBelow, frameworkBelow, pairDecision, pairRunLedger, updateFrameworkCommand, remoteTags, type PairInput } from '../core/frameworkPair';
 
 const ROOT = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'src', 'test', 'fixtures', 'changelog-pairs.cases.json');
@@ -118,9 +118,10 @@ test('the App declares the framework it pairs with, a release tag, shipped in pa
   assert.match(main, /path\.join\(app\.getPath\('userData'\), 'framework-pair\.json'\)/, 'once per machine, never in the roaming vault');
 });
 
-test('the self-update path is the pill\'s path, marked before it runs, and it types nothing after the command', () => {
+test('the self-update path is the pill\'s command, marked once its session opened (#313), and it types nothing after the command', () => {
   const host = fs.readFileSync(path.join(ROOT, 'src', 'main', 'panelHost.ts'), 'utf8');
-  assert.match(host, /if \(pair\.action === 'run'\) \{ fwPair\.markRan\(pair\.app\); this\.routeCommand\('aios\.updateFramework', \[\]\); \}\n/);
+  assert.match(host, /if \(pair\.action === 'run' && fwPair\.pairRun\.claim\(pair\.app\)\) \{[\s\S]{0,300}this\.intent\('terminal', \{ name: 'update', cmd: updateFrameworkCommand\(aios\.shellSettings\(\)\.claudeCmd\), pairRun: pair\.app \}\);/);
+  assert.doesNotMatch(host, /fwPair\.markRan\(/, 'main never marks the run before the pane answers');
   assert.match(host, /case 'aios\.updateFramework': term\('update', updateFrameworkCommand\(aios\.shellSettings\(\)\.claudeCmd\)\); return;/);
   /* Nothing in main sends to the update session: no `send`, no pty write naming it. */
   assert.doesNotMatch(host, /ptyWrite|sendTo\('update'|name: 'update'.*prompt/);
@@ -233,4 +234,35 @@ test('from the review: a stable cut after a beta compares its notes with the las
     write('0.18.2', 'old'); const stale = run();
     assert.equal(stale.ok, false, 'and the check still bites: notes identical to v0.18.1 are refused');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* #313: the run is marked only once its session opened. */
+test('#313: the run is asked for once per launch, and marked only when its session opened', () => {
+  const ran = new Set<string>(); const marks: string[] = [];
+  const ledger = pairRunLedger((v) => ran.has(v), (v) => { ran.add(v); marks.push(v); });
+  assert.equal(ledger.claim('0.18.3'), true, 'first check: ask for the session');
+  assert.equal(ledger.claim('0.18.3'), false, 'a second window or the next poll, while unanswered: not again');
+  ledger.opened('0.18.3', false);
+  assert.equal(marks.length, 0, 'refused (setup gate, a held name): not marked, so the next launch tries again');
+  assert.equal(ledger.claim('0.18.3'), false, 'and not asked again this launch: the gate would refuse again');
+  const next = pairRunLedger((v) => ran.has(v), (v) => { ran.add(v); marks.push(v); });   // the next launch
+  assert.equal(next.claim('0.18.3'), true, 'next launch: asked again');
+  next.opened('0.18.3', true);
+  assert.deepEqual(marks, ['0.18.3'], 'opened: marked');
+  assert.equal(pairRunLedger((v) => ran.has(v), () => {}).claim('0.18.3'), false, 'and never again for that version');
+  next.opened('9.9.9', true);
+  assert.deepEqual(marks, ['0.18.3'], 'an answer for a run it never asked for marks nothing');
+});
+
+test('#313: the renderer answers whether the session opened; main marks only this App\'s version', () => {
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  const handler = app.slice(app.indexOf("case 'terminal': {"), app.indexOf("case 'toggleChatView'"));
+  assert.match(handler, /const id = await createPane\(/);
+  assert.match(handler, /if \(typeof m\.pairRun === 'string' && m\.pairRun\) \{ try \{ window\.glassShell\.pairRunOpened\(m\.pairRun, !!id\); \}/, 'answered with whether createPane opened it');
+  const pre = fs.readFileSync(path.join(ROOT, 'src', 'preload', 'preload.ts'), 'utf8');
+  assert.match(pre, /pairRunOpened: \(appVersion: string, opened: boolean\): void => ipcRenderer\.send\('pair:opened', \{ appVersion, opened \}\)/);
+  const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.ts'), 'utf8');
+  assert.match(main, /ipcMain\.on\('pair:opened', [^\n]*\n\s*if \(v && v\.appVersion === app\.getVersion\(\)\) fwPair\.pairRun\.opened\(app\.getVersion\(\), v\.opened === true\);/);
+  const fp = fs.readFileSync(path.join(ROOT, 'src', 'main', 'frameworkPair.ts'), 'utf8');
+  assert.match(fp, /export const pairRun = pairRunLedger\(ranFor, markRan\);/, 'one ledger for every window');
 });

@@ -118,6 +118,26 @@ export function readRotationSetting(text: string): RotationSetting | null {
   return first;
 }
 
+/** Why Settings has no rotation setting to show (#293): the framework does not send it ('update'), the ask failed or the
+ *  answer could not be read ('unread'), or the answer listed no accounts ('empty'). */
+export type RotationUnavailable = 'update' | 'unread' | 'empty';
+export type RotationShown = RotationSetting | { state: RotationUnavailable };
+
+/**
+ * What Settings shows from the raw `--availability` answer (null: the ask itself failed). Only an answer whose rows carry
+ * no `rotation_setting` at all comes from a framework too old to have the setting; a failed or unreadable ask says so, and
+ * an empty list says nothing about the framework's age. The same four states as Glass's cog menu.
+ */
+export function rotationShown(text: string | null): RotationShown {
+  if (text == null) return { state: 'unread' };
+  let data: unknown;
+  try { data = JSON.parse(text); } catch { return { state: 'unread' }; }
+  if (!Array.isArray(data)) return { state: 'unread' };
+  if (data.length === 0) return { state: 'empty' };
+  if (!data.some((r) => !!r && typeof r === 'object' && 'rotation_setting' in (r as object))) return { state: 'update' };
+  return readRotationSetting(text) ?? { state: 'unread' };
+}
+
 /** The answer of `claude-identity.sh rotation [--set]`: the setting itself, not a list. */
 export function readRotationAnswer(text: string): RotationSetting | null {
   let data: unknown;

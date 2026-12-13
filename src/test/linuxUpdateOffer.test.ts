@@ -149,10 +149,10 @@ function pillHarness() {
     glassShell: { updaterInstall: async () => { calls.install++; }, updaterOpenDownload: async () => { calls.download++; } },
   };
   const t = (k: string, v?: Record<string, string>) => `${k}${v ? '|' + JSON.stringify(v) : ''}`;
-  const m = /function showUpdatePill\(version, state = 'ready', pct = null\) \{[\s\S]*?\n\}/.exec(app);
+  const m = /function showUpdatePill\(version, state = 'ready', pct = null, unchecked = false\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(m, 'showUpdatePill must be findable');
   const show = new Function('document', 't', 'window', 'explainRelease', `${m![0]} return showUpdatePill;`)(
-    document, t, win, () => {}) as (v: string, s: string) => void;
+    document, t, win, () => {}) as (v: string, s: string, pct?: number | null, unchecked?: boolean) => void;
   const pill = () => document.getElementById('updPill') as El;
   const click = async () => { for (const h of pill().handlers) await h(); };
   return { show, pill, click, calls };
@@ -176,10 +176,22 @@ test('the pill: a ready update on macOS and Windows still installs after the que
   assert.deepEqual(calls, { install: 1, download: 0, confirm: 1 });
 });
 
+test('the pill: a Windows update nobody could check (#318) is the same offer, with its own tip', async () => {
+  const { show, pill, click, calls } = pillHarness();
+  show('0.18.3', 'offer', null, true);
+  assert.equal(pill().disabled, false);
+  assert.equal(pill().textContent, 'update.pillOffer');
+  assert.match(pill().title, /update\.tipUnchecked\|.*0\.18\.3/);
+  await click();
+  assert.deepEqual(calls, { install: 0, download: 1, confirm: 0 }, 'it opens the release page; nothing installs');
+  show('0.18.3', 'offer');
+  assert.match(pill().title, /update\.tipOffer\|/, 'a plain offer keeps the Linux tip');
+});
+
 test("the renderer routes main's offer to the pill, and the menu's check says it is an offer", () => {
   const handler = /window\.glassShell\.onUpdater\(\(\{ channel, payload \}\) => \{[\s\S]*?\n {2}\}\);/.exec(app);
   assert.ok(handler);
-  assert.match(handler![0], /channel === 'offer'\) showUpdatePill\(\(payload \|\| \{\}\)\.version, 'offer'\)/);
+  assert.match(handler![0], /channel === 'offer'\) showUpdatePill\(\(payload \|\| \{\}\)\.version, 'offer', null, \(payload \|\| \{\}\)\.unchecked === true\)/);
   assert.match(app, /toast\(t\(r\.offer \? 'update\.foundOffer' : 'update\.found', \{ version: r\.version \}\)\)/);
   const preload = fs.readFileSync('src/preload/preload.ts', 'utf8');
   assert.match(preload, /updaterOpenDownload: \(\): Promise<unknown> => ipcRenderer\.invoke\('updater:openDownload'\)/);

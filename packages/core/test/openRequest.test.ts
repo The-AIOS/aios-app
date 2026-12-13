@@ -12,8 +12,9 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
-  decideOpen, readChecked, prepareRoots, looksLikeFramework, isSecretPath, windowsShape, rememberDecided,
+  decideOpen, readChecked, prepareRoots, looksLikeFramework, isSecretPath, windowsShape, rememberDecided, resolveWithin, nodeOpenFs,
   OPEN_MAX_AGE_MS, OPEN_RATE_MAX, OPEN_FLOOD_MAX, OPEN_RATE_WINDOW_MS, OPEN_MAX_LINE, OPEN_MAX_NAME,
   type OpenFs, type OpenClass, type OpenStat,
 } from '../src/openRequest';
@@ -290,4 +291,40 @@ test('the remembered requests keep one minute and at most 200', () => {
   assert.equal(r.length, 200);
   r = rememberDecided(r, { name: 'w', at: 1000 + 300 + OPEN_RATE_WINDOW_MS + 1 }, 1000 + 300 + OPEN_RATE_WINDOW_MS + 1);
   assert.equal(r.length, 1);
+});
+
+/* ── a segment starting with '..', and a file used as a folder (security's contract-5 note) ── */
+test('a path with a segment starting with .. is refused as written, before any file system call', () => {
+  for (const p of ['/home/op/aios/vault/note.md/..namedfork/rsrc', '/home/op/aios/vault/...', '/home/op/aios/vault/..x/note.md']) {
+    const ffs = fixtureFs(fx.fs);
+    const d = decideOpen({ body: { name: 'w1', path: p }, seenAgoMs: 0, nowMs: NOW, roots: prepared, decided: [], fs: ffs, platform: 'linux' });
+    assert.equal(d.do === 'refuse' && d.why, 'bad-path', p);
+    assert.deepEqual(ffs.touched, [], `${p} touched ${ffs.touched.join(', ')}`);
+  }
+  assert.equal(windowsShape('C:\\Users\\op\\aios\\..x\\note.md'), 'bad-path');
+  assert.equal(windowsShape('C:\\Users\\op\\aios\\x..y\\note.md'), null, 'two dots inside a name are fine');
+  const ok = decideOpen({ body: { name: 'w1', path: '/home/op/aios/vault/note.md' }, seenAgoMs: 0, nowMs: NOW, roots: prepared, decided: [], fs: fixtureFs(fx.fs), platform: 'linux' });
+  assert.equal(ok.do, 'open', 'an ordinary note still opens');
+});
+
+test('the walk: only a folder, or a link to one, may stand before the last segment', () => {
+  /* A file system where a file answers for a path below it, as macOS does for <file>/..namedfork/rsrc. */
+  const forky = fixtureFs({ ...fx.fs, '/home/op/aios/vault/note.md/rsrc': { kind: 'file', class: 'text' }, '/home/op/aios/vault/note.md/..namedfork': { kind: 'dir' } });
+  assert.equal(resolveWithin('/home/op/aios/vault/note.md/rsrc', prepared, forky, 'linux'), null, 'a file is not a folder');
+  assert.equal(resolveWithin('/home/op/aios/vault/note.md/..namedfork/rsrc', prepared, forky, 'linux'), null);
+  assert.equal(resolveWithin('/home/op/aios/vault/note.md', prepared, forky, 'linux'), '/home/op/aios/vault/note.md', 'the file itself still resolves');
+  /* A real folder whose name starts with '..' is refused by the walk too, past the text check. */
+  const dotty = fixtureFs({ ...fx.fs, '/home/op/aios/vault/..x': { kind: 'dir' }, '/home/op/aios/vault/..x/note.md': { kind: 'file', class: 'text' } });
+  assert.equal(resolveWithin('/home/op/aios/vault/..x/note.md', prepared, dotty, 'linux'), null);
+});
+
+test('real disk: a file\'s resource fork is never opened', { skip: process.platform !== 'darwin' && 'named forks are macOS' }, () => {
+  const d = disk(); const p = d.at('aios/vault/note.md');
+  const fork = `${p}/..namedfork/rsrc`;
+  /* Give the file a resource fork, so the fork path really resolves on this disk. */
+  execFileSync('xattr', ['-wx', 'com.apple.ResourceFork', '6869', p]);
+  assert.equal(fs.readFileSync(fork, 'utf8'), 'hi', 'the fork is readable through its path');
+  assert.equal(ask(fork, d).do, 'refuse');
+  assert.equal(resolveWithin(fork, prepareRoots([d.root], d.home), nodeOpenFs, 'darwin'), null, 'the walk refuses it even past the text check');
+  assert.equal(ask(p, d).do, 'open');
 });
