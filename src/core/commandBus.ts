@@ -19,14 +19,14 @@
  * session lives IN the app grid, never a detached window, and no shell-wrapper
  * marker is involved.
  */
-import { hasControlChar } from '@the-aios/core/busPayload';
-import { sanitizeName } from '@the-aios/core/nameResolve';
-import { addDirArgs } from '@the-aios/core/addDir';
+import { hasControlChar } from '@the-aios/surface-core/busPayload';
+import { sanitizeName } from '@the-aios/surface-core/nameResolve';
+import { addDirArgs } from '@the-aios/surface-core/addDir';
 import { quoteFor, type TypedShell } from './spawnShell';
-import { contract4Fields } from '@the-aios/core/contract4';
-import { normalizeVerb, type BusVerbResult } from '@the-aios/core/busVerbs';
+import { contract4Fields } from '@the-aios/surface-core/contract4';
+import { normalizeVerb, type BusVerbResult } from '@the-aios/surface-core/busVerbs';
 
-import { isSurface, type Surface } from '@the-aios/core/sendQueue';
+import { isSurface, type Surface } from '@the-aios/surface-core/sendQueue';
 
 /* 'unknown' is a PARSED verb the bus refuses, not a parse failure. Absent action still means
    'spawn' (contract-1 `{name, task}` back-compat), but a verb that was WRITTEN and not recognised
@@ -110,8 +110,8 @@ export function parseGroupColor(raw: unknown): { color?: string; note?: string }
   return { note: `color ignored: ${typeof raw === 'string' ? `'${raw.slice(0, 20)}'` : typeof raw} is not one of ${GROUP_COLORS.join(', ')}` };
 }
 
-/** kebab-case handle. One rule for both surfaces: @the-aios/core/nameResolve. */
-export { sanitizeName } from '@the-aios/core/nameResolve';
+/** kebab-case handle. One rule for both surfaces: @the-aios/surface-core/nameResolve. */
+export { sanitizeName } from '@the-aios/surface-core/nameResolve';
 
 /**
  * What a `model` may look like, and the ONLY thing that decides it: letters, digits, dot, dash and

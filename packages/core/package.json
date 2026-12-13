@@ -1,17 +1,16 @@
 {
-  "name": "@the-aios/core",
-  "version": "0.5.0",
+  "name": "@the-aios/surface-core",
+  "version": "0.1.0",
   "description": "What the AIOS App and AIOS Glass both decide: the spawn-inbox protocol and the pure rules around it. One version, run by both surfaces.",
   "license": "GPL-2.0-or-later",
   "author": "The AIOS",
   "homepage": "https://www.the-aios.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/The-AIOS/aios-app.git",
-    "directory": "packages/core"
+    "url": "git+https://github.com/The-AIOS/surface-core.git"
   },
   "bugs": {
-    "url": "https://github.com/The-AIOS/aios-app/issues"
+    "url": "https://github.com/The-AIOS/surface-core/issues"
   },
   "files": [
     "dist",

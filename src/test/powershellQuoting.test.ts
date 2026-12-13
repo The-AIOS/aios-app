@@ -33,7 +33,7 @@ const SID = '0f0e8d1c-0000-4000-8000-000000000000';
 
 /* ── the shared rule ───────────────────────────────────────────────────────── */
 
-/* aios-glass#59 adds this file to Glass's src/core; it is a copy here, not part of @the-aios/core
+/* aios-glass#59 adds this file to Glass's src/core; it is a copy here, not part of @the-aios/surface-core
    yet. The two must stay the same bytes, or the surfaces quote differently again. If it changes in
    review there, this pin fails until the same bytes land here (and the pin in both repos moves
    together). */

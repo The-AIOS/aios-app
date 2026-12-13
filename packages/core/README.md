@@ -1,4 +1,4 @@
-# @the-aios/core
+# @the-aios/surface-core
 
 What the AIOS App and AIOS Glass both decide, in one place.
 
@@ -18,12 +18,12 @@ process group. Each surface keeps the code that touches its own windows, termina
 
 ```jsonc
 // package.json — an exact version, never a range
-"dependencies": { "@the-aios/core": "0.5.0" }
+"dependencies": { "@the-aios/surface-core": "0.1.0" }
 ```
 
 ```ts
-import { decideSend, TIMINGS } from '@the-aios/core/sendQueue';
-import { normalizeVerb } from '@the-aios/core/busVerbs';
+import { decideSend, TIMINGS } from '@the-aios/surface-core/sendQueue';
+import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 ```
 
 One import path per module, and no index that re-exports them all. The modules are the files in
@@ -32,7 +32,7 @@ One import path per module, and no index that re-exports them all. The modules a
 The framework's cases files ship in the tarball and are read as files:
 
 ```ts
-const cases = require.resolve('@the-aios/core/cases/inbox-contract-4.conformance.json');
+const cases = require.resolve('@the-aios/surface-core/cases/inbox-contract-4.conformance.json');
 ```
 
 ## Working on it
@@ -41,10 +41,10 @@ The package is a workspace of the `aios-app` repository. From the repository roo
 
 | Command | What it does |
 |---|---|
-| `npm run build -w @the-aios/core` | compile `src/` to `dist/` |
-| `npm test -w @the-aios/core` | compile and run `test/` |
-| `npm run cases:check -w @the-aios/core` | compare `cases/` with the framework at the locked commit |
-| `npm run pack:check -w @the-aios/core` | build the tarball and load every module from it |
+| `npm run build -w @the-aios/surface-core` | compile `src/` to `dist/` |
+| `npm test -w @the-aios/surface-core` | compile and run `test/` |
+| `npm run cases:check -w @the-aios/surface-core` | compare `cases/` with the framework at the locked commit |
+| `npm run pack:check -w @the-aios/surface-core` | build the tarball and load every module from it |
 
 The App's own `npm run compile` builds the package first, and its `npm test` runs both suites.
 
@@ -75,7 +75,8 @@ A change here changes both surfaces, and a surface gets it when it moves to the 
 2. Bump `version` in [`package.json`](./package.json) and the App's dependency on it, and run
    `npm install` at the repository root so `package-lock.json` follows, all in the same pull
    request. A test in the App fails when the two versions differ.
-3. After the merge, a maintainer pushes the tag `core-v<version>`; CI publishes it.
+3. After the merge, the change is carried to [The-AIOS/surface-core](https://github.com/The-AIOS/surface-core),
+   where a maintainer publishes the new version.
 4. Glass moves to the new version in its own pull request.
 
 A change to how a request on the bus is decided is a protocol change: both surfaces have to be

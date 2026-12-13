@@ -6,7 +6,7 @@ import * as crypto from 'crypto';
 /* WHAT THIS SURFACE OWES THE BUS PROTOCOL.
  *
  * The protocol itself (the timings, the decision table, the verb rule, name resolution, presence)
- * lives in `@the-aios/core`, the package the App and Glass both run, and is tested there
+ * lives in `@the-aios/surface-core`, the package the App and Glass both run, and is tested there
  * (packages/core/test/protocol.test.ts). One version, so there is no copy here to pin by hash.
  *
  * What stays in this repo is what only this repo can check: that the App's own dispatcher
@@ -114,10 +114,11 @@ test('PROTOCOL: this surface refuses an unknown verb before launching anything',
 /* The resume index is ONE file in two repos (App main/resumeIndex.ts, Glass
    agents/resumeIndex.ts). Pinned whole: an edit on one side alone goes red.
    The digest moved once without the code changing: the file's one import of the name-resolution
-   rule now names the package (`@the-aios/core/resumeTarget`) where it named `../core/resumeTarget`
-   (2932f09b4970ba40 before). Glass's copy takes the same line, and this same digest, when it adopts
+   rule now names the package (`@the-aios/surface-core/resumeTarget`) where it named `../core/resumeTarget`
+   (2932f09b4970ba40 before), and moved again when the package was named @the-aios/surface-core
+   (9f096265ba399889 before). Glass's copy takes the same line, and this same digest, when it adopts
    the package; until then the two digests differ by that one line and nothing else. */
-const RESUME_INDEX_SHA = '9f096265ba399889';
+const RESUME_INDEX_SHA = '67eae565ac06abc1';
 test('PROTOCOL: the resume index is byte-identical across both fulfillers', () => {
   const src = fs.readFileSync('src/main/resumeIndex.ts', 'utf8');
   assert.equal(crypto.createHash('sha256').update(src).digest('hex').slice(0, 16), RESUME_INDEX_SHA,

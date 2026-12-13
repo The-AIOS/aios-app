@@ -1,10 +1,10 @@
 /**
  * The spawn-inbox README, as the App writes it.
  *
- * The text and the rule for who writes are the shared ones (@the-aios/core/inboxReadme): one
+ * The text and the rule for who writes are the shared ones (@the-aios/surface-core/inboxReadme): one
  * body, whichever surface writes it. This file only says which surface this is.
  */
-import { buildInboxReadme as build, shouldWrite as should, readmeStamp as stamp, INBOX_CONTRACT, type ReadmeWriter } from '@the-aios/core/inboxReadme';
+import { buildInboxReadme as build, shouldWrite as should, readmeStamp as stamp, INBOX_CONTRACT, type ReadmeWriter } from '@the-aios/surface-core/inboxReadme';
 
 export { INBOX_CONTRACT };
 

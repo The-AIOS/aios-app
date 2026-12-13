@@ -70,7 +70,7 @@ test('the dispatcher sends the SIGTERM only after decideKill, and has no other p
   assert.match(refusal, /if \(!verdict\.kill\) \{[\s\S]*?return;\s*\}/, 'a refusal returns before the SIGTERM');
   assert.match(refusal, /if \(verdict\.byExpect\) \{[^\n]*archiveRefusedKill\(heldPath, verdict\.reason\); \}\s*else markUndelivered\(heldPath, req, verdict\.reason\);/,
     '#70: refused by expect → archived; any other refusal → dead letter');
-  /* The kill itself is the shared one (@the-aios/core/killSession). One call site, behind the guard;
+  /* The kill itself is the shared one (@the-aios/surface-core/killSession). One call site, behind the guard;
      and the only `process.kill` that can carry a real signal in this file is the one inside killIo. */
   assert.equal((src.match(/closeSession\(t\.name, t\.pid\)/g) || []).length, 1, 'one kill site');
   assert.equal((src.match(/closeSession\(/g) || []).length, 2, 'the definition and that one call');

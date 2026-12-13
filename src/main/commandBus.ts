@@ -12,19 +12,19 @@ import { typedShellFor } from '../core/spawnShell';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
-import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/core/contract4';
+import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/surface-core/contract4';
 import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
-import { normalizeVerb } from '@the-aios/core/busVerbs';
+import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
-import { staleResumeName } from '@the-aios/core/resumeTarget';
+import { staleResumeName } from '@the-aios/surface-core/resumeTarget';
 import { trustBlockedReason } from '../core/trustPrompt';
-import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS } from '@the-aios/core/supersede';
-import { resolveSessionName, resolveFormerName, sessionKey } from '@the-aios/core/nameMatch';
-import { resolveName, ambiguousReason, ambiguousAfterTypedReason } from '@the-aios/core/nameResolve';
-import { pidAlive, ownPidAlive } from '@the-aios/core/pidAlive';
-import { claimRequest, recoverClaims, mayAdoptHold, holdAgeMs } from '@the-aios/core/claim';
-import { killScope, parsePsRows, terminate, type KillIo } from '@the-aios/core/killSession';
-import { buildPresenceRecord, serializePresenceRecord, aliveForRecord } from '@the-aios/core/presenceRecord';
+import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS } from '@the-aios/surface-core/supersede';
+import { resolveSessionName, resolveFormerName, sessionKey } from '@the-aios/surface-core/nameMatch';
+import { resolveName, ambiguousReason, ambiguousAfterTypedReason } from '@the-aios/surface-core/nameResolve';
+import { pidAlive, ownPidAlive } from '@the-aios/surface-core/pidAlive';
+import { claimRequest, recoverClaims, mayAdoptHold, holdAgeMs } from '@the-aios/surface-core/claim';
+import { killScope, parsePsRows, terminate, type KillIo } from '@the-aios/surface-core/killSession';
+import { buildPresenceRecord, serializePresenceRecord, aliveForRecord } from '@the-aios/surface-core/presenceRecord';
 import { buildInboxReadme, shouldWrite } from '../core/inboxReadme';
 import { decideKill, KILL_EXPECT_CAPABILITY } from '../core/killGuard';
 import {
@@ -33,17 +33,17 @@ import {
   shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, maxAttemptsFor,
   triedBy, withTried, fulfillerId, type SendTarget,
   queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, type QueuedSend,
-} from '@the-aios/core/sendQueue';
-import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/core/sendGuards';
-import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/core/presence';
+} from '@the-aios/surface-core/sendQueue';
+import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
+import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
 import { MY_SURFACE } from './surface';
-import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/core/busPayload';
+import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/surface-core/busPayload';
 import { TranscriptSince, readTranscript, SubagentsSince, subagentStates } from './transcriptSince';
-import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '@the-aios/core/subagentGate';
+import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '@the-aios/surface-core/subagentGate';
 import { writeHandoffFile } from './handoffDir';   // aios#231: one private folder per handed-over file
 import { resolveBusCwd, grantBusCwd, resolveBusAddDirs } from './busCwd';
-import { decideOpen, readChecked, rememberDecided, prepareRoots, type DecidedOpen, type PreparedRoot } from '@the-aios/core/openRequest';
-import { ASSET_EXT } from '@the-aios/core/readClass';
+import { decideOpen, readChecked, rememberDecided, prepareRoots, type DecidedOpen, type PreparedRoot } from '@the-aios/surface-core/openRequest';
+import { ASSET_EXT } from '@the-aios/surface-core/readClass';
 import { startInboxSweep, addresseeRunning, unclaimedReason } from './inboxSweep';
 
 /**
@@ -205,7 +205,7 @@ function presenceFile(): string {
   return path.join(os.homedir(), '.aios', 'surfaces', `${MY_SURFACE}.json`);
 }
 
-/* Is this pid running? `pidAlive` (@the-aios/core/pidAlive): only ESRCH proves absence, and on
+/* Is this pid running? `pidAlive` (@the-aios/surface-core/pidAlive): only ESRCH proves absence, and on
    Linux a number that is merely a thread of another process is not a live process. One rule,
    shared with Glass, for every place this file asks. */
 
@@ -367,7 +367,7 @@ function targetByName(name: string): (SendTarget & { version?: string }) | undef
   /* Exact first, else the ONE live session whose name cleans to the same handle (core/nameMatch,
      app#58's idea): `--name Market-desk` is reachable as `market-desk`. Ambiguous → none, and that
      includes two sessions registered under the very same name: the first one the registry lists
-     is not "the" session (@the-aios/core/nameResolve). The verbs refuse an ambiguous name up
+     is not "the" session (@the-aios/surface-core/nameResolve). The verbs refuse an ambiguous name up
      front and say so (ambiguousNames below); this is what keeps a later step from picking one. */
   const all = aios.listRunningAgents();
   const v = resolveName(name, all.map((a) => a.name));
@@ -417,7 +417,7 @@ function killIoFor(pid: number, born: string | undefined): KillIo {
 }
 
 /**
- * Close a session the bus was asked to kill (@the-aios/core/killSession).
+ * Close a session the bus was asked to kill (@the-aios/surface-core/killSession).
  *
  * When the session's process group is provably nothing but the session (it is `claude`; the group
  * is led by it, or by its direct parent when that is the `spawn` wrapper's launcher; every member
@@ -798,7 +798,7 @@ async function runSend(
 ): Promise<void> {
   if (!req.prompt) { markUndelivered(heldPath, req, "send request carried no 'prompt'"); return; }
   /* Two live sessions answer to this name: typed into either, the message may reach the wrong one.
-     Refused here, naming them, on both surfaces (@the-aios/core/nameResolve). */
+     Refused here, naming them, on both surfaces (@the-aios/surface-core/nameResolve). */
   const clash = ambiguousNames(req.name);
   if (clash) { markUndelivered(heldPath, req, ambiguousReason(req.name, clash)); return; }
   /* Spill BEFORE anything else looks at the text. A prompt over the measured
@@ -1300,7 +1300,7 @@ function contract4Args(req: BusRequest): { args: string[] } | { error: string } 
   return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
 }
 
-/* Contract 5: show a file in the viewer for a session that asked (@the-aios/core/openRequest holds
+/* Contract 5: show a file in the viewer for a session that asked (@the-aios/surface-core/openRequest holds
    the checks; inbox-contract-5.md in the framework is the rule).
    THE ROOT is the framework root only: the workspace-folder list lives in a
    file any session can write, so it does not count for a session's request. It is resolved ONCE, when
@@ -1570,7 +1570,7 @@ async function settleKill(
  * deliberately left it alone.
  */
 function claim(fsPath: string): { heldPath: string; req: BusRequest; at: number; body: Record<string, unknown> } | undefined {
-  /* The order of the writes is the shared one (@the-aios/core/claim): read, decide, take the file
+  /* The order of the writes is the shared one (@the-aios/surface-core/claim): read, decide, take the file
      under a private name, stamp it there, and only then publish it as the hold. This function used
      to stamp by rewriting the request and rename after; when Glass had already renamed it away,
      that rewrite re-created the file and the rename replaced Glass's hold, so both surfaces
@@ -1634,7 +1634,7 @@ function consume(win: () => BrowserWindow | undefined, fsPath: string): void {
 /** Recover `.holding` files left by a crash — but never steal a live sibling's hold. */
 function adoptHolds(win: () => BrowserWindow | undefined, dir: string): void {
   /* First, the requests a process that died mid-claim had taken and not yet published as holds:
-     they go back under their own names and are claimed like any other (@the-aios/core/claim). */
+     they go back under their own names and are claimed like any other (@the-aios/surface-core/claim). */
   for (const back of recoverClaims(dir, { pid: process.pid, isAlive: (pid) => alive(pid), join: path.join })) {
     log(`restored ${path.basename(back)} — the process that was claiming it is gone`);
     recoveredClaims.add(back);   // an `open` recovered from a dead claimer is late by definition

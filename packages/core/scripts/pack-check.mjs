@@ -8,12 +8,12 @@
  *      cases lock names, and package.json, README.md, LICENSE, cases.lock.json. A module that did
  *      not compile, a cases file that was not synced, and a stray test or source file are all the
  *      same failure: the list is not the list.
- *   3. Unpacked the way a consumer would have it (node_modules/@the-aios/core), every module loads
+ *   3. Unpacked the way a consumer would have it (node_modules/@the-aios/surface-core), every module loads
  *      by the name a surface imports it by, its types resolve under both kinds of module
  *      resolution the surfaces use, and every cases file resolves.
  *
  * Prints the tarball path last, so a surface can be tried against it before anything is published:
- *   node scripts/pack-check.mjs --keep     →  …/the-aios-core-<version>.tgz
+ *   node scripts/pack-check.mjs --keep     →  …/the-aios-surface-core-<version>.tgz
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
