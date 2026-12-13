@@ -145,13 +145,22 @@ so a broken signature never reaches a user.
 
 Each lane ends at `scripts/release-gate.mjs`. When the last lane completes the set, the gate checks every
 platform's feed on the draft and **leaves it a draft**: its log reads `READY and stays a DRAFT for the hand
-check`. No updater reads a draft, so the signed files can be checked first (for the App, the Intel install on
-the draft's universal dmg).
+check`. Under that, it lists each file with its `sha256`, then one line, `release-gate: pin <64 hex>`, a single
+value for every file name and digest on the draft. No updater reads a draft, so the signed files can be checked
+first (for the App, the Intel install on the draft's universal dmg; the dmg's `shasum -a 256` must equal its
+listed digest). Record the pin with the hand check.
 
-After the hand check passes, start **Actions → Publish release → Run workflow** from `main` with the tag. It
-runs in the `release` environment, so approve it like the lanes. It checks all three feeds on the draft again and
-publishes: a release tag as the latest release, a `-beta.N` tag as a pre-release. A draft still missing a
-platform is refused, and the run fails. If the hand check fails, do not run it: the draft stays a draft.
+After the hand check passes, start **Actions → Publish release → Run workflow** from `main`, with the tag and
+the pin. It runs in the `release` environment, so approve it like the lanes. Then the gate:
+
+- **refuses unless the `release` environment requires a reviewer.** An environment that is missing is created
+  with no protection, so a run that cannot read a reviewer rule publishes nothing;
+- **refuses unless the draft's files still give the recorded pin.** A lane re-run that replaced a file after the
+  hand check changes the pin;
+- checks all three feeds again and publishes: a release tag as the latest release, a `-beta.N` tag as a
+  pre-release. A draft still missing a platform is refused, and the run fails.
+
+If the hand check fails, do not run it: the draft stays a draft.
 
 ## Before you tag — the framework this release pairs with (#259)
 

@@ -4,8 +4,10 @@ name: Publish release
 # DRAFT, and the lane that completes the set leaves it a draft for the hand check (release-gate.mjs
 # without --publish). After the hand check passes, the owner starts this workflow from `main` with the tag.
 # It runs in the `release` environment, so it waits for the owner's approval like every lane, and it
-# runs the same gate with --publish: every platform's feed is checked again on the draft, then it is
-# published (a release tag as latest, a -beta.N tag as a pre-release).
+# runs the same gate with --publish. The gate refuses unless that environment requires a reviewer, and
+# unless the draft's files still give the pin the hand check recorded (the last lane prints it with each
+# file's sha256). Every platform's feed is checked again, then it is published (a release tag as
+# latest, a -beta.N tag as a pre-release).
 
 on:
   workflow_dispatch:
@@ -13,9 +15,13 @@ on:
       tag:
         description: 'The draft release to publish, after its hand check, e.g. v0.20.0'
         required: true
+      pin:
+        description: 'The pin the hand check recorded (64 hex, from the last lane''s "release-gate: pin" line)'
+        required: true
 
 permissions:
   contents: write   # flip the draft to public
+  actions: read     # read the release environment's protection rules (fail closed)
 
 concurrency:
   group: release-publish-${{ github.event.inputs.tag }}
@@ -29,6 +35,7 @@ jobs:
     timeout-minutes: 15
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag }}
+      RELEASE_PIN: ${{ github.event.inputs.pin }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,4 +53,4 @@ jobs:
       - name: Publish only when all three platforms are attached and usable
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-gate.mjs --tag "$RELEASE_TAG" --publish
+        run: node scripts/release-gate.mjs --tag "$RELEASE_TAG" --publish --pin "$RELEASE_PIN"
