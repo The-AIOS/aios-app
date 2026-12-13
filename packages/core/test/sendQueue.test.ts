@@ -340,7 +340,7 @@ import { supersedes as supersedes64, queueTurn as queueTurn64 } from '../src/sen
 test('operator test 6.4: a correction retires the older message itself, whatever order the checks run in', () => {
   // The run that failed: an older RESUME (prompt) and a newer SEND, same sender, same busy target.
   const older = { key: 'q-resume.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 1000 };
-  const newer = { key: 'q-send.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 21000 };
+  const newer = { key: 'q-send.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 21000, replaces: 'q-resume.json' };   // #266: a correction names what it replaces
   const inbox = new Set([older.key, newer.key]);
   const held = () => [older, newer].filter((h) => inbox.has(h.key));
   // The target goes idle and the NEWER checks first (the order that broke it).
@@ -354,4 +354,20 @@ test('operator test 6.4: a correction retires the older message itself, whatever
   assert.deepEqual(supersedes64({ ...newer, from: undefined }, [older, newer]), [], 'without a sender nothing is superseded');
   assert.deepEqual(supersedes64(newer, [{ ...older, from: 'someone-else' }]), [], 'another sender\'s message is never retired');
   assert.deepEqual(supersedes64(older, [older, newer]), [], 'an older message never retires a newer one');
+  assert.deepEqual(supersedes64({ ...newer, replaces: undefined }, [older, newer]), [], '#266: a newer message that names nothing retires nothing');
+});
+
+import { batchFor as batchFor266, batchRetires as batchRetires266, queueTurn as queueTurn266 } from '../src/sendQueue';
+test('#266: a carried part that replaces a held send has the carrier retire it, so it is never delivered after all', () => {
+  const a = { key: 'a.json.holding', target: 'w', from: 's', queuedAt: 1000, batchable: true };
+  const b = { key: 'b.json.holding', target: 'w', from: 's', queuedAt: 2000, batchable: true };
+  const c = { key: 'c.json.holding', target: 'w', from: 's', queuedAt: 3000, batchable: true, replaces: 'b.json' };
+  const held = [a, b, c];
+  assert.deepEqual(batchFor266(a, held), ['c.json.holding'], 'b is replaced: skipped, and c rides');
+  const carried = held.filter((h) => batchFor266(a, held).includes(h.key));
+  assert.deepEqual(batchRetires266(carried, held).map((r) => [r.old.key, r.by]), [['b.json.holding', 'c.json.holding']]);
+  /* Without the carrier retiring it: once c is archived as carried, b has no replacer left and would go. */
+  assert.deepEqual(queueTurn266(b, [a, b]), { do: 'wait', behind: 'a.json.holding' }, 'b would be delivered next, the bug');
+  assert.deepEqual(batchRetires266([a], held), [], 'a carrier that replaces nothing retires nothing');
+  assert.deepEqual(batchRetires266([{ ...c, from: 'other' }], held), [], 'never another sender\'s');
 });

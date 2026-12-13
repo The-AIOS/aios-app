@@ -29,7 +29,7 @@ test('the body is pinned to its revision: change the text and the revision moves
   /* shouldWrite compares REVISIONS, so a changed body under an unchanged revision would never
      replace the old text on a machine where the other surface wrote it. */
   const sha = crypto.createHash('sha256').update(readmeBody(A)).digest('hex').slice(0, 16);
-  assert.deepEqual({ rev: README_TEXT_REVISION, sha }, { rev: 5, sha: 'd013e937086f2ed4' },
+  assert.deepEqual({ rev: README_TEXT_REVISION, sha }, { rev: 5, sha: '2776c158a40e410c' },
     'the README text changed: bump README_TEXT_REVISION and record the new digest here, together');
 });
 
@@ -176,4 +176,14 @@ test('the README tells whoever looks in the folder what the claiming file is, an
   assert.match(line as string, /being claimed/);
   assert.match(line as string, /an instant/);
   assert.match(line as string, /Do not rename or edit it by hand: it is put back by itself\./);
+});
+
+test('the text names Claude Code\'s folder as the writer gives it, and only that changes', () => {
+  const plain = buildInboxReadme({ surface: 'glass', version: '0.6.0' });
+  const moved = buildInboxReadme({ surface: 'glass', version: '0.6.0', claudeDir: '/Users/op/.claude-work' });
+  assert.ok(plain.includes('~/.claude/sessions/*.json'), 'the default folder');
+  assert.ok(moved.includes('/Users/op/.claude-work/sessions/*.json'));
+  assert.ok(!moved.includes('~/.claude/'), 'no default path left when a folder is given');
+  assert.equal(moved.split('/Users/op/.claude-work').join('~/.claude'), plain, 'nothing else differs');
+  assert.equal(readmeStamp({ surface: 'glass', version: '0.6.0', claudeDir: '/x' }), readmeStamp({ surface: 'glass', version: '0.6.0' }), 'the same revision either way');
 });

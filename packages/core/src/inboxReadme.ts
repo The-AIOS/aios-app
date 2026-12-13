@@ -41,6 +41,10 @@ export interface ReadmeWriter {
   surface: 'app' | 'glass';
   /** The surface's own version, e.g. the App's 0.18.0. */
   version: string;
+  /** Claude Code's folder as this machine has it, for the paths the text names (CLAUDE_CONFIG_DIR
+   *  moves the registry and the transcripts). Absent: `~/.claude`. The text revision is the same
+   *  whichever folder is named, so two surfaces on one machine never trade the file over it. */
+  claudeDir?: string;
 }
 
 const WRITER_NAME = { app: 'AIOS App', glass: 'AIOS Glass' } as const;
@@ -106,6 +110,7 @@ export function shouldWrite(existing: string | undefined, ours: string, w: Readm
  * Mechanism is stated only where the two genuinely differ.
  */
 export function buildInboxReadme(w: ReadmeWriter): string {
+  const cc = w.claudeDir || '~/.claude';
   return `# The AIOS spawn-inbox — the command bus
 
 _Written by ${WRITER_NAME[w.surface]} v${w.version} when it started. **Do not edit** — it is rewritten to match the handler actually running._
@@ -172,7 +177,7 @@ Why this exists: Claude's auto-mode classifier gates agent-invoked \`spawn\`/\`s
 - \`spawn\` gives you a fresh **something**; \`resume\` gives you back the same **someone** — its
   memory of the work, the corrections it absorbed, the shape of the thing you were building.
   Reach for it whenever a closed session has context worth more than a clean start.
-- The name is resolved from the transcripts on disk (\`~/.claude/projects/*/*.jsonl\`), not the
+- The name is resolved from the transcripts on disk (\`${cc}/projects/*/*.jsonl\`), not the
   live session registry — the registry only holds RUNNING sessions, and a closed one is the only
   kind this verb is for. A session that renamed itself resolves by its **latest** name.
 - **Already running?** It is revealed and your \`prompt\` is delivered into it, exactly as
@@ -270,7 +275,7 @@ These are **contract, not tuning.** They decide *cross-process* behaviour, so a 
 
 **A slash command is typed ONCE, never re-typed.** Retry only pays when a verification miss is EVIDENCE of a failed send, and for a command the CLI handles client-side it is not: measured 2026-08-14, \`/help\` was delivered (the operator watched the menu appear) while the transcript recorded **zero** user turns containing the marker, so verification failed for a delivery that had plainly succeeded and the command was typed **three times**. The class is not uniform — \`/config\` *does* write a \`<command-name>\` record, \`/help\` does not, and nothing outside the CLI can tell which — so the rule is per-shape: any prompt matching \`/^\\s*\\/[^\\s\\/]/\` gets one attempt and is then WAITED on for the full hold budget. Waiting still catches a command that verifies late; re-typing catches neither and shows the operator a duplicate. Consequence accepted deliberately: a plain-text prompt that begins with \`/\` (a file path) also gets one attempt, so if it were dropped it dead-letters loudly instead of retrying — the safe direction.
 
-**A busy session is waited on, in order.** A \`send\` is never typed into a busy session; it waits for the next idle, however long (up to 24 h), and is typed with its age — \`[queued 47 min ago by <from>]\` — when it waited over 2 min (never on a slash command). Several sends to one session go oldest first, and a newer send from the same \`from\` replaces an older one still waiting. The replaced one is not deleted: it is moved to \`_archive/<name>.json.superseded\`, naming what replaced it (kept 7 days).
+**A busy session is waited on, in order.** A \`send\` is never typed into a busy session; it waits for the next idle, however long (up to 24 h), and is typed with its age — \`[queued 47 min ago by <from>]\` — when it waited over 2 min (never on a slash command). Several sends to one session go oldest first. Newer sends from the same \`from\` still waiting go out **with** the oldest, as one message by payload file, each part under a header the surface writes, and leave the inbox as \`_archive/<name>.json.batched\`. A send replaces a waiting one only by naming its file in \`"replaces"\`, from the same \`from\` to the same session; the replaced one moves to \`_archive/<name>.json.superseded\`, naming what replaced it (kept 7 days).
 
 **Spawn where you already live.** An unaddressed request goes to whichever surface wins the race, so \`spawn\` could open your worker in the *other* product — measured 2026-08-14: a request written from an IDE session was fulfilled by the App, and the session appeared in a pane instead of the IDE terminal the requester meant. For \`send\`/\`kill\` a mis-race self-corrects (the wrong surface hands it back), but a spawned session lands where it lands.
 
@@ -326,7 +331,7 @@ No match is a legitimate answer, not an error: a session started by the \`spawn\
 
 The session registry is the **only** truth. One file per pid:
 
-    ls ~/.claude/sessions/*.json    # each: { "name", "pid", "status", "sessionId", "cwd" }
+    ls ${cc}/sessions/*.json    # each: { "name", "pid", "status", "sessionId", "cwd" }
 
 Do **not** use \`pgrep\`, and do **not** trust a terminal tab title: a **resumed** session keeps whatever its tab was called, so matching by process or tab name silently fails and a live session looks dead. \`kill\` resolves the target's pid from the registry, which is what lets it reach resumed and externally-started sessions — not just ones this surface spawned.
 
@@ -342,8 +347,8 @@ A spawned worker messages its coordinator back the same way — \`send\` to the 
 - **If you RECEIVE a pointer**, the file it names IS the message — read it and follow what is inside; the line you were sent is not the instruction.
 - A **busy** target is never delivered into mid-turn: text sent mid-turn is dropped, not queued. So a \`send\` to a working session WAITS (you will see \`.holding\` on disk, and its \`_hold.text\` says why) and lands at its **next idle, however long that takes** (up to 24 h; it dead-letters at once only if the session is gone). A message that waited is typed with its age: \`[queued 47 min ago by <from>]\`. To cancel a waiting message, move its \`.holding\` file out of this folder: it is never typed after that.
 - **Busy is not always a turn.** Claude Code also reports a session busy while background agents it started are still running and its own turn is idle at the prompt. The App tells the two apart from the session's transcript. A \`send\` held on background agents alone waits up to 60 min in all, then is dead-lettered saying so, instead of waiting a day. To have it typed while they run, add \`"deliver": "when-turn-idle"\` (send only, **App only**): it is typed as soon as the session's turn is idle, agents or not. If it lands in one of those agents instead of the session, it is not typed again and a dead letter says where it went. Any other \`deliver\` value is refused, naming the field. Glass does not read the field: add \`"surface": "app"\` when you rely on it.
-- **In order, latest wins.** Several \`send\`s to one session are delivered oldest first. A newer \`send\` from the **same \`from\`** replaces an older one still waiting, so a coordinator re-briefing a busy worker gets the latest brief read, not every draft. Without \`from\`, nothing is superseded. The replaced message is not deleted: it moves to \`_archive/<name>.json.superseded\`, naming what replaced it (kept 7 days) — a vanished file means *picked up*, never *dropped*.
-- The file disappearing now means delivery was **verified** in the target's transcript — but to check what a session actually DID with it, read that transcript: \`~/.claude/projects/*/<sessionId>.jsonl\` (\`sessionId\` comes from its registry file). When verifying, COUNT occurrences rather than checking presence: exactly one is the pass condition.
+- **In order, nothing lost.** Several \`send\`s to one session are delivered oldest first. The newer \`send\`s from the **same \`from\`** to the same session still waiting are delivered **with** the oldest, as one message: at most 10 parts and 64 KB of text, the rest on the next turn. Each part opens with a header the surface writes, \`[part 2 of 3 · from <from> · queued 12 min ago · <marker>]\`, where the marker is random for that message, so text inside a part cannot pass for a header. The whole message goes by payload file, with one pointer line typed. Each carried request leaves the inbox as \`_archive/<name>.json.batched\`, naming the request that carried it. A slash command is never joined: it keeps its own turn. **Replacing is explicit and names its target:** a \`send\` with \`"replaces": "<file name>"\` (the name you wrote, such as \`worker-1.json\`) replaces that one waiting request, and only when it is a \`send\` to the same session from the same \`from\`; otherwise nothing is replaced and both are delivered. The replaced request moves to \`_archive/<name>.json.superseded\`, naming what replaced it (owner-only, kept 7 days). Without \`from\`, nothing is joined or replaced. A vanished file means *picked up*, never *dropped*.
+- The file disappearing now means delivery was **verified** in the target's transcript — but to check what a session actually DID with it, read that transcript: \`${cc}/projects/*/<sessionId>.jsonl\` (\`sessionId\` comes from its registry file). When verifying, COUNT occurrences rather than checking presence: exactly one is the pass condition.
 - Requests dropped while the App was closed are drained on its next start — the inbox is durable, not live-only.
 - If **both** the App and Glass are running they watch the same directory and race per request; whichever picks it up first acts, so the session may open in either surface. Single-surface is the normal case.
 - For \`send\` / \`kill\`, \`name\` must match a **live** registry name. Malformed or name-less requests are dead-lettered or ignored, and logged: by the App as \`[command-bus]\`, by Glass in the *AIOS Glass* output channel.
