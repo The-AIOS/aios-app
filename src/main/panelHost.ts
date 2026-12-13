@@ -1,5 +1,5 @@
-import { usageChip, type ToolUsage } from '../core/toolUse';
-import { UsageReader } from '../core/usageReader';
+import { usageChip, type ToolUsage } from '@the-aios/surface-core/toolUse';
+import { UsageReader } from '@the-aios/surface-core/usageReader';
 import { fsUsageIo } from './usageIo';
 import { latestSwitches, switchParts, type ModelSwitch } from '../core/modelSwitch';
 import { noteProgramStatus, forgetEndedSessions, effectiveSessions } from './sessionStatus';
@@ -25,7 +25,7 @@ const gitIn = (vault: string): GitRun => (args) => new Promise((res) => {
 });
 import { t } from '../i18n';
 import { Attention } from './attention';
-import { sessionKey } from '../core/attention';
+import { sessionKey } from '@the-aios/surface-core/attention';
 
 /* Where panel notes go. main.ts points this at the bus trail (the log an operator already sends);
    a hook rather than an import, so loading the panel never drags in the command bus. */
@@ -442,7 +442,11 @@ export class PanelHost {
          (The-AIOS/aios#347's hold: "Automatic updates: yes" is not consent to replace a script that
          runs by itself), so the hold's question waits in the pane for the operator. Marked before it
          runs, so a second window or a quick restart cannot run it twice. */
-      if (pair.action === 'run') { fwPair.markRan(pair.app); this.routeCommand('aios.updateFramework', []); }
+      if (pair.action === 'run' && fwPair.pairRun.claim(pair.app)) {
+        /* The pill's command, asked for with the version it runs for: the renderer answers whether the session opened,
+           and only then is the run marked (#313). */
+        this.intent('terminal', { name: 'update', cmd: updateFrameworkCommand(aios.shellSettings().claudeCmd), pairRun: pair.app });
+      }
       /* A FAILED CHECK RETRIES ITSELF. Operator-reported 2026-09-22: Wi-Fi off showed "offline",
          Wi-Fi back on showed "can't check" — and it stayed that way until the App was restarted.
          The reconnect DID trigger a check, at the one moment it is least likely to succeed: the

@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { turnState, busyHoldStep, holdText, backgroundGiveUpReason, DELIVER_WHEN_TURN_IDLE, MAX_STEP_MS } from '../core/turnGate';
-import { SUBAGENT_HOLD_MAX_MS } from '../core/subagentGate';
+import { SUBAGENT_HOLD_MAX_MS } from '@the-aios/surface-core/subagentGate';
 import { parseRequest } from '../core/commandBus';
 
 const NOW = 1_800_000_000_000;

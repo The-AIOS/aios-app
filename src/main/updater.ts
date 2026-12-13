@@ -12,6 +12,7 @@ import { installStep, mayAutoInstall, SAMPLE_MS, NEVER_QUIET_WARN_MS } from '../
 import { shouldNotifyUpdate, parseNotified } from '../core/updateNotice';
 import { formatUpdaterLine, shouldRotateUpdaterLog, quitInstallPlan, ownsQuitInstall } from '../core/updaterLog';
 import { updateMode, applyUpdateMode, offerUrl } from '../core/updateMode';
+import { installSignatureCheck, verifyUpdateSignature, nodeRun, isUncheckedRefusal } from '../core/updateSignature';
 import { t } from '../i18n';
 
 /**
@@ -142,6 +143,13 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   const mode = applyUpdateMode(autoUpdater, process.platform, ownQuit);   // install: fetch in the background, install on the next quit
   const offered = { version: '' };                                          // offer: the version main last offered, read by openDownload
   ulog('info', mode === 'offer' ? 'updates on this platform: check and offer the download, never install' : 'updates: download and install on quit');
+  /* #318: on Windows the downloaded installer's signature check is the App's own (src/core/updateSignature.ts): Windows
+     PowerShell, then PowerShell 7, and REFUSED when neither gives a verdict, where electron-updater would install it
+     with only its checksum checked. The refusal turns the pill into the release page's download (the 'error' below). */
+  const fetching = { version: '' };   // the version being downloaded, for that offer
+  if (installSignatureCheck(autoUpdater, process.platform, (names, file) => verifyUpdateSignature(names, file, { run: nodeRun, env: process.env, log: ulog }))) {
+    ulog('info', "updates: the App checks each installer's signature itself (Windows PowerShell, then PowerShell 7; refused when neither answers)");
+  }
 
   const emit = send;
 
@@ -166,6 +174,7 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   } as never;
   autoUpdater.on('checking-for-update', () => emit('checking'));
   autoUpdater.on('update-available', (info) => {
+    fetching.version = String(info.version || '');
     if (mode === 'offer') offered.version = String(info.version || '');
     emit(mode === 'offer' ? 'offer' : 'available', { version: info.version });
   });
@@ -179,7 +188,17 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     unattended.readyVersion = String(info.version || '');
     syncUnattended();
   });
-  autoUpdater.on('error', (err) => emit('error', { message: String(err?.message ?? err) }));
+  autoUpdater.on('error', (err) => {
+    /* #318: an installer nobody could check is not installed, and is not hidden either: the pill offers it from the release
+       page, the version's own (offerUrl), where the operator downloads it and Windows checks it on install. */
+    if (isUncheckedRefusal(err)) {
+      offered.version = fetching.version;
+      ulog('warn', `update ${fetching.version || '(unknown)'} not installed: its signature could not be checked; offering the release page`);
+      emit('offer', { version: fetching.version, unchecked: true });
+      return;
+    }
+    emit('error', { message: String(err?.message ?? err) });
+  });
 
   // Manual "check now" + "restart & install". `updater:check` IS wired: the app menu's
   // "Check for updates" sends the `checkUpdates` intent, which the renderer answers with a

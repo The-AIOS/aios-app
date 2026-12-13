@@ -14,7 +14,7 @@
  *    on background agents alone for SUBAGENT_HOLD_MAX_MS of counted time: a dead letter that says so).
  *  · `holdText` / `backgroundGiveUpReason`: what the held file and the dead letter tell the sender.
  */
-import { SUBAGENT_HOLD_MAX_MS } from './subagentGate';
+import { SUBAGENT_HOLD_MAX_MS } from '@the-aios/surface-core/subagentGate';
 
 export type TurnState = 'idle' | 'running' | 'unknown';
 
