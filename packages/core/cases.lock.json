@@ -1,6 +1,6 @@
 {
   "repo": "The-AIOS/aios",
-  "commit": "cd9a311a87a01ed50bfd4532f34e757bbce32490",
+  "commit": "586525ca9b56102d1ce2b52fc8da3ee0ee233914",
   "files": [
     {
       "from": "skills/aios/orchestration-ladder/inbox-contract-4.conformance.json",
@@ -10,7 +10,7 @@
     {
       "from": "skills/aios/orchestration-ladder/inbox-queue.conformance.json",
       "to": "inbox-queue.conformance.json",
-      "sha256": "76765dd338d6e07ba8b581993f504735ec25b396c124ba09c5be23d968e32036"
+      "sha256": "b55811c7bee8e3546cc62087b1e49ed5a54709ac6f925b723498177f7434c0ba"
     },
     {
       "from": "skills/aios/orchestration-ladder/inbox-contract-5.conformance.json",
