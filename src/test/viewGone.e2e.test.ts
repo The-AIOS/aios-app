@@ -79,10 +79,14 @@ test('a request left in the inbox before launch waits for the page instead of ra
     const page = await app.page();
     const toasts = await waitFor('the page to act on the spawn', async () => {
       const all = await page.eval<string[]>("[...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent)");
-      return all.some((s) => s.includes('Claude Code')) ? all : undefined;
+      /* The setup gate's toast ("isn't set up yet — missing: …"). Its list depends on the machine: the scratch HOME never
+         has the framework, so the toast always comes, but whether Claude Code is listed depends on whether the App finds
+         it in a well-known folder (/opt/homebrew/bin on a Mac with Homebrew). Matching the toast itself, not one item in
+         it, keeps the test the same on every machine. */
+      return all.some((s) => /isn.t set up yet — missing: /.test(s)) ? all : undefined;
     }, 8_000).catch(() => [] as string[]);
     page.close();
-    assert.ok(toasts.length > 0, 'the page never acted on the request it was handed (no "missing: Claude Code" toast)');
+    assert.ok(toasts.length > 0, 'the page never acted on the request it was handed (no "isn\u2019t set up yet" toast)');
   } finally { await app.stop(); }
 });
 
