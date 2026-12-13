@@ -31,7 +31,7 @@ the whole stack stays open. (The website, `The-AIOS/site`, is MIT — different 
 
 `src/core/` is intentionally pure TypeScript with no Electron imports. What the App shares with
 the [Glass extension](https://github.com/The-AIOS/aios-glass) lives in `packages/core/`, published
-to npm as `@the-aios/core` under GPL-2.0-or-later, the licence of both repos, with its own copy of
+to npm as `@the-aios/surface-core` under GPL-2.0-or-later, the licence of both repos, with its own copy of
 the licence text in the tarball. One file is still shared as a copy, `src/core/sort.ts`, through
 `npm run sync-core`. The sharing raises no licensing question in either direction.
 

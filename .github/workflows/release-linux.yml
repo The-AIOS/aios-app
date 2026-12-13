@@ -93,7 +93,7 @@ jobs:
       # tag's tree, which has no package: the step is skipped there, and that tree's unit suite
       # above still holds those tests.
       - if: hashFiles('packages/core/package.json') != ''
-        run: npm test -w @the-aios/core
+        run: npm test -w @the-aios/surface-core
 
       # The audit gate: High or above in what the App ships fails the release. Two steps, and BOTH are needed.
       # Step 1 covers the runtime tree. Electron ships inside the App but is a devDependency, so --omit=dev

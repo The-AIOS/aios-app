@@ -97,9 +97,9 @@ test('presence is WIRED to the shared decision, on all three paths', () => {
 
   /* Liveness is decided by a signal, never by a process name or a `ps` grep — the record exists
      precisely because Glass cannot be identified by process name. */
-  /* The probe itself is the shared one (@the-aios/core/pidAlive, tested there: only ESRCH proves
+  /* The probe itself is the shared one (@the-aios/surface-core/pidAlive, tested there: only ESRCH proves
      absence). What this file owes is to USE it, and to keep no second, weaker probe of its own. */
-  assert.match(main, /import \{ pidAlive, ownPidAlive \} from '@the-aios\/core\/pidAlive'/, 'the shared probes are the liveness probes');
+  assert.match(main, /import \{ pidAlive, ownPidAlive \} from '@the-aios\/surface-core\/pidAlive'/, 'the shared probes are the liveness probes');
   assert.doesNotMatch(main, /process\.kill\([a-zA-Z.]+, 0\)/, 'no local signal-0 probe beside the shared one');
 
   // the heal must actually be scheduled, or it is a function nobody calls
@@ -275,7 +275,7 @@ test('INVARIANT: verbs reuse existing renderer intents (no bespoke renderer code
 });
 
 test('an ambiguous name is refused for every verb, before anything is typed, killed or launched', () => {
-  /* The verdict is the shared one (@the-aios/core/nameResolve, tested there). What only this file
+  /* The verdict is the shared one (@the-aios/surface-core/nameResolve, tested there). What only this file
      can show is that the dispatcher asks it FIRST. A kill used to find "no target", close any pane
      of that name and retire as done; a spawn found "not running" and launched one more session
      under a name two already shared; and two sessions with the very same name resolved to

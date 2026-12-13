@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'child_process';
 import * as fs from 'fs';
-import { pickBash, gitBashCandidates } from '@the-aios/core/bashResolve';
+import { pickBash, gitBashCandidates } from '@the-aios/surface-core/bashResolve';
 import { windowsWhere } from '../core/windowsTools';
 
 /**

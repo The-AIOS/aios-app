@@ -2,7 +2,7 @@
 /**
  * Sync `sort.ts` from the sibling aios-glass repo — the ONE shared file that is still a copy.
  *
- * Everything else the App and Glass share is `@the-aios/core` (packages/core): one published
+ * Everything else the App and Glass share is `@the-aios/surface-core` (packages/core): one published
  * version, no copy, nothing to sync. This script used to copy all of Glass's `src/core/` here; run
  * that way today it would write back the very copies the package replaced, so it no longer looks
  * at that folder at all. `sort.ts` lives in Glass's `src/files/` and is not in the package yet. It

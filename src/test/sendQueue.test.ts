@@ -9,14 +9,14 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { TIMINGS } from '@the-aios/core/sendQueue';
+import { TIMINGS } from '@the-aios/surface-core/sendQueue';
 import { MY_SURFACE } from '../main/surface';
 import {
   INBOX_CONTRACT, HOLD_SUFFIX, UNDELIVERED_SUFFIX, holdPathFor, undeliveredPathFor,
   isHoldPath, isBusy, isDeliverable, decideSend, safeNeedle, isSurface, claimVerdict,
   canAdoptHold, parseClaim, shouldReleaseForSibling, shouldWriteDoc,
   countUserTurnsContaining, verifyVerdict, type SendTarget,
-} from '@the-aios/core/sendQueue';
+} from '@the-aios/surface-core/sendQueue';
 
 const target = (over: Partial<SendTarget> = {}): SendTarget =>
   ({ name: 'designer', pid: 4242, status: 'idle', sessionId: 'sess-1', ...over });
@@ -134,7 +134,7 @@ test('a doc declaring a HIGHER contract is never downgraded', () => {
 test('the bus CLAIMS by rename and deletes only after verification', () => {
   const src = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   // the whole point: unlink-on-pickup is what lost a message that could not be delivered
-  /* The claim itself is the shared one (@the-aios/core/claim, where the order read → decide →
+  /* The claim itself is the shared one (@the-aios/surface-core/claim, where the order read → decide →
      take → stamp → publish is tested against a sibling that takes it first). Here: the dispatcher claims
      THROUGH it, and keeps no write of its own to the request's name. */
   assert.match(src, /const r = claimRequest\(fsPath, \{ surface: MY_SURFACE, pid: process\.pid,/);
@@ -364,7 +364,7 @@ test('KNOWN LIMIT: an invocation inside our own hold window is still indistingui
     'still counted — documented, bounded to the hold window, and the reason release was removed');
 });
 
-import { isQueuedDelivery, queueTurn as queueTurn11 } from '@the-aios/core/sendQueue';
+import { isQueuedDelivery, queueTurn as queueTurn11 } from '@the-aios/surface-core/sendQueue';
 test('should-fix 11: a resume to a LIVE session is a queued delivery — it waits its turn and is waited on', () => {
   assert.equal(isQueuedDelivery('send', { name: 'w' }), true);
   assert.equal(isQueuedDelivery('resume', { name: 'w', prompt: 'carry on' }), true, 'a resume with a prompt delivers like a send');
@@ -378,7 +378,7 @@ test('should-fix 11: a resume to a LIVE session is a queued delivery — it wait
   assert.equal(queueTurn11(held[0], held).do, 'go', 'the resume goes first');
 });
 
-import { supersedes as supersedes64, queueTurn as queueTurn64 } from '@the-aios/core/sendQueue';
+import { supersedes as supersedes64, queueTurn as queueTurn64 } from '@the-aios/surface-core/sendQueue';
 test('operator test 6.4: a correction retires the older message itself, whatever order the checks run in', () => {
   // The run that failed: an older RESUME (prompt) and a newer SEND, same sender, same busy target.
   const older = { key: 'q-resume.json.holding', target: 'stamp-target', from: 'bus-tester', queuedAt: 1000 };

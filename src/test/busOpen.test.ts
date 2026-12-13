@@ -1,7 +1,7 @@
 /**
  * The bus's `open` verb (contract 5) in the App: the wiring around the shared decision.
  *
- * The decision itself (@the-aios/core/openRequest) is tested in the package against the
+ * The decision itself (@the-aios/surface-core/openRequest) is tested in the package against the
  * framework's conformance fixture. What is left here is the App's part, which cannot be imported
  * (the dispatcher and the renderer run inside Electron), so these read the source and assert the
  * seams: the verb reaches the shared decision, the content shown is read by main from the file
@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { normalizeVerb } from '@the-aios/core/busVerbs';
+import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 
 const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
 const app = fs.readFileSync('renderer/app.js', 'utf8');
@@ -168,5 +168,5 @@ test('in front unless the operator is typing; behind, the tab is marked and a no
 });
 
 test('the read gate lives in the shared package, and the App re-exports it unchanged', () => {
-  assert.match(fs.readFileSync('src/main/preview.ts', 'utf8'), /from '@the-aios\/core\/readClass'/);
+  assert.match(fs.readFileSync('src/main/preview.ts', 'utf8'), /from '@the-aios\/surface-core\/readClass'/);
 });

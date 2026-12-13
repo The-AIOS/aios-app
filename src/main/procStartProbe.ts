@@ -4,7 +4,7 @@
  * PowerShell for long, and an answer it could not read is `undefined`, which keeps the old
  * behaviour (signal 0 decides) rather than declaring a live session dead. */
 import { execFile } from 'child_process';
-import { parseLstartUtc } from '@the-aios/core/procStart';
+import { parseLstartUtc } from '@the-aios/surface-core/procStart';
 import { windowsPowerShell } from '../core/windowsTools';
 
 /* A pid's start time cannot change while that pid lives, so caching longer is never wrong in
