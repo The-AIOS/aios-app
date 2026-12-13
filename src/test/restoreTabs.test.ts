@@ -132,10 +132,10 @@ test("an App page or a file tab is saved the moment it opens, so a quit right af
   const made = tool.indexOf('panes.set(id, paneObj);');
   assert.ok(made > 0, 'openToolTab registers its pane');
   assert.match(tool.slice(made), /setActive\(id\);[\s\S]*if \(restorablePage\(key\)\) persistSessions\(\);\n\}$/, 'a new restorable page is saved once it is open');
-  const viewer = fn(/async function openViewer\(p\) \{[\s\S]*?\n\}/, 'openViewer');
+  const viewer = fn(/async function openViewer\(p(?:, o = \{\})?\) \{[\s\S]*?\n\}/, 'openViewer');   // the open verb adds options (contract 5)
   const vmade = viewer.indexOf('panes.set(id, paneObj);');
   assert.ok(vmade > 0, 'openViewer registers its pane');
-  assert.match(viewer.slice(vmade), /setActive\(id\);\n\s*persistSessions\(\);[^\n]*\n\}$/, 'a new file tab is saved once it is open');
+  assert.match(viewer.slice(vmade), /setActive\(id\);\n\s*persistSessions\(\);[^\n]*\n\}$/, 'a new file tab is saved once it is open, whether it opens in front or behind');
   const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
   assert.match(sa, /if \(p\.sessionId\) persistSessions\(\);/, 'setActive still saves only for a session, so the save must come from the opener');
 });
