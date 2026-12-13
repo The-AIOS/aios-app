@@ -6,12 +6,31 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { isTrustPrompt, watchesForTrust, trustBlockedReason, plainForTrust, trustSessionStarted } from '../core/trustPrompt';
+import { isTrustPrompt, watchesForTrust, trustBlockedReason, trustRunLine, plainForTrust, trustSessionStarted } from '../core/trustPrompt';
+import { typedShellFor } from '../core/spawnShell';
 import { buildSpawnCmd, buildResumeCmd } from '../core/commandBus';
 
 test('the added-directory question is recognised, however the terminal wraps it', () => {
   const screen = 'Adding a new directory: /Users/x/.aios/run/handoff-ab12\n\n  Is this a directory you\n   created or one you trust?\n\n ❯ 1. Yes\n   2. No';
   assert.equal(isTrustPrompt(screen), true);
+});
+
+test('the added-directory question as Claude Code 2.1.331 draws it (unnumbered "Yes, add it") is recognised', () => {
+  /* The real byte stream of that prompt for a fresh handoff folder, words placed by cursor moves,
+     choices unnumbered and "No, exit" preselected. Only the home path was changed. */
+  const raw = '\x1b[2G\x1b[38;2;255;193;7m\x1b[1mAdding\x1b[9Ga\x1b[11Gnew\x1b[15Gdirectory:\x1b[22m\x1b[39m\r\r\n'
+    + '\x1b[2G\x1b[1m/Users/x/.aios/run/handoff-b1c1ebf14e836bc5\x1b[22m\r\r\n'
+    + "\x1b[2GThis\x1b[7Gsession\x1b[15Ghasn't\x1b[22Gworked\x1b[29Ghere\x1b[34Gbefore.\x1b[42GIs\x1b[45Gthis\x1b[50Ga\x1b[52Gdirectory\x1b[62Gyou\x1b[66Gcreated\x1b[74Gor\x1b[77Gone\r\r\n"
+    + '\x1b[2Gyou\x1b[6Gtrust?\r\r\n'
+    + '\x1b[2G\x1b]8;id=zaxmda;https://code.claude.com/docs/en/security\x07\x1b[38;2;153;153;153mSecurity guide\x1b[39m\x1b]8;;\x07\r\r\n'
+    + '\x1b[4G\x1b[38;2;153;153;153mNo,\x1b[8Gexit\x1b[39m\r\r\n'
+    + '\x1b[4G\x1b[38;2;153;153;153mYes,\x1b[9Gadd\x1b[13Git\x1b[39m\r\r\n'
+    + '\x1b[2G\x1b[38;2;153;153;153mEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G·\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\x1b[39m\r\r\n'
+    + '\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c\r\x1b[1C\x1b[3A\x1b[38;2;177;185;249m❯\x1b[4GNo, exit\r\x1b[3C\x1b[1B\x1b[39mYes, add it\r\r\n';
+  const plain = plainForTrust(raw);
+  assert.equal(isTrustPrompt(plain), true);
+  assert.equal(/\b1\.\s*Yes\b/i.test(plain.replace(/\s+/g, ' ')), false,
+    'negative control: the numbered-choice rule alone (0.16.0 to 0.17.1) missed this screen');
 });
 
 test('the working-folder question is recognised too', () => {
@@ -51,7 +70,8 @@ test('the reason names the session, what to do now, and the one-time fix', () =>
   const r = trustBlockedReason('accountant-q1');
   assert.match(r, /'accountant-q1'/);
   assert.match(r, /has not started/);
-  assert.match(r, /cd ~\/\.aios\/run; claude/);   // moved from the && form (#195 review: PowerShell 5.1)
+  assert.match(trustBlockedReason('accountant-q1', 'posix'), /`cd ~\/\.aios\/run && claude`/);
+  assert.match(trustBlockedReason('accountant-q1', 'powershell'), /`cd ~\/\.aios\/run; if \(\$\?\) \{ claude \}`/);
 });
 
 test('the question drawn with cursor moves instead of spaces is still recognised', () => {
@@ -90,7 +110,17 @@ test('third review of #182: the letter clears only for the session that tab star
 });
 
 test('#195 review: the trust instruction is one line every shell the App opens can run, Windows PowerShell 5.1 included', () => {
-  const cmd = /run `([^`]+)`/.exec(trustBlockedReason('x'))?.[1] ?? '';
-  assert.equal(cmd, 'cd ~/.aios/run; claude');
-  assert.doesNotMatch(cmd, /&&|\|\|/, 'PowerShell 5.1 has no && or ||: the instruction would fail to parse there');
+  const line = (shell: 'posix' | 'powershell') => /run `([^`]+)`/.exec(trustBlockedReason('x', shell))?.[1] ?? '';
+  assert.equal(line('powershell'), 'cd ~/.aios/run; if ($?) { claude }');
+  assert.doesNotMatch(line('powershell'), /&&|\|\|/, 'PowerShell 5.1 has no && or ||: the instruction would fail to parse there');
+  assert.equal(line('posix'), 'cd ~/.aios/run && claude');
+  assert.equal(trustBlockedReason('x'), trustBlockedReason('x', typedShellFor(process.platform)), 'by default, the dialect of the shell the App types into');
+});
+
+test('#291: claude starts only when the cd into ~/.aios/run succeeded, in both dialects', () => {
+  for (const shell of ['posix', 'powershell'] as const) {
+    const cmd = trustRunLine(shell);
+    assert.doesNotMatch(cmd, /cd [^;&]+;\s*claude/, `${shell}: a bare ; would start claude in whatever folder the cd left`);
+    assert.doesNotMatch(cmd, /if \(cd /, `${shell}: if (cd …) is always false in PowerShell (Set-Location writes nothing), so claude would never start`);
+  }
 });

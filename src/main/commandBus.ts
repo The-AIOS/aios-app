@@ -6,7 +6,7 @@ import { execFileSync } from 'child_process';
 import * as path from 'path';
 import * as aios from './aios';
 import { resolveBash } from './resolveBash';
-import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, taskFileInstruction, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell } from '../core/commandBus';
+import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, firstPromptText, taskTransport, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell, type TaskTransport } from '../core/commandBus';
 import { typedShellFor } from '../core/spawnShell';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
@@ -1010,6 +1010,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     const addDirs = launchAddDirs(heldPath, req);
     if (!addDirs) return;
     let taskFile: string | undefined;
+    let taskVia: TaskTransport | undefined;
     /* The worker's model is decided first: the consult instruction depends on it, and appending it
        can turn a short inline task into a multi-line one that must spill to a file.
        An explicit `model` wins over `tier`, matching the `spawn` wrapper
@@ -1053,21 +1054,24 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
         markUndelivered(heldPath, req, `could not write the task file safely (${(e as Error).message}) — not spawned; the task is never typed inline instead`);
         return;
       }
+      /* In a POSIX shell the pane's shell reads the file into the prompt, so the session is granted
+         no folder and Claude Code has no folder-trust question to stop it on (core TaskTransport). */
+      taskVia = taskTransport(req.task as string, paneShellKind(process.platform, process.env.SHELL));
     }
     // No task → a bootstrap prompt, so the worker runs its Session Start Ritual on turn
     // one instead of sitting idle (mirrors the `spawn` wrapper).
     const c4 = contract4Args(req);
     if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
     const cmd = buildSpawnCmd(aios.shellSettings().claudeCmd, req.name, {
-      task: req.task || 'Start session', model, envModelWins, taskFile, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
+      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
     });
     // the first prompt the worker receives is bus-typed too — record exactly that text.
-    recordTyped(taskFile ? taskFileInstruction(taskFile) : (req.task || 'Start session'), req.name, 'spawn');
+    recordTyped(firstPromptText(req.task || 'Start session', taskFile, taskVia) as string, req.name, 'spawn');
     // background like every other bus path (#47): a fresh spawn was the one that still switched the
     // operator's screen, whatever busFocus said (operator-tested on 0.10.1).
     emit(win(), 'terminal', { name: req.name, cmd, background: true, ...where, group: req.group, color: req.groupColor, bus: true });
     if (req.groupNote) log(`spawn '${req.name}': ${req.groupNote}`);
-    log(`spawn '${req.name}'${req.group ? ` in group '${req.group}'` : ''}${req.task ? ' with task' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${req.tier && !req.model ? ` [tier ${req.tier} → ${model ? (envModelWins && envModelWins !== 'other' ? `$CLAUDE_MODEL, else ${model}` : model) : 'default'}]` : model ? ` [model ${model}]` : ''}${taskFile ? ' (task via file)' : ''}`);
+    log(`spawn '${req.name}'${req.group ? ` in group '${req.group}'` : ''}${req.task ? ' with task' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${req.tier && !req.model ? ` [tier ${req.tier} → ${model ? (envModelWins && envModelWins !== 'other' ? `$CLAUDE_MODEL, else ${model}` : model) : 'default'}]` : model ? ` [model ${model}]` : ''}${taskFile ? (taskVia === 'shell' ? ' (task via file, read by the shell)' : ' (task via file)') : ''}`);
 }
 
 /**
@@ -1129,24 +1133,28 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
       const addDirs = launchAddDirs(heldPath, req);
       if (!addDirs) return;
       let taskFile: string | undefined;
+      let taskVia: TaskTransport | undefined;
       /* Same Windows rule as spawn: every prompt goes through a file there, and the line is
-         quoted in the pane's dialect. */
+         quoted in the pane's dialect. And the same transport: in a POSIX shell the shell reads
+         the file, so the resumed session is granted no new folder and asks nothing (core TaskTransport). */
       if (needsTaskFile(req.prompt) || (process.platform === 'win32' && req.prompt)) {
         try { taskFile = writeHandoffFile(`aios-resume-task-${req.name}.md`, req.prompt as string); }
         catch (e) {
           markUndelivered(heldPath, req, `could not write the prompt file safely (${(e as Error).message}) — not resumed; the prompt is never typed inline instead`);
           return;
         }
+        taskVia = taskTransport(req.prompt as string, paneShellKind(process.platform, process.env.SHELL));
       }
       const c4 = contract4Args(req);
       if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
-      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform) });
-      if (req.prompt) recordTyped(taskFile ? taskFileInstruction(taskFile) : req.prompt, req.name, 'resume', req.from);
+      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform) });
+      const typed = firstPromptText(req.prompt, taskFile, taskVia);
+      if (typed) recordTyped(typed, req.name, 'resume', req.from);
       // background: the new session opens as a tab with an activity mark; the operator's
       // current tab and keyboard focus stay where they are (setting `busFocus`).
       emit(win(), 'terminal', { name: req.name, cmd, background: true, ...where, group: req.group, color: req.groupColor, bus: true });
       if (req.groupNote) log(`resume '${req.name}': ${req.groupNote}`);
-      log(`resume '${req.name}'${req.group ? ` in group '${req.group}'` : ''} → session ${sid.slice(0, 8)}${req.prompt ? ' with prompt' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${taskFile ? ' (via file)' : ''}`);
+      log(`resume '${req.name}'${req.group ? ` in group '${req.group}'` : ''} → session ${sid.slice(0, 8)}${req.prompt ? ' with prompt' : ''}${where.cwd ? ` in ${where.cwd}` : ''}${addDirs.length ? ` (+${addDirs.length} add-dir)` : ''}${taskFile ? (taskVia === 'shell' ? ' (via file, read by the shell)' : ' (via file)') : ''}`);
       try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
       return;
     }
