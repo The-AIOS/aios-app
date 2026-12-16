@@ -88,14 +88,15 @@ test('restore reopens them: browser tabs in the background, pages through their 
   const openBrowserPane = (url: string, label: string, opts: { background?: boolean }) => {
     calls.push(['browser', url, label, opts]); const id = 'b' + (++seq); panes.set(id, { kind: 'browser', url }); return id;
   };
-  const stubs = OPENERS.map((n) => `function ${n}() { opened.push('${n}'); const p = { '${n}': 0 }; }`).join('\n');
+  const stubs = OPENERS.map((n) => `function ${n}() { opened.push('${n}'); counter.behind = toolTabsBehind; const p = { '${n}': 0 }; }`).join('\n');
   const pathOf: Record<string, string> = { openSettingsTab: '::settings', openSetupTab: '::setup', openPluginsTab: '::plugins', openDesignerTab: '::designer', openShortcutsTab: '::shortcuts', openNextStepsTab: '::nextsteps' };
   const f = new Function('panes', 'tabGroups', 'opened', 'openBrowserPane', 'createPane', 'openViewer', 'snapshotFocus', 'restoreFocus',
     'tgAdopt', 'tgRepaint', 'persistSessions', 'pathOf', 'counter',
-    `let tgPruneHold = 0;\n${stubs.replace(/const p = \{ '(\w+)': 0 \};/g, "panes.set('p' + (++counter.n), { kind: 'view', path: pathOf['$1'] });")}\n${SRC.url}\n${SRC.page}\n${SRC.restore} return restoreOthers;`);
+    `let tgPruneHold = 0; let toolTabsBehind = 0;\n${stubs.replace(/const p = \{ '(\w+)': 0 \};/g, "panes.set('p' + (++counter.n), { kind: 'view', path: pathOf['$1'] });")}\n${SRC.url}\n${SRC.page}\n${SRC.restore} return restoreOthers;`);
+  const counter = { n: 0, behind: -1 };
   const restoreOthers = f(panes, new Map([['g1', {}]]), opened, openBrowserPane,
     async () => null, async () => {}, () => { calls.push(['snap']); return { main: 'home' }; }, (snap: unknown, id: unknown) => calls.push(['focus', snap, id]),
-    () => {}, () => {}, () => {}, pathOf, { n: 0 });
+    () => {}, () => {}, () => {}, pathOf, counter);
   await restoreOthers({ others: [
     { kind: 'browser', url: 'https://example.com/docs', name: 'example.com', group: 'g1' },
     { kind: 'browser', url: 'javascript:alert(1)', name: 'x' },
@@ -110,7 +111,8 @@ test('restore reopens them: browser tabs in the background, pages through their 
     ['browser', 'https://example.org/', 'example.org', { background: true }],
   ], 'background tabs; the bad URL is never opened; a missing name falls back to the host');
   assert.deepEqual(opened, ['openSettingsTab'], "only a restorable page is opened; Home and What's New open on their own");
-  assert.deepEqual(calls.filter((c) => c[0] !== 'browser'), [['snap'], ['focus', { main: 'home' }, 'p1']], 'the focus returns where it was');
+  assert.deepEqual(calls.filter((c) => c[0] !== 'browser'), [], 'a restored page never takes the front, so nothing has to be handed back');
+  assert.equal(counter.behind, 1, 'the page opener runs with tool tabs opening behind (#359)');
   assert.equal(panes.get('b1')!.group, 'g1', 'the tab keeps its group');
 });
 
@@ -132,10 +134,18 @@ test("an App page or a file tab is saved the moment it opens, so a quit right af
   const made = tool.indexOf('panes.set(id, paneObj);');
   assert.ok(made > 0, 'openToolTab registers its pane');
   assert.match(tool.slice(made), /setActive\(id\);[\s\S]*if \(restorablePage\(key\)\) persistSessions\(\);\n\}$/, 'a new restorable page is saved once it is open');
-  const viewer = fn(/async function openViewer\(p\) \{[\s\S]*?\n\}/, 'openViewer');
+  const viewer = fn(/async function openViewer\(p(?:, o = \{\})?\) \{[\s\S]*?\n\}/, 'openViewer');   // the open verb adds options (contract 5)
   const vmade = viewer.indexOf('panes.set(id, paneObj);');
   assert.ok(vmade > 0, 'openViewer registers its pane');
-  assert.match(viewer.slice(vmade), /setActive\(id\);\n\s*persistSessions\(\);[^\n]*\n\}$/, 'a new file tab is saved once it is open');
+  assert.match(viewer.slice(vmade), /setActive\(id\);\n\s*persistSessions\(\);[^\n]*\n\}$/, 'a new file tab is saved once it is open, whether it opens in front or behind');
   const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
   assert.match(sa, /if \(p\.sessionId\) persistSessions\(\);/, 'setActive still saves only for a session, so the save must come from the opener');
+});
+
+test('wiring: a tool tab opened while a restore runs is placed behind, never brought to the front (#359)', () => {
+  const ot = fn(/function openToolTab\(key, titleText, build, opts\) \{[\s\S]*?\n\}/, 'openToolTab');
+  assert.equal(ot.match(/if \(!toolTabsBehind\) setActive\(id\);/g)?.length, 2, 'both the reopen and the new tab respect it');
+  assert.doesNotMatch(ot, /^\s*setActive\(id\);/m, 'no unconditional setActive left');
+  const ro = fn(/async function restoreOthers\(saved\) \{[\s\S]*?\n\}/, 'restoreOthers');
+  assert.match(ro, /toolTabsBehind\+\+;\n\s*try \{ restorablePage\(o\.path\)\(\); \} finally \{ toolTabsBehind--; \}/);
 });

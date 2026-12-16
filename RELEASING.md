@@ -141,6 +141,27 @@ re-run that lane for the tag.
 to the GitHub Release → confirm the assets landed. Verify runs *before* publish,
 so a broken signature never reaches a user.
 
+### The hold for the hand check, then *Publish release* (#342)
+
+Each lane ends at `scripts/release-gate.mjs`. When the last lane completes the set, the gate checks every
+platform's feed on the draft and **leaves it a draft**: its log reads `READY and stays a DRAFT for the hand
+check`. Under that, it lists each file with its `sha256`, then one line, `release-gate: pin <64 hex>`, a single
+value for every file name and digest on the draft. No updater reads a draft, so the signed files can be checked
+first (for the App, the Intel install on the draft's universal dmg; the dmg's `shasum -a 256` must equal its
+listed digest). Record the pin with the hand check.
+
+After the hand check passes, start **Actions → Publish release → Run workflow** from `main`, with the tag and
+the pin. It runs in the `release` environment, so approve it like the lanes. Then the gate:
+
+- **refuses unless the `release` environment requires a reviewer.** An environment that is missing is created
+  with no protection, so a run that cannot read a reviewer rule publishes nothing;
+- **refuses unless the draft's files still give the recorded pin.** A lane re-run that replaced a file after the
+  hand check changes the pin;
+- checks all three feeds again and publishes: a release tag as the latest release, a `-beta.N` tag as a
+  pre-release. A draft still missing a platform is refused, and the run fails.
+
+If the hand check fails, do not run it: the draft stays a draft.
+
 ## Before you tag — the framework this release pairs with (#259)
 
 Each App release ships against one framework release, and declares it in `package.json`:
@@ -298,6 +319,15 @@ build *may* need one or more of the candidates documented in that file
 (`allow-unsigned-executable-memory`, `disable-library-validation`, …). **Add on
 evidence** — a real sign or launch failure — never preemptively; each one weakens
 the hardened runtime.
+
+## Publishing @the-aios/surface-core (the package the App and Glass share)
+
+`packages/core` is published to npm as `@the-aios/surface-core`, and only from its own repository,
+[The-AIOS/surface-core](https://github.com/The-AIOS/surface-core): no workflow here publishes it. The
+App resolves the package from this workspace, so an App release never waits on npm; Glass installs the
+exact version from npm. The workspace copy must stay the same bytes as the published version it names:
+a change to `packages/core` lands here, is carried to surface-core, and is published from there under a
+new version before Glass moves to it.
 
 ## Supply-chain hygiene (the release path ships to non-technical users)
 

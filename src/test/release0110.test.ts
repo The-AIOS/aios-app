@@ -409,16 +409,16 @@ test('Report this and What\'s in it? open the canonical agents with a brief — 
   }
 });
 
-test('The App waits for the next idle, in order, superseding, aged — and verifies from the first type', () => {
+test('The App waits for the next idle, in order, nothing lost (#266), aged — and verifies from the first type', () => {
   const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
   assert.match(bus, /decideSend\(target, Date\.now\(\) - queuedAt, TIMINGS\.QUEUE_CEILING_MS\)/, 'a live busy target is held to the ceiling, from its FIRST queue time');
-  assert.match(bus, /const me = \{ key: path\.basename\(heldPath\), target: sessionKey\(req\.name\), from: req\.from, queuedAt \};\s*const turn = queueTurn\(me, heldSends\(\)\);/);
-  assert.match(bus, /for \(const old of supersedes\(me, heldSends\(\)\)\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), old\.key\), me\.key\);/, 'operator test 6.4: the correction retires what it replaces before typing');
-  assert.match(bus, /const stamped = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);[\s\S]{0,400}deliverText = needsPointer\(stamped\) && !needsPointer\(rawDeliver\) \? rawDeliver : stamped;\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the text actually typed (stamped, unless the stamp would cross the limit)');
+  assert.match(bus, /const me = \{ key: path\.basename\(heldPath\), target: sessionKey\(req\.name\), from: req\.from, queuedAt, replaces: req\.replaces, batchable: [^\n]*\};\s*const turn = queueTurn\(me, heldSends\(\)\);/);
+  assert.match(bus, /const replaced = supersedes\(me, heldSends\(\)\);\s*for \(const old of replaced\) \{\s*archiveSuperseded\(path\.join\(path\.dirname\(heldPath\), old\.key\), me\.key\);/, 'operator test 6.4: the correction retires what it replaces before typing');
+  assert.match(bus, /const stamped = stampAge\(rawDeliver, Date\.now\(\) - queuedAt, req\.from\);[\s\S]{0,400}deliverText = needsPointer\(stamped\) && !needsPointer\(rawDeliver\) \? rawDeliver : stamped;\s*\}\s*needle = safeNeedle\(deliverText\);/, 'needle comes from the text actually typed (stamped, unless the stamp would cross the limit)');
   assert.match(bus, /heldMs: Date\.now\(\) - firstTypedAt,/, 'a message that queued for hours still gets its whole verification window');
   assert.doesNotMatch(bus, /Date\.now\(\) - claimedAt >= MAX_HOLD_MS/);
-  const readme = fs.readFileSync(path.join(ROOT, 'src', 'core', 'inboxReadme.ts'), 'utf8');
-  assert.match(readme, /\*\*In order, latest wins\.\*\*/);
+  const readme = fs.readFileSync(path.join(ROOT, 'packages', 'core', 'src', 'inboxReadme.ts'), 'utf8');
+  assert.match(readme, /\*\*In order, nothing lost\.\*\*/);   // #266: was 'In order, latest wins'
 });
 
 test('Operator decisions: the 0.10.1 brand coral on buttons and coral text; split floor is 40 columns (revised 0.11.1)', async () => {
@@ -512,7 +512,8 @@ test('release gate (review blocker): every feed must be USABLE before publishing
   const j = gate.indexOf("execFileSync('gh', publish,");   // the publish (#259: its arguments are core/releaseGate publishArgs)
   assert.ok(i > 0 && j > i, 'all three feeds are asserted BEFORE the draft is flipped');
   assert.match(gate, /execFileSync\('node', \['scripts\/assert-release-assets\.mjs', '--tag', tag, '--platform', platform\]/);
-  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
+  /* #342: the hold for the hand check sits between the feed checks and the publish (releaseHold.test.ts). */
+  assert.match(gate, /await failUnlessPublishedElsewhere\([^\n]*\);\s*\}\s*\}\s*\/\* #342[^\n]*\*\/\s*const seen = [^\n]*\n\s*if \(mode === 'hold'\) \{[\s\S]*?process\.exit\(0\);\n\}\n[\s\S]*?try \{\s*execFileSync\('gh', publish, /, 'a failing feed exits before publishing');
   /* #194: that exit first looks again, in case the other lane just published; it always ends the process (0 only for a release
      already public with every manifest, which is the other lane's publish, never this lane's). */
   const fn = gate.slice(gate.indexOf('async function failUnlessPublishedElsewhere'), gate.indexOf('let rel;'));

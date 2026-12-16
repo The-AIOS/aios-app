@@ -10,8 +10,9 @@ name: Release (Linux)
 #
 # Two triggers:
 #   workflow_dispatch  re-run the Linux lane for a tag whose release is still a DRAFT
-#   push: tags v*      the normal path: attach to mac's draft; the gate publishes once all three
-#                      feeds are attached AND usable. A PUBLISHED release is never touched.
+#   push: tags v*      the normal path: attach to mac's draft; the gate checks that all three feeds
+#                      are attached AND usable and leaves it a draft for the hand check (#342), which
+#                      "Publish release" then publishes. A PUBLISHED release is never touched.
 #
 # WHY `ref` IS A SEPARATE INPUT, AND WHEN IT MATTERS:
 # Normally you build the tag you are attaching to, and `ref` should be left blank. But the first
@@ -87,6 +88,12 @@ jobs:
       # Same discipline as the mac lane: the one place a release is cut is the one place
       # everything must pass. v0.7.0 was published while CI was red.
       - run: node --test --test-timeout=120000 "out/test/*.test.js"
+      # The shared package's own suite (packages/core): the tests that moved there with the modules
+      # ran in this job before, and still do. Run by hand for an older tag, this lane builds that
+      # tag's tree, which has no package: the step is skipped there, and that tree's unit suite
+      # above still holds those tests.
+      - if: hashFiles('packages/core/package.json') != ''
+        run: npm test -w @the-aios/surface-core
 
       # The audit gate: High or above in what the App ships fails the release. Two steps, and BOTH are needed.
       # Step 1 covers the runtime tree. Electron ships inside the App but is a devDependency, so --omit=dev
@@ -170,9 +177,10 @@ jobs:
           echo "✓ the mac feed is byte-identical; no mac client sees anything from this run"
 
       # ALL OR NOTHING (operator's decision, 0.11.0). The Release is a DRAFT until every platform's
-      # feed is attached; this lane publishes it only if it completes the set. A missing feed just
-      # leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
-      - name: Publish only when all three platforms are attached
+      # feed is attached; the lane that completes the set checks every feed and leaves it a draft for
+      # the hand check (#342), and only the "Publish release" workflow publishes it. A missing feed
+      # just leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
+      - name: Check the draft; it stays a draft for the hand check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}

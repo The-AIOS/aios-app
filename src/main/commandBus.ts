@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import { findHook, hookCandidates } from '../core/hookPaths';
 import * as fs from 'fs';
 import * as os from 'os';
+import * as crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import * as path from 'path';
 import * as aios from './aios';
@@ -11,31 +12,41 @@ import { typedShellFor } from '../core/spawnShell';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
-import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '../core/contract4';
+import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/surface-core/contract4';
 import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
-import { normalizeVerb } from '../core/busVerbs';
+import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
-import { staleResumeName } from '../core/resumeTarget';
+import { viewHealth, viewWaitMs, viewGoneReason } from './viewHealth';
+import { staleResumeName } from '@the-aios/surface-core/resumeTarget';
 import { trustBlockedReason } from '../core/trustPrompt';
-import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS } from '../core/supersede';
-import { resolveSessionName, resolveFormerName, sessionKey } from '../core/nameMatch';
+import { supersededName, supersededBody, SUPERSEDED_SUFFIX, SUPERSEDED_KEEP_MS, batchedName, batchedBody, BATCHED_SUFFIX, ARCHIVE_MODE } from '@the-aios/surface-core/supersede';
+import { resolveSessionName, resolveFormerName, sessionKey } from '@the-aios/surface-core/nameMatch';
+import { resolveName, ambiguousReason, ambiguousAfterTypedReason } from '@the-aios/surface-core/nameResolve';
+import { pidAlive, ownPidAlive } from '@the-aios/surface-core/pidAlive';
+import { claimRequest, recoverClaims, mayAdoptHold, holdAgeMs } from '@the-aios/surface-core/claim';
+import { killScope, parsePsRows, terminate, type KillIo } from '@the-aios/surface-core/killSession';
+import { buildPresenceRecord, serializePresenceRecord, aliveForRecord } from '@the-aios/surface-core/presenceRecord';
 import { buildInboxReadme, shouldWrite } from '../core/inboxReadme';
 import { decideKill, KILL_EXPECT_CAPABILITY } from '../core/killGuard';
 import {
-  INBOX_CONTRACT, HOLD_SUFFIX, UNDELIVERED_SUFFIX, holdPathFor, undeliveredPathFor, TIMINGS, decideAfterVerifyMiss,
-  isHoldPath, decideSend, safeNeedle, claimVerdict, canAdoptHold, parseClaim,
-  shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, maxAttemptsFor,
+  INBOX_CONTRACT, HOLD_SUFFIX, UNDELIVERED_SUFFIX, undeliveredPathFor, TIMINGS, decideAfterVerifyMiss,
+  isHoldPath, decideSend, safeNeedle, parseClaim,
+  shouldReleaseForSibling, countDeliveries, verifyVerdict, isDeliverable, isBusy, maxAttemptsFor,
   triedBy, withTried, fulfillerId, type SendTarget,
-  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, type QueuedSend,
-} from '../core/sendQueue';
-import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from './retypeGuard';
-import { parsePresenceRecord, presenceVerdict, mayRetract } from '../core/presence';
+  queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, batchRetires, writtenName, type QueuedSend,
+} from '@the-aios/surface-core/sendQueue';
+import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
+import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
 import { MY_SURFACE } from './surface';
-import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '../core/busPayload';
-import { TranscriptSince, readTranscript, SubagentsSince, subagentStates } from './transcriptSince';
-import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '../core/subagentGate';
+import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/surface-core/busPayload';
+import { TranscriptSince, readTranscript, SubagentsSince, subagentStates, turnStateOf } from './transcriptSince';
+import { liveSubagents, landedInSubagentReason, preTypeStep, landedInSubagentOnly } from '@the-aios/surface-core/subagentGate';
+import { busyHoldStep, holdText, backgroundGiveUpReason, DELIVER_WHEN_TURN_IDLE, type HoldWhy } from '../core/turnGate';
+import { writeHoldNote } from './holdNote';
 import { writeHandoffFile } from './handoffDir';   // aios#231: one private folder per handed-over file
 import { resolveBusCwd, grantBusCwd, resolveBusAddDirs } from './busCwd';
+import { decideOpen, readChecked, rememberDecided, prepareRoots, type DecidedOpen, type PreparedRoot } from '@the-aios/surface-core/openRequest';
+import { ASSET_EXT } from '@the-aios/surface-core/readClass';
 import { startInboxSweep, addresseeRunning, unclaimedReason } from './inboxSweep';
 
 /**
@@ -197,30 +208,9 @@ function presenceFile(): string {
   return path.join(os.homedir(), '.aios', 'surfaces', `${MY_SURFACE}.json`);
 }
 
-/**
- * Is this pid running? Signal 0 performs the permission + existence checks and delivers nothing.
- * EPERM means the process EXISTS and is not ours to signal, which is still alive — only ESRCH is
- * proof of absence, so anything other than ESRCH must read as alive or the protocol evicts a live
- * surface on a technicality.
- */
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  try { process.kill(pid, 0); } catch (e) {
-    return (e as NodeJS.ErrnoException)?.code !== 'ESRCH';
-  }
-  /* Linux: kill() also accepts a THREAD id, so signal 0 succeeds for a pid that is only a thread
-     of some other process. A record naming a dead App then reads as alive as soon as the number is
-     reused by any thread — measured: app.json named 1301, which after a reboot was a containerd
-     thread (Tgid 1291), and the App deferred to it on every start and every heal. A real process
-     is its own thread-group leader, so Tgid must equal the pid. Unreadable → keep the signal's answer. */
-  if (process.platform === 'linux') {
-    try {
-      const m = /^Tgid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
-      if (m && Number(m[1]) !== pid) return false;
-    } catch { /* gone between the two calls, or no /proc — the signal already said alive */ }
-  }
-  return true;
-}
+/* Is this pid running? `pidAlive` (@the-aios/surface-core/pidAlive): only ESRCH proves absence, and on
+   Linux a number that is merely a thread of another process is not a live process. One rule,
+   shared with Glass, for every place this file asks. */
 
 /**
  * Liveness for the pid a given record names. A record written BEFORE this boot names nobody,
@@ -229,9 +219,7 @@ function pidAlive(pid: number): boolean {
  * unrelated process. `at` is in the record for this; a minute of slack absorbs clock skew.
  */
 function aliveFor(rec: ReturnType<typeof parsePresenceRecord>): (pid: number) => boolean {
-  const bootedAt = Date.now() - os.uptime() * 1000;
-  const predatesBoot = typeof rec?.at === 'number' && rec.at < bootedAt - 60_000;
-  return (pid) => !predatesBoot && pidAlive(pid);
+  return aliveForRecord(rec, Date.now(), os.uptime(), (pid) => pidAlive(pid));
 }
 
 /**
@@ -281,7 +269,7 @@ function healPresence(appVersion: string): void {
     if (rec?.pid === root && readPresence() !== undefined) return;  // already ours; do not churn the file
     fs.mkdirSync(path.dirname(presenceFile()), { recursive: true });
     const body = presenceBody(root, appVersion);
-    fs.writeFileSync(presenceFile(), JSON.stringify(body, null, 2) + '\n');
+    fs.writeFileSync(presenceFile(), body);
     log(`presence re-claimed: ${MY_SURFACE} root pid ${root} (record named ${rec?.pid === undefined ? 'nobody' : `dead pid ${rec.pid}`})`);
   } catch { /* non-fatal — the next tick tries again */ }
 }
@@ -314,8 +302,8 @@ function healPresence(appVersion: string): void {
 /* The presence record both writers (announce and heal) emit. `capabilities` lets a writer confirm,
    against a LIVE pid, what this surface honours beyond the contract — `kill-expect`
    (core/killGuard): a surface without it ignores `expect` and kills unconditionally. */
-function presenceBody(root: number, appVersion: string): Record<string, unknown> {
-  return { surface: MY_SURFACE, pid: root, at: Date.now(), version: appVersion, capabilities: [KILL_EXPECT_CAPABILITY] };
+function presenceBody(root: number, appVersion: string): string {
+  return serializePresenceRecord(buildPresenceRecord({ surface: MY_SURFACE, pid: root, version: appVersion, capabilities: [KILL_EXPECT_CAPABILITY], nowMs: Date.now() }));
 }
 
 function announcePresence(appVersion: string): void {
@@ -342,7 +330,7 @@ function announcePresence(appVersion: string): void {
       return;
     }
     const body = presenceBody(root, appVersion);
-    fs.writeFileSync(path.join(dir, `${MY_SURFACE}.json`), JSON.stringify(body, null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, `${MY_SURFACE}.json`), body);
     log(`announced presence: ${MY_SURFACE} root pid ${root}${root === process.pid ? '' : ` (self ${process.pid})`}`);
   } catch (e) {
     log(`presence not announced (${e instanceof Error ? e.message : String(e)})`);   // non-fatal
@@ -372,7 +360,8 @@ function retractPresence(): void {
 }
 
 function emit(win: BrowserWindow | undefined, kind: string, payload: Record<string, unknown>): void {
-  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+  /* Not to a page whose process died (viewHealth): it is dropped anyway, and Electron logs each such send. */
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isCrashed()) {
     win.webContents.send('shell:intent', { ...payload, kind })   // kind LAST: the routing key can never be shadowed by a payload field;
   }
 }
@@ -380,10 +369,13 @@ function emit(win: BrowserWindow | undefined, kind: string, payload: Record<stri
 /** Live session by sanitized name, from the authoritative registry. */
 function targetByName(name: string): (SendTarget & { version?: string }) | undefined {
   /* Exact first, else the ONE live session whose name cleans to the same handle (core/nameMatch,
-     app#58's idea): `--name Market-desk` is reachable as `market-desk`. Ambiguous → none. */
+     app#58's idea): `--name Market-desk` is reachable as `market-desk`. Ambiguous → none, and that
+     includes two sessions registered under the very same name: the first one the registry lists
+     is not "the" session (@the-aios/surface-core/nameResolve). The verbs refuse an ambiguous name up
+     front and say so (ambiguousNames below); this is what keeps a later step from picking one. */
   const all = aios.listRunningAgents();
-  const real = resolveSessionName(name, all.map((a) => a.name));
-  const hit = real === undefined ? undefined : all.find((a) => a.name === real);
+  const v = resolveName(name, all.map((a) => a.name));
+  const hit = v.kind === 'one' ? all.find((a) => a.name === v.name) : undefined;
   if (!hit || !Number.isInteger(hit.pid) || hit.pid <= 1) return undefined;
   return {
     name: hit.name, pid: hit.pid,
@@ -392,9 +384,96 @@ function targetByName(name: string): (SendTarget & { version?: string }) | undef
   };
 }
 
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-};
+/* The process table: pid, parent, process group, program. Read once per kill, and only on a kill.
+   Windows has no `ps` and no process groups: an empty table makes killScope answer "the pid alone". */
+function processTable(): ReturnType<typeof parsePsRows> {
+  if (process.platform === 'win32') return [];
+  try { return parsePsRows(execFileSync('ps', ['-axo', 'pid=,ppid=,pgid=,comm='], { encoding: 'utf8', timeout: 2000 })); } catch { return []; }
+}
+
+/* What identifies a process beyond its number: when it started, and whether it has exited and is
+   only waiting to be collected. Undefined when it is gone or `ps` cannot say. */
+function procIdentity(pid: number): { startedAt: string; zombie: boolean } | undefined {
+  try {
+    const out = execFileSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).trim();
+    const m = /^(\S+)\s+(.+)$/.exec(out);
+    return m ? { zombie: m[1].startsWith('Z'), startedAt: m[2].trim() } : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * The signals and the clock a kill uses, bound to ONE process: the one that is at `pid` now.
+ * `running` answers for that process only. Pids are reused within minutes on a busy machine, so
+ * once the session exits its number can be another process's before the grace is over; a SIGKILL
+ * to "that pid's group" would then land on a stranger. A different start time is "not running".
+ */
+function killIoFor(pid: number, born: string | undefined): KillIo {
+  return {
+    signal: (pidOrGroup, sig) => { process.kill(pidOrGroup, sig); },
+    running: (p) => {
+      if (p !== pid || born === undefined) return false;   // identity unknown: never escalate
+      const now = procIdentity(p);
+      return !!now && !now.zombie && now.startedAt === born;
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    now: () => Date.now(),
+  };
+}
+
+/**
+ * Close a session the bus was asked to kill (@the-aios/surface-core/killSession).
+ *
+ * When the session's process group is provably nothing but the session (it is `claude`; the group
+ * is led by it, or by its direct parent when that is the `spawn` wrapper's launcher; every member
+ * is the session's; no other session is in it), the GROUP gets SIGTERM, and SIGKILL if the session
+ * is still running five seconds later. That is what ends the wrapper's loop with the session,
+ * where a signal to the pid alone left the loop to start a new `claude` under the same name.
+ *
+ * In every other case the pid gets one SIGTERM and nothing more, exactly as before: a session
+ * hosted by an editor or another app sits in its host's group, a script or a terminal profile may
+ * lead it, and a registry entry can outlive its process.
+ * Not awaited: the request is not settled here (settleKill holds it until the window says what it did
+ * with the tabs); how the session ended is logged when known.
+ */
+function closeSession(name: string, pid: number): void {
+  /* WHO is at this pid, read before anything else. Everything below (the table, the scope, the
+     signals) is about the process that is there NOW; if the session exits and the number is
+     reused at any point after this line, the start time differs and no SIGKILL follows. */
+  const born = procIdentity(pid)?.startedAt;
+  const others = aios.listRunningAgents().map((a) => a.pid).filter((p) => Number.isInteger(p) && p > 1 && p !== pid);
+  const rows = processTable();
+  const ppid = rows.find((r) => r.pid === pid)?.ppid;
+  let parentCommand: string | undefined;
+  if (ppid && ppid > 1) {
+    try { parentCommand = execFileSync('ps', ['-o', 'command=', '-p', String(ppid)], { encoding: 'utf8', timeout: 2000 }).trim(); } catch { /* unknown: the parent cannot count as the launcher */ }
+  }
+  const scope = killScope(rows, pid, process.pid, others, process.platform, parentCommand);
+  if (scope.scope === 'pid') {
+    log(`kill '${name}': SIGTERM to pid ${pid} alone — ${rows.length ? scope.why : 'the process table could not be read'}`);
+  } else {
+    const members = rows.filter((r) => r.pgid === scope.pgid).map((r) => r.pid);
+    log(`kill '${name}': SIGTERM to process group ${scope.pgid} (${members.length} processes: ${members.join(' ')})`);
+  }
+  void terminate(scope, pid, killIoFor(pid, born)).then((r) => {
+    if (r.ended === 'on-kill') log(`kill '${name}': pid ${pid} still running ${Math.round(r.afterMs / 1000)} s after SIGTERM — SIGKILL sent to its process group`);
+    else if (r.ended === 'on-term') log(`kill '${name}': pid ${pid} no longer running ${r.afterMs} ms after SIGTERM`);
+    else if (r.ended === 'not-permitted') log(`kill '${name}': could not signal ${r.scope === 'group' ? 'its process group' : `pid ${pid}`} (${r.code})`);
+    else if (r.ended === 'already-gone') log(`kill '${name}': pid ${pid} was already gone`);
+  }).catch((e) => log(`kill '${name}': ${e instanceof Error ? e.message : String(e)}`));
+}
+
+/** The live sessions a name is ambiguous between, or undefined when it means one or none. */
+function ambiguousNames(name: string): string[] | undefined {
+  const v = resolveName(name, aios.listRunningAgents().map((a) => a.name));
+  return v.kind === 'ambiguous' ? v.names : undefined;
+}
+
+/* Is the process that stamped a hold still running? A hold is always stamped by an App or a Glass of
+   THIS user, which this process can always signal, so here EPERM does not mean "alive and not ours":
+   it means the holder died and its pid now belongs to someone else's process (after a reboot, a
+   system daemon). Reading that as alive would leave an orphan hold unadopted for a day, queue every
+   later send to its target behind it, and block the unattended install, which waits for zero holds. */
+const alive = (pid: number): boolean => ownPidAlive(pid);
 
 /* The renderer's verdict on the last send it was asked to make. Fire-and-forget
    emit + wait-for-the-transcript was the old shape, and it could not tell "delivered, waiting
@@ -541,7 +620,13 @@ function heldSends(): QueuedSend[] {
       /* A hold whose holder is DEAD is not in line (review should-fix 8): it would block its target
          until someone adopts it. The periodic adoption below picks it up. */
       if (c && !alive(c.pid)) continue;
-      out.push({ key: n, target: sessionKey(b.name), from: cleanFrom(b.from), queuedAt: queuedAtOf(b, c ? c.at : fs.statSync(path.join(dir, n)).mtimeMs) });
+      out.push({
+        key: n, target: sessionKey(b.name), from: cleanFrom(b.from), queuedAt: queuedAtOf(b, c ? c.at : fs.statSync(path.join(dir, n)).mtimeMs),
+        /* #266: only a send naming the file it replaces retires it (the shared queue checks the sender). */
+        replaces: normalizeVerb(b.action) === 'send' && typeof b.replaces === 'string' ? b.replaces : undefined,
+        batchable: normalizeVerb(b.action) === 'send' && typeof b.prompt === 'string' && !!b.prompt && !/^\s*\//.test(b.prompt),
+        bytes: typeof b.prompt === 'string' ? Buffer.byteLength(b.prompt, 'utf8') : 0,
+      });
     } catch { /* mid-write or gone */ }
   }
   return out;
@@ -658,13 +743,54 @@ function archiveSuperseded(heldPath: string, by: string): void {
     const dir = path.join(path.dirname(heldPath), '_archive');
     fs.mkdirSync(dir, { recursive: true });
     const body = JSON.parse(fs.readFileSync(heldPath, 'utf8')) as Record<string, unknown>;
-    fs.writeFileSync(path.join(dir, supersededName(path.basename(heldPath))), JSON.stringify(supersededBody(body, by, MY_SURFACE, Date.now()), null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, supersededName(path.basename(heldPath))), JSON.stringify(supersededBody(body, by, MY_SURFACE, Date.now(), writtenName(path.basename(heldPath))), null, 2) + '\n', { mode: ARCHIVE_MODE });
     fs.unlinkSync(heldPath);
     for (const n of fs.readdirSync(dir)) {
       if (!n.endsWith(SUPERSEDED_SUFFIX)) continue;
       try { if (Date.now() - fs.statSync(path.join(dir, n)).mtimeMs > SUPERSEDED_KEEP_MS) fs.unlinkSync(path.join(dir, n)); } catch { /* gone */ }
     }
   } catch { try { fs.unlinkSync(heldPath); } catch { /* already gone */ } }
+}
+
+/**
+ * #266: take the batch `batchFor` chose. Each part is read, recorded in the carrying request's own
+ * held file under `_batch` (so its dead letter, if it gets one, holds every part), and only then moved
+ * to `_archive/<name>.json.batched`. A part that vanished or cannot be read is left out, never guessed.
+ */
+function takeBatch(heldPath: string, keys: readonly string[]): { key: string; prompt: string; from?: string; queuedAt: number }[] {
+  if (!keys.length) return [];
+  const dir = path.dirname(heldPath);
+  const parts: { key: string; prompt: string; from?: string; queuedAt: number; body: Record<string, unknown> }[] = [];
+  for (const key of keys) {
+    try {
+      const body = JSON.parse(fs.readFileSync(path.join(dir, key), 'utf8')) as Record<string, unknown>;
+      if (typeof body.prompt !== 'string' || !body.prompt) continue;
+      parts.push({ key, prompt: body.prompt, from: cleanFrom(body.from), queuedAt: queuedAtOf(body, Date.now()), body });
+    } catch { /* gone or mid-write: not taken */ }
+  }
+  if (!parts.length) return [];
+  try {
+    const mine = JSON.parse(fs.readFileSync(heldPath, 'utf8')) as Record<string, unknown>;
+    mine._batch = parts.map((p) => ({ key: p.key, from: p.from, prompt: p.prompt, _queuedAt: p.queuedAt }));
+    fs.writeFileSync(heldPath, JSON.stringify(mine, null, 2) + '\n');
+  } catch { return []; }   // cannot record them: deliver this one alone, and the others keep their own turn
+  const archive = path.join(dir, '_archive');
+  try { fs.mkdirSync(archive, { recursive: true }); } catch { /* exists */ }
+  const taken: { key: string; prompt: string; from?: string; queuedAt: number }[] = [];
+  for (const p of parts) {
+    try {
+      fs.writeFileSync(path.join(archive, batchedName(p.key)), JSON.stringify(batchedBody(p.body, path.basename(heldPath), MY_SURFACE, Date.now()), null, 2) + '\n', { mode: ARCHIVE_MODE });
+      fs.unlinkSync(path.join(dir, p.key));
+      taken.push({ key: p.key, prompt: p.prompt, from: p.from, queuedAt: p.queuedAt });
+    } catch { /* still in the inbox: it keeps its own turn */ }
+  }
+  try {
+    for (const n of fs.readdirSync(archive)) {
+      if (!n.endsWith(BATCHED_SUFFIX)) continue;
+      try { if (Date.now() - fs.statSync(path.join(archive, n)).mtimeMs > SUPERSEDED_KEEP_MS) fs.unlinkSync(path.join(archive, n)); } catch { /* gone */ }
+    }
+  } catch { /* no archive */ }
+  return taken;
 }
 
 /* #70 — a kill its own `expect` refused. Kept beside superseded messages (same week-long keep), so
@@ -711,6 +837,35 @@ function releaseForSibling(heldPath: string, req: BusRequest, reason: string): b
 }
 
 /**
+ * Wait for the window's page before a step only the page can do (main/viewHealth.ts): typing a
+ * `send` into its tab, opening the tab of a spawn or a resume. True when the page is ready. False
+ * when it did not come back in time, or the request left the held file meanwhile. In that case the
+ * request is already handed to a sibling or dead-lettered with the reason, never dropped: what was
+ * dropped before was a request emitted into a page that no longer existed, then logged as done.
+ */
+async function waitForView(heldPath: string, req: BusRequest, verb: string): Promise<boolean> {
+  if (viewHealth.isReady()) return true;
+  const waitMs = viewWaitMs();
+  log(`holding ${verb} '${req.name}': the App's window cannot take it (${viewHealth.reason()}); waiting up to ${Math.round(waitMs / 1000)} s for it to come back`);
+  const back = await viewHealth.waitReady(waitMs);
+  if (!fs.existsSync(heldPath)) return false;   // adopted, superseded or removed meanwhile
+  if (back) { log(`${verb} '${req.name}': the App's window is back; going on`); return true; }
+  const why = viewGoneReason(verb, req.name, viewHealth.reason(), viewHealth.goneSince(), waitMs);
+  /* Handed back only when another surface is running and may take it. With none, a release just waits out the retire
+     TTL and then dead-letters as "no other surface took it", which loses the reason: so the dead letter is written now. */
+  if (req.surface !== MY_SURFACE && otherSurfaceRunning() && releaseForSibling(heldPath, req, why)) return false;
+  markUndelivered(heldPath, req, why);
+  return false;
+}
+
+/** Is a surface other than this one running (its presence record names a live pid)? */
+function otherSurfaceRunning(): boolean {
+  let names: string[] = [];
+  try { names = fs.readdirSync(path.join(os.homedir(), '.aios', 'surfaces')); } catch { return false; }
+  return names.some((f) => f.endsWith('.json') && f.slice(0, -5) !== MY_SURFACE && addresseeRunning(f.slice(0, -5), alive));
+}
+
+/**
  * `send` is the only verb its target's state can refuse, so it gets the full
  * hold → deliver → verify lifecycle. The file on disk IS the queue, so a crash mid-hold
  * leaves a recoverable artifact rather than a lost message.
@@ -722,6 +877,11 @@ async function runSend(
   claimedAt: number,
 ): Promise<void> {
   if (!req.prompt) { markUndelivered(heldPath, req, "send request carried no 'prompt'"); return; }
+  if (req.fieldError) { markUndelivered(heldPath, req, req.fieldError.reason); return; }
+  /* Two live sessions answer to this name: typed into either, the message may reach the wrong one.
+     Refused here, naming them, on both surfaces (@the-aios/surface-core/nameResolve). */
+  const clash = ambiguousNames(req.name);
+  if (clash) { markUndelivered(heldPath, req, ambiguousReason(req.name, clash)); return; }
   /* Spill BEFORE anything else looks at the text. A prompt over the measured
      inline ceiling is written to a payload file and what gets typed is a pointer to it.
      Nothing downstream may see the long form: the needle is taken from the DELIVERED text so
@@ -743,6 +903,7 @@ async function runSend(
      stamped on, so the needle and baseline are taken from that text, then. */
   const rawDeliver = deliverText;
   let stampDropLogged = false;   // said once per send, not on every pass of a hold
+  let replaceRefusalLogged = false;   // #266: said once per send
   /* When this request FIRST queued (not when this surface claimed it) — the queue order,
      the age stamp and the 24 h ceiling all read it, so an adopted hold keeps its place. */
   let queuedAt = claimedAt;
@@ -767,6 +928,20 @@ async function runSend(
   };
   let heldForSubagents = false;   // one log line per request while subagents hold it
   let subHoldSince = 0;           // when this send first found subagents running (the pre-type cap counts from here)
+  /* A busy target whose TURN is idle is busy only on background agents (core/turnGate). Time held on that alone is
+     counted across the send and capped like #179's hold; with `"deliver":"when-turn-idle"` it is typed at once. */
+  const whenTurnIdle = req.deliver === DELIVER_WHEN_TURN_IDLE;
+  let backgroundMs = 0;
+  let lastBackgroundAt = 0;
+  let heldForBackground = false;   // one log line per request
+  let typedPastBackground = false; // one log line per request
+  /* Why it is waiting, written into the held file (`_hold`) when the reason changes, so a sender can read it there. */
+  let heldWhy: HoldWhy | '' = '';
+  const noteHold = (why: HoldWhy | null, text = ''): void => {
+    if ((why ?? '') === heldWhy) return;
+    heldWhy = why ?? '';
+    writeHoldNote(heldPath, why ? { why, text, since: Date.now(), surface: MY_SURFACE } : null);
+  };
   /* A transcript we cannot read cannot verify anything, and re-typing on that is how one message
      arrived three times. Typed once → done, said plainly; never typed → nothing to finish here. */
   const finishUnverifiable = (): void => {
@@ -782,16 +957,79 @@ async function runSend(
      This is the other half of the 2026-08-12 four-deliveries bug, and the half that made it
      unrecoverable: even after the text had landed, no later poll could ever prove it. */
   let baseline: number | undefined;
+  /* The name stopped meaning one session while this send was in flight (a second session took
+     it). The lookup below then finds nobody, and without this the request would end as "no live
+     session by that name", which is false. It ends here instead, saying what happened: refused
+     if nothing was typed yet; and if the text WAS typed once, that it may have arrived and could
+     not be verified, so the sender checks before sending it again. The lookup itself is unchanged:
+     the loop follows the name, as it always did, and never types into a name two sessions share. */
+  const stoppedByAmbiguity = (): boolean => {
+    /* The request is no longer ours to end: deleted by hand, retired by a newer message, or taken
+       elsewhere while this pass slept. Stop without writing a dead letter for it. */
+    if (!fs.existsSync(heldPath)) return true;
+    const clash = ambiguousNames(req.name);
+    if (!clash) return false;
+    markUndelivered(heldPath, req, firstTypedAt ? ambiguousAfterTypedReason(req.name, clash) : ambiguousReason(req.name, clash));
+    return true;
+  };
   for (;;) {
     const target = targetByName(req.name);
+    if (!target && stoppedByAmbiguity()) return;
     /* A live but busy target is waited on until its next idle (QUEUE_CEILING_MS), not
-       30 min; the never-type-into-busy rule is unchanged. */
+       30 min. Text is never typed into a running turn; a target busy only on background agents is
+       told apart from one by its transcript, just below. */
     const decision = decideSend(target, Date.now() - queuedAt, TIMINGS.QUEUE_CEILING_MS);
     if (decision.do === 'undeliverable') { markUndelivered(heldPath, req, decision.reason); return; }
+    /* The sender opted in and the target's turn is idle: typed even with background agents running (the #179
+       subagent hold below is skipped too; its landed-in-a-subagent guard is not). */
+    let typeIntoIdleTurn = decision.do === 'deliver' && whenTurnIdle;
     if (decision.do === 'hold') {
       if (!fs.existsSync(heldPath)) return;   // adopted or cleaned up elsewhere
-      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
-      continue;
+      /* Once typed, the hold is MAX_HOLD_MS, not the 24 h queue ceiling. The budget was checked only on the branches a
+         deliverable target reaches, so a target that stayed busy after a type that never landed held its request for as
+         long as it stayed busy, silently: measured over an hour against a session that works nearly without pause.
+         Same outcome decideAfterVerifyMiss gives a held, typed send: a late arrival first, then retire. */
+      if (firstTypedAt && Date.now() - firstTypedAt >= MAX_HOLD_MS) {
+        const late = target ? count(target.sessionId) : null;
+        if (late === null) { finishUnverifiable(); return; }
+        if (baseline !== undefined && verifyVerdict(baseline, late) !== 'pending') {
+          try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+          log(`delivered → '${req.name}' (verified late)`);
+          return;
+        }
+        markUndelivered(heldPath, req, `sent to '${req.name}' ${attempts}x; it has been busy since, and in ${Math.round((Date.now() - firstTypedAt) / 60000)} min the message never appeared in its transcript`);
+        return;
+      }
+      if (target && isBusy(target.status)) {
+        /* Claude Code says busy for a running turn AND for background agents with the turn idle, and does not say
+           which. The transcript does: a turn (or no answer) holds as always; agents alone get #179's cap back. */
+        const step = busyHoldStep({ turn: turnStateOf(target.sessionId), whenTurnIdle, backgroundMs, lastBackgroundAt, now: Date.now() });
+        backgroundMs = step.backgroundMs;
+        lastBackgroundAt = step.lastBackgroundAt;
+        if (step.do === 'give-up') {
+          if (firstTypedAt && landedInSubagent(target.sessionId)) return;
+          const late = firstTypedAt && baseline !== undefined ? count(target.sessionId) : null;
+          if (late !== null && baseline !== undefined && late > baseline) {
+            try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+            log(`delivered → '${req.name}' (verified late)`);
+            return;
+          }
+          markUndelivered(heldPath, req, backgroundGiveUpReason(req.name, backgroundMs, !!firstTypedAt));
+          return;
+        }
+        if (step.do === 'hold') {
+          if (step.why === 'background' && !heldForBackground) { heldForBackground = true; log(`holding a message for '${req.name}': it is idle at its prompt with background agents running`); }
+          noteHold(step.why, holdText(step.why, req.name, step.why === 'background' ? writtenName(path.basename(heldPath)) : ''));
+          await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+          continue;
+        }
+        if (!typedPastBackground) { typedPastBackground = true; log(`send → '${req.name}': its turn is idle with background agents running; it does not wait for them, as the sender asked (deliver: ${DELIVER_WHEN_TURN_IDLE})`); }
+        typeIntoIdleTurn = true;
+      } else {
+        noteHold('status', holdText('status', req.name, decision.reason, target?.status ?? ''));
+        await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+        continue;
+      }
     }
     /* One at a time, oldest first; a newer message from the same sender replaces an older
        one still waiting. Only before the first type: once typed, a message is in flight. */
@@ -799,7 +1037,7 @@ async function runSend(
       /* Retired before its first type by the newer message that replaces it (below, on either
          surface): it must not be delivered. */
       if (!fs.existsSync(heldPath)) return;
-      const me = { key: path.basename(heldPath), target: sessionKey(req.name), from: req.from, queuedAt };
+      const me = { key: path.basename(heldPath), target: sessionKey(req.name), from: req.from, queuedAt, replaces: req.replaces, batchable: !/^\s*\//.test(req.prompt), bytes: Buffer.byteLength(req.prompt, 'utf8') };
       const turn = queueTurn(me, heldSends());
       if (turn.do === 'superseded') {
         archiveSuperseded(heldPath, turn.by);   // review nit: archived with what replaced it, never silently deleted
@@ -808,21 +1046,50 @@ async function runSend(
       }
       if (turn.do === 'wait') {
         if (!fs.existsSync(heldPath)) return;
+        noteHold('queue', holdText('queue', req.name, turn.behind));
         await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
         continue;
       }
       /* Going out: retire every older message this one replaces NOW, rather than trusting each of
          them to notice later (0.11.0 test 6.4 — the older resume checked after this send was
          delivered and removed, found nothing newer, and went out too, after its own correction). */
-      for (const old of supersedes(me, heldSends())) {
+      const replaced = supersedes(me, heldSends());
+      for (const old of replaced) {
         archiveSuperseded(path.join(path.dirname(heldPath), old.key), me.key);
         log(`retired ${old.key} — superseded by ${me.key}`);
       }
-      /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
-         message past the limit is left off (and said), so what is typed is what was measured. */
-      const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
-      if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
-      deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
+      /* #266: a replace that names nothing it may replace (missing, another sender's, another target) replaces nothing. */
+      if (req.replaces && !replaced.length && !replaceRefusalLogged) { replaceRefusalLogged = true; log(`send → '${req.name}' names '${req.replaces}' to replace, but no held send to '${req.name}' from '${req.from ?? '?'}' has that name: nothing is replaced, and this one is delivered as written`); }
+      /* #266, nothing lost: the newer messages from this sender still waiting go out WITH this one,
+         as one prompt, oldest first, each with its own queue line. Each is first recorded in this
+         request's own file (`_batch`), so a dead letter for it carries every part, then archived as
+         `.batched`. A batch is spilled to a payload file like any long prompt. */
+      const heldNow = heldSends();
+      const batchKeys = batchFor(me, heldNow);
+      /* A carried part that replaces a held send never runs its own turn: retire what it replaces here, first. */
+      for (const r of batchRetires(heldNow.filter((h) => batchKeys.includes(h.key)), heldNow)) {
+        archiveSuperseded(path.join(path.dirname(heldPath), r.old.key), r.by);
+        log(`retired ${r.old.key} — superseded by ${r.by}, which rides with ${me.key}`);
+      }
+      const batch = takeBatch(heldPath, batchKeys);
+      if (batch.length) {
+        const now = Date.now();
+        const combined = batchText([{ text: req.prompt, waitedMs: now - queuedAt, from: req.from },
+          ...batch.map((b) => ({ text: b.prompt, waitedMs: now - b.queuedAt, from: b.from }))], batchMarker());
+        /* Several parts hold line breaks: always one payload file, whole, and one pointer line typed. */
+        if (batchDelivery(batch.length + 1, combined) === 'payload') {
+          const spilled = writePayload(req.name, combined);
+          if (!spilled) { markUndelivered(heldPath, req, `a batch of ${batch.length + 1} messages is ${byteLength(combined)} bytes and the payload file could not be written`); return; }
+          deliverText = pointerText(spilled);
+        } else deliverText = combined;
+        log(`send → '${req.name}' carries ${batch.length} newer message(s) from '${req.from}' in one prompt: ${batch.map((b) => b.key).join(', ')}`);
+      } else {
+        /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
+           message past the limit is left off (and said), so what is typed is what was measured. */
+        const stamped = stampAge(rawDeliver, Date.now() - queuedAt, req.from);
+        if (needsPointer(stamped) && !needsPointer(rawDeliver) && !stampDropLogged) { stampDropLogged = true; log(`send → '${req.name}': delivered without its queue-age stamp, which would take it past the inline limit`); }
+        deliverText = needsPointer(stamped) && !needsPointer(rawDeliver) ? rawDeliver : stamped;
+      }
       needle = safeNeedle(deliverText);
     }
     // idle → deliver, then prove it in the target's own transcript
@@ -838,7 +1105,7 @@ async function runSend(
        unreadable transcript after a type is finished, never retyped; the hold clock counts only time on subagents. */
     const step = preTypeStep({
       firstTypedAt, mainNow: firstTypedAt ? count(sessionId) : 0, baseline, now: Date.now(), maxHoldMs: MAX_HOLD_MS,
-      subLive: liveSubagents(subagentStates(sessionId), Date.now()), holdSince: subHoldSince,
+      subLive: typeIntoIdleTurn ? 0 : liveSubagents(subagentStates(sessionId), Date.now()), holdSince: subHoldSince,
     });
     subHoldSince = step.holdSince;
     const subHold = step.do;
@@ -855,6 +1122,7 @@ async function runSend(
         return;
       }
       if (!fs.existsSync(heldPath)) return;
+      noteHold('subagents', holdText('subagents', req.name));
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
     }
@@ -898,8 +1166,16 @@ async function runSend(
         return;
       }
       if (!fs.existsSync(heldPath)) return;
+      noteHold('draft', holdText('draft', req.name));
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
+    }
+    /* The page types it (renderer sendByName). A page that is gone or still loading types nothing and answers nothing, and
+       the old path read that silence as "no information", spent all three attempts on it, and then held the request. So wait
+       for the page here, before an attempt is spent; nothing has been typed, so a sibling can still be handed it. */
+    if (!viewHealth.isReady()) {
+      if (!(await waitForView(heldPath, req, 'send'))) return;
+      continue;   // the target may have changed while the page was away: decide again from the top
     }
     attempts++;
     const firstTry = !firstTypedAt;
@@ -908,6 +1184,7 @@ async function runSend(
     /* The request must still exist at the moment of typing. A hold deleted by hand (or
        retired by a newer message) between attempts was typed anyway — the "re-send from memory". */
     if (!fs.existsSync(heldPath)) return;
+    noteHold(null);   // no longer waiting: being typed, then verified
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
     emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
@@ -965,6 +1242,7 @@ async function runSend(
        busy while we were verifying has not had the chance to surface the turn, and treating that
        as a failed delivery is what produced four deliveries of one request. */
     const after = targetByName(req.name);
+    if (!after && stoppedByAmbiguity()) return;
     const miss = decideAfterVerifyMiss({
       targetAlive: !!after,
       targetBusy: !!after && !isDeliverable(after.status),
@@ -1204,7 +1482,135 @@ function contract4Args(req: BusRequest): { args: string[] } | { error: string } 
   return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
 }
 
-function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, req: BusRequest, body: Record<string, unknown>): void {
+/* Contract 5: show a file in the viewer for a session that asked (@the-aios/surface-core/openRequest holds
+   the checks; inbox-contract-5.md in the framework is the rule).
+   THE ROOT is the framework root only: the workspace-folder list lives in a
+   file any session can write, so it does not count for a session's request. It is resolved ONCE, when
+   the bus starts (openRoots), never inside a hidden home folder, and it must look like a framework
+   root, or `open` stays off and says so.
+   What the operator gets: a SNAPSHOT, read only, never reloaded from disk.
+   Main reads the content here, from the file it checked (readChecked: same file, one link, still
+   inside the root), and sends the text itself; the renderer never reads that path for this pane. A
+   button reopens the file as the operator's own, and from then on it is the operator's path, not the
+   bus's. In front inside the App unless the operator is typing in a session (then in a background tab,
+   with a notice). The App window is never raised. */
+let decidedOpens: DecidedOpen[] = [];
+let openRoots: PreparedRoot[] = [];
+let openOff = '';
+function prepareOpenRoots(): void {
+  /* The root AS WRITTEN (the configured folder, ~/aios by default), not frameworkRoot()'s realpath: prepareRoots keeps
+     both the written and the resolved form, so a path a session gives through ~/aios (a link to wherever the folder
+     really is) and the same path through its real folder both pass. Handing it the resolved form made the two forms
+     equal, and every ~/aios path was refused as "not available" (0.20.0 hand test, A6). */
+  const fw = aios.frameworkRoot() ? aios.frameworkTarget() : undefined;
+  openRoots = fw ? prepareRoots([fw], os.homedir()) : [];
+  /* prepareRoots already drops a root without vault/ and plugins/aios/. Read once, when the bus starts. */
+  openOff = !openRoots.length ? 'there is no usable framework root (missing, the home folder, inside a hidden folder, or without vault/ and plugins/aios/); it is read when the App starts, so restart it after setting the AIOS folder' : '';
+  if (openOff) log(`open is OFF: ${openOff}`);
+}
+/* What "Open to edit" needs to check the real file again: the snapshot's identity, by a token the
+   renderer holds. Bounded; an old token simply cannot be re-checked and opens nothing. */
+const snapshotChecks = new Map<string, { path: string; identity: { dev: number; ino: number }; asset: boolean }>();
+function rememberSnapshot(s: { path: string; identity: { dev: number; ino: number }; asset: boolean }): string {
+  const token = crypto.randomBytes(8).toString('hex');
+  snapshotChecks.set(token, s);
+  while (snapshotChecks.size > 200) snapshotChecks.delete(snapshotChecks.keys().next().value as string);
+  return token;
+}
+ipcMain.handle('bus:recheckSnapshot', (_e, token: unknown) => {
+  const s = typeof token === 'string' ? snapshotChecks.get(token) : undefined;
+  if (!s) return { reason: 'old' };
+  return readChecked(s.path, s.identity, { roots: openRoots, asBytes: s.asset }).ok ? { real: s.path } : { reason: 'changed' };
+});
+function runOpen(win: () => BrowserWindow | undefined, heldPath: string, req: BusRequest, body: Record<string, unknown>, seen: { seenAgoMs: number; atStart: boolean }): void {
+  const now = Date.now();
+  /* Open off: no roots, so the decision refuses at check 8, after the flood and rate counting. */
+  const d = decideOpen({ body, seenAgoMs: seen.seenAgoMs, presentAtStart: seen.atStart, nowMs: now, roots: openRoots, decided: decidedOpens });
+  if (d.do === 'open' || d.counted) decidedOpens = rememberDecided(decidedOpens, { name: d.do === 'open' ? d.name : (d.name ?? req.name), at: now }, now);
+  if (d.do === 'refuse') {
+    if (d.why === 'flood') { noteFlood(heldPath, body); return; }
+    markUndelivered(heldPath, req, d.why === 'unavailable' && openOff
+      ? `open refused (unavailable): open is off on this App: ${openOff}` : `open refused (${d.why}): ${d.reason}`);
+    return;
+  }
+  /* A PDF a session asks for is not shown: the viewer is Chromium's plugin in a frame, whose links and
+     scripts this App cannot keep inert. The operator's own PDFs open as before. */
+  if (/\.pdf$/i.test(d.path)) { markUndelivered(heldPath, req, 'open refused (unreadable): the App does not show a PDF a session asks for'); return; }
+  /* Text and assets alike are read HERE, from the checked descriptor; the renderer shows what it is
+     sent (an image or a PDF through a blob, never by its path), so a swap after the decision shows
+     nothing. */
+  const asset = ASSET_EXT.test(d.path);
+  const r = readChecked(d.path, d.identity, { roots: openRoots, asBytes: asset });
+  if (!r.ok) { markUndelivered(heldPath, req, `open refused (unavailable): ${r.reason}`); return; }
+  const w = win();
+  if (!w || w.isDestroyed()) { markUndelivered(heldPath, req, 'open refused (unavailable): the App has no window to show it in'); return; }
+  const typing = [...composing.values()].some((rec) => operatorComposing(rec, now));
+  emit(w, 'openFile', { path: d.path, line: asset ? undefined : d.line, mode: d.mode, background: typing, bus: true, by: d.name,
+    content: asset ? undefined : String(r.content), bytes: asset ? new Uint8Array(r.content as Buffer) : undefined, asset,
+    snap: rememberSnapshot({ path: d.path, identity: d.identity, asset }) });
+  log(`open ${path.basename(d.path)} for '${d.name}', read only${typing ? ', in the background (the operator is typing)' : ''}`);
+  try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+}
+/* A flood (20 open requests a minute): each extra request is removed at once, WITHOUT a dead letter
+   of its own, so a flood cannot bury the dead letters that matter. A minute after the flood's first
+   drop ONE dead letter, under a name of its own (never a request's: a session may reuse its file name),
+   says how many were dropped and carries the last one's fields, so it reaches the session that flooded.
+   Written on quit too, rather than lost. */
+let floodDropped = 0;
+let floodLast: { dir: string; body: Record<string, unknown> } | null = null;
+let floodTimer: NodeJS.Timeout | null = null;
+function noteFlood(heldPath: string, body: Record<string, unknown>): void {
+  floodDropped++;
+  floodLast = { dir: path.dirname(heldPath), body: { action: 'open', name: body.name, path: body.path } };
+  try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+  if (!floodTimer) floodTimer = setTimeout(flushFlood, 60_000);
+}
+function flushFlood(): void {
+  if (floodTimer) { clearTimeout(floodTimer); floodTimer = null; }
+  const last = floodLast; const n = floodDropped;
+  floodLast = null; floodDropped = 0;
+  if (!last || !n) return;
+  const reason = `open refused (flood): ${n} open request(s) dropped in the last minute; more than 20 a minute are not shown`;
+  const dest = path.join(last.dir, `open-flood-${Date.now()}-${process.pid}.json.undelivered`);
+  try {
+    fs.writeFileSync(dest, JSON.stringify({ ...last.body, _undelivered: { reason, at: Date.now(), surface: MY_SURFACE } }, null, 2) + '\n');
+    log(`UNDELIVERED ${path.basename(dest)} — ${reason}`);
+  } catch (e) { log(`flood notice NOT written (${e instanceof Error ? e.message : String(e)}) — ${reason}`); }
+}
+app.on('before-quit', flushFlood);
+/* A local image in a note a session opened is shown only when it passes the same checks as the note
+   itself (inside the roots once resolved, not a secret by name, one link). Remote images keep waiting
+   for the operator's click, as in every note. */
+ipcMain.handle('bus:imageBytes', (_e, p: unknown) => {
+  /* A local image in a note a session opened: shown only if a request for it would pass the same
+     checks, and then as the BYTES of the checked file (the renderer makes a blob of them), never by
+     its path. `..` is applied as text first, as a browser would. */
+  if (openOff || typeof p !== 'string') return null;
+  /* Bounded: a note can name the same image thousands of times. The renderer asks once per path and
+     at most IMAGE_PER_NOTE times a note; here, at most IMAGE_RATE checked reads a minute, each at most
+     IMAGE_LIMIT bytes. */
+  const now = Date.now();
+  imageReads = imageReads.filter((r) => r.at > now - 60_000);
+  if (imageReads.length >= IMAGE_RATE || imageReads.reduce((n, r) => n + r.bytes, 0) >= IMAGE_BYTES_PER_MINUTE) return null;
+  const norm = path.posix.normalize(p.replace(/\\/g, '/'));
+  const d = decideOpen({ body: { name: 'viewer', path: norm }, seenAgoMs: 0, nowMs: now, roots: openRoots, decided: [] });
+  if (d.do !== 'open' || !/\.(png|jpe?g|gif|webp|svg)$/i.test(d.path)) return null;
+  const r = readChecked(d.path, d.identity, { roots: openRoots, asBytes: true, limit: IMAGE_LIMIT });
+  imageReads.push({ at: now, bytes: r.ok ? (r.content as Buffer).length : 0 });
+  return r.ok ? { bytes: new Uint8Array(r.content as Buffer), type: mimeOf(d.path) } : null;
+});
+const IMAGE_RATE = 300;
+const IMAGE_LIMIT = 8 * 1024 * 1024;
+const IMAGE_BYTES_PER_MINUTE = 64 * 1024 * 1024;
+let imageReads: { at: number; bytes: number }[] = [];
+function mimeOf(p: string): string {
+  const e = path.extname(p).toLowerCase();
+  return e === '.svg' ? 'image/svg+xml' : e === '.jpg' || e === '.jpeg' ? 'image/jpeg' : 'image/' + e.slice(1);
+}
+
+/* `seen` defaults to TOO OLD: only consume() knows when a request was first seen, and an `open` reaching
+   here any other way (an adopted or recovered hold) is late by definition. */
+function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, req: BusRequest, body: Record<string, unknown>, seen = { seenAgoMs: Infinity, atStart: true }): void {
   try {
     if (req.fieldError) {
       /* Contract 4: a field we cannot honour is dead-lettered NAMING it, never silently dropped —
@@ -1215,18 +1621,33 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
     if (req.action === 'unknown') {
       /* Refuse a verb we do not implement rather than defaulting it to spawn — see BusAction. */
       markUndelivered(heldPath, req,
-        `unknown action '${req.rawAction ?? ''}' — this surface implements spawn, kill, send and `
-        + `resume. Omit "action" entirely for a plain spawn.`);
+        `unknown action '${req.rawAction ?? ''}' — this surface implements spawn, kill, send, `
+        + `resume and open. Omit "action" entirely for a plain spawn.`);
       return;
     }
+    /* Contract 5. `name` is who ASKS, not a target, so the ambiguity rule below does not apply. */
+    if (req.action === 'open') { runOpen(win, heldPath, req, body, seen); return; }
+    /* An ambiguous name is refused for every verb, naming the sessions that collided. A kill used
+       to find "no target", close any pane of that name and retire as done; a spawn found "not
+       running" and started one more session under a name two already shared. */
+    const clash = ambiguousNames(req.name);
+    if (clash) { markUndelivered(heldPath, req, ambiguousReason(req.name, clash)); return; }
     if (req.action === 'kill') {
-      // Registry pid → SIGTERM reaches resumed/external sessions too; closeByName also
-      // tears down the app pane if this session owns one.
+      // The registry pid reaches resumed and external sessions too. What is closed is that pid's
+      // process group when the group is the session's own (closeSession); closeByName then asks the
+      // window to close the session's tabs, and settleKill settles the request on its answer.
       /* app#65: a session renamed after it started is still reachable by the name it had — the
          kill used to log "no live pid" and leave it running. Current names always win. */
       let t = targetByName(req.name);
       const renamed = t ? undefined : resolveFormerName(req.name, aios.listRunningAgents());
-      if (!t && renamed) t = targetByName(renamed);
+      if (!t && renamed) {
+        /* The session that used to carry this name now shares its new one with another live
+           session: there is no telling which of the two is meant, and "no target" below would
+           close a pane and retire the kill as done with both still running. */
+        const renamedClash = ambiguousNames(renamed);
+        if (renamedClash) { markUndelivered(heldPath, req, `'${req.name}' was renamed to '${renamed}', and ${ambiguousReason(renamed, renamedClash)}`); return; }
+        t = targetByName(renamed);
+      }
       /* A conditional kill (core/killGuard): the writer said what it saw, and a session that no
          longer matches is left running. Checked here, immediately before the SIGTERM, which
          narrows the window between the writer's check and the kill (it does not remove it).
@@ -1241,7 +1662,7 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
         else markUndelivered(heldPath, req, verdict.reason);
         return;
       }
-      if (t) { try { process.kill(t.pid, 'SIGTERM'); } catch { /* already gone */ } }
+      if (t) closeSession(t.name, t.pid);
       const ask = `close-${process.pid}-${++closeAsks}`;
       const w = win();
       const windowOpen = !!w && !w.isDestroyed() && !w.webContents.isDestroyed();
@@ -1335,44 +1756,30 @@ async function settleKill(
  * deliberately left it alone.
  */
 function claim(fsPath: string): { heldPath: string; req: BusRequest; at: number; body: Record<string, unknown> } | undefined {
-  let raw: string;
-  try { raw = fs.readFileSync(fsPath, 'utf8'); } catch { return undefined; } // gone / mid-write
-  let ageMs = 0;
-  try { ageMs = Date.now() - fs.statSync(fsPath).mtimeMs; } catch { /* treat as fresh */ }
-  const req = parseRequest(raw);
-  if (!req) {
-    // A file younger than the grace window is probably still being written (fs.watch fires
-    // on create). Leave it and look once more; only a file that is BOTH old enough and
-    // still unparseable is genuinely malformed.
-    if (ageMs < PARSE_GRACE_MS) { setTimeout(() => recheck(fsPath), PARSE_GRACE_MS); return undefined; }
-    markUndelivered(fsPath, null, 'unparseable request (bad JSON, or no usable name)');
+  /* The order of the writes is the shared one (@the-aios/surface-core/claim): read, decide, take the file
+     under a private name, stamp it there, and only then publish it as the hold. This function used
+     to stamp by rewriting the request and rename after; when Glass had already renamed it away,
+     that rewrite re-created the file and the rename replaced Glass's hold, so both surfaces
+     fulfilled one request. */
+  const r = claimRequest(fsPath, { surface: MY_SURFACE, pid: process.pid, nowMs: Date.now(), retireTtlMs: RETIRE_TTL_MS, parseGraceMs: PARSE_GRACE_MS,
+    unclaimedReason: (req, ageMs) => unclaimedReason(String(req.surface), ageMs, addresseeRunning(String(req.surface), pidAlive)),
+  });
+  if (r.kind === 'gone' || r.kind === 'skip') return undefined;   // lost the race, vanished, addressed elsewhere, or already tried here
+  if (r.kind === 'wait') {
+    // Probably still being written (fs.watch fires on create). Leave it and look once more.
+    setTimeout(() => recheck(fsPath), r.afterMs);
     return undefined;
   }
-  let bodyForTried: Record<string, unknown> = {};
-  try { bodyForTried = JSON.parse(raw) as Record<string, unknown>; } catch { /* parseRequest already vouched */ }
-  const tried = triedBy(bodyForTried);
-  const myId = fulfillerId(MY_SURFACE, process.pid);
-  const verdict = claimVerdict(req.surface, MY_SURFACE, ageMs, RETIRE_TTL_MS, tried, myId);
-  if (verdict === 'skip') return undefined;   // addressed elsewhere, or already tried here
-  if (verdict === 'retire') {
+  if (r.kind === 'malformed') { markUndelivered(fsPath, null, r.reason); return undefined; }
+  if (r.kind === 'retire') {
     /* Two ways to reach this: addressed to an absent surface, or handed back by me and left
-       untaken. The second is the one worth naming precisely — a sibling had its chance. */
-    const why = tried.includes(myId)
-      ? `handed back for a sibling ${Math.round(ageMs / 60000)} min ago and no other surface took it`
-      : unclaimedReason(String(req.surface), ageMs, addresseeRunning(String(req.surface), pidAlive));
-    markUndelivered(fsPath, req, why);
+       untaken. The reason names which. */
+    markUndelivered(fsPath, parseRequest(JSON.stringify(r.body)), r.reason);
     return undefined;
   }
-  const heldPath = holdPathFor(fsPath);
-  const at = Date.now();
-  try {
-    const body = JSON.parse(raw) as Record<string, unknown>;
-    body._claim = { surface: MY_SURFACE, pid: process.pid, at };
-    withQueuedAt(body, at);   // when it FIRST queued — kept through adoption and release
-    fs.writeFileSync(fsPath, JSON.stringify(body, null, 2) + '\n');
-    fs.renameSync(fsPath, heldPath);   // atomic: exactly one surface can win
-  } catch { return undefined; }        // lost the race, or it vanished — either is fine
-  return { heldPath, req, at, body: bodyForTried };
+  const req = parseRequest(r.raw);
+  if (!req) { markUndelivered(r.heldPath, null, 'unparseable request (bad JSON, or no usable name)'); return undefined; }
+  return { heldPath: r.heldPath, req, at: r.at, body: r.body };
 }
 
 /** Set by initCommandBus so the parse-grace re-check can reach the same pipeline. */
@@ -1386,16 +1793,51 @@ function withRealName(req: BusRequest): BusRequest {
   return real && real !== req.name ? { ...req, name: real } : req;
 }
 
+/* When THIS App first saw each request file, by its own clock: contract 5 drops an `open` seen more
+   than a minute ago, and one already waiting at startup. Never the file's timestamps, which whoever
+   writes the request sets. Forgotten once the request is claimed or gone. */
+/* Keyed by path AND inode: the same name written again later is a new request, not an old one. */
+const firstSeen = new Map<string, { ino: number; at: number }>();
+const presentAtStart = new Set<string>();
+let draining = false;
+const recoveredClaims = new Set<string>();
 function consume(win: () => BrowserWindow | undefined, fsPath: string): void {
+  const recovered = recoveredClaims.delete(fsPath);
+  let ino = -1;
+  try { ino = fs.statSync(fsPath).ino; } catch { /* gone: the claim will say so */ }
+  const prior = firstSeen.get(fsPath);
+  if (!prior || prior.ino !== ino) { firstSeen.set(fsPath, { ino, at: Date.now() }); presentAtStart.delete(fsPath); }
+  if (draining || recovered) presentAtStart.add(fsPath);
+  const seen = { seenAgoMs: Date.now() - (firstSeen.get(fsPath) as { at: number }).at, atStart: presentAtStart.has(fsPath) };
   const held0 = claim(fsPath);
+  if (held0 || !fs.existsSync(fsPath)) { firstSeen.delete(fsPath); presentAtStart.delete(fsPath); }
   if (!held0) return;
   const held = { ...held0, req: withRealName(held0.req) };
-  if (held.req.action === 'send') void runSend(win, held.heldPath, held.req, held.at);
-  else runImmediate(win, held.heldPath, held.req, held.body);
+  if (held.req.action === 'send') { void runSend(win, held.heldPath, held.req, held.at); return; }
+  const go = (): void => runImmediate(win, held.heldPath, held.req, held.body, seen);
+  /* A spawn or a resume opens its tab through the page (renderer `terminal`), and then the held file is removed and the
+     request logged as done. With the page gone or still loading, that tab never opened and nothing said so. Wait for
+     the page first; runImmediate decides everything else exactly as before once it is back. */
+  if (needsView(held.req) && !viewHealth.isReady()) void waitForView(held.heldPath, held.req, held.req.action).then((ok) => { if (ok) go(); });
+  else go();
+}
+
+/** The verbs whose work needs the page: a spawn and a resume open a tab there. A kill signals the session from here and
+ *  closes its tab only if there is a page to answer, so it never waits; a request with a field error is dead-lettered
+ *  by runImmediate at once, page or not. */
+function needsView(req: BusRequest): boolean {
+  return (req.action === 'spawn' || req.action === 'resume') && !req.fieldError;
 }
 
 /** Recover `.holding` files left by a crash — but never steal a live sibling's hold. */
 function adoptHolds(win: () => BrowserWindow | undefined, dir: string): void {
+  /* First, the requests a process that died mid-claim had taken and not yet published as holds:
+     they go back under their own names and are claimed like any other (@the-aios/surface-core/claim). */
+  for (const back of recoverClaims(dir, { pid: process.pid, isAlive: (pid) => alive(pid), join: path.join })) {
+    log(`restored ${path.basename(back)} — the process that was claiming it is gone`);
+    recoveredClaims.add(back);   // an `open` recovered from a dead claimer is late by definition
+    consume(win, back);
+  }
   let files: string[] = [];
   try { files = fs.readdirSync(dir); } catch { return; }
   for (const f of files) {
@@ -1423,8 +1865,15 @@ function adoptHolds(win: () => BrowserWindow | undefined, dir: string): void {
       continue;
     }
     const holderAlive = !!stamp && alive(stamp.pid);
-    if (!canAdoptHold(stamp, Date.now(), HOLD_STALE_MS, holderAlive)) {
-      log(`leaving ${f} — held by a live ${stamp?.surface} (pid ${stamp?.pid})`);
+    /* A hold with no stamp yet is a sibling between its rename and its stamp (a Glass that still
+       claims its own way renames first): left alone until it has been a hold longer than that. */
+    /* How long it has BEEN a hold: a rename keeps the request's mtime, so the age is taken from
+       the later of mtime and ctime. A hold we can no longer stat was just finished, released or
+       dead-lettered by its owner: skip it, or the re-stamp below would re-create it. */
+    let age: number;
+    try { age = holdAgeMs(fs.statSync(p), Date.now()); } catch { continue; }
+    if (!mayAdoptHold(stamp, Date.now(), HOLD_STALE_MS, holderAlive, age)) {
+      log(stamp ? `leaving ${f} — held by a live ${stamp.surface} (pid ${stamp.pid})` : `leaving ${f} — just claimed by another surface, not stamped yet`);
       continue;
     }
     const req = parseRequest(JSON.stringify(body));
@@ -1493,6 +1942,7 @@ export function initCommandBus(getWin: () => BrowserWindow | undefined, appVersi
   const dir = inboxDir();
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* non-fatal */ }
   ensureReadme(dir, appVersion);
+  prepareOpenRoots();   // contract 5: the root is resolved once, here
   announcePresence(appVersion);
   // On boot and every 5 min: a dead letter must not be able to sit unseen.
   surfaceDeadLetters(getWin);
@@ -1521,11 +1971,13 @@ export function initCommandBus(getWin: () => BrowserWindow | undefined, appVersi
     log(`watch failed on ${dir} (${e instanceof Error ? e.message : String(e)})`);
   }
   // Requests dropped while the app was closed, then holds left behind by a crash.
+  draining = true;   // contract 5: an `open` already waiting at startup is never shown late
   try {
     for (const f of fs.readdirSync(dir)) {
       if (f.endsWith('.json')) consume(getWin, path.join(dir, f));
     }
   } catch { /* empty/absent inbox */ }
+  draining = false;
   adoptHolds(getWin, dir);
   /* Periodically too, not only at startup (review should-fix 8): a hold left by a surface that died
      would otherwise block its target for the whole 24 h ceiling. canAdoptHold never takes a live one. */

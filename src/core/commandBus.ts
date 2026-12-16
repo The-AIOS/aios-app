@@ -19,13 +19,15 @@
  * session lives IN the app grid, never a detached window, and no shell-wrapper
  * marker is involved.
  */
-import { hasControlChar } from './busPayload';
-import { addDirArgs } from './addDir';
+import { hasControlChar } from '@the-aios/surface-core/busPayload';
+import { sanitizeName } from '@the-aios/surface-core/nameResolve';
+import { addDirArgs } from '@the-aios/surface-core/addDir';
 import { quoteFor, type TypedShell } from './spawnShell';
-import { contract4Fields } from './contract4';
-import { normalizeVerb, type BusVerbResult } from './busVerbs';
+import { contract4Fields } from '@the-aios/surface-core/contract4';
+import { normalizeVerb, type BusVerbResult } from '@the-aios/surface-core/busVerbs';
 
-import { isSurface, type Surface } from './sendQueue';
+import { isSurface, type Surface } from '@the-aios/surface-core/sendQueue';
+import { DELIVER_WHEN_TURN_IDLE } from './turnGate';
 
 /* 'unknown' is a PARSED verb the bus refuses, not a parse failure. Absent action still means
    'spawn' (contract-1 `{name, task}` back-compat), but a verb that was WRITTEN and not recognised
@@ -53,6 +55,8 @@ export interface BusRequest {
      which is the honest default — silently spawning would hand back a fresh SOMETHING when the
      caller asked for the same SOMEONE, and that substitution is the whole point of the verb. */
   fallback?: 'spawn';
+  /* #266, send: the file name of the held request this one replaces. */
+  replaces?: string;
   /* spawn/resume: the directory the session's terminal opens in, AS WRITTEN. Validated (absolute,
      existing, a directory, inside home) by the main side, which has the filesystem — a value it
      cannot honour is dead-lettered naming the field. Absent = the framework root, as before. */
@@ -78,6 +82,10 @@ export interface BusRequest {
   /* #190: the colour a NEW group gets (one of GROUP_COLORS; 'red' reads as coral). Ignored when the group already
      exists, and an unknown value falls back to the next free colour: advisory, like `group`. */
   groupColor?: string;
+  /* send, App only: `"when-turn-idle"` types the message as soon as the session's TURN is idle, even while background
+     agents it started are still running (the registry calls such a session busy). Absent = wait until it is fully
+     idle, as always. Any other value is refused naming the field (core/turnGate). */
+  deliver?: typeof DELIVER_WHEN_TURN_IDLE;
 }
 
 /** The longest tab-group name, matching the group editor's own field (renderer tgEdit maxLength). */
@@ -109,10 +117,8 @@ export function parseGroupColor(raw: unknown): { color?: string; note?: string }
   return { note: `color ignored: ${typeof raw === 'string' ? `'${raw.slice(0, 20)}'` : typeof raw} is not one of ${GROUP_COLORS.join(', ')}` };
 }
 
-/** kebab-case handle — matches app.js:2568 + Glass's sanitizer exactly. */
-export function sanitizeName(raw: unknown): string {
-  return String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
-}
+/** kebab-case handle. One rule for both surfaces: @the-aios/surface-core/nameResolve. */
+export { sanitizeName } from '@the-aios/surface-core/nameResolve';
 
 /**
  * What a `model` may look like, and the ONLY thing that decides it: letters, digits, dot, dash and
@@ -216,13 +222,30 @@ export function parseRequest(raw: string): BusRequest | null {
        to, so a future second fallback does not need a second field — and an unrecognised value
        means no fallback rather than a guessed one. */
     fallback: j.fallback === 'spawn' ? 'spawn' : undefined,
+    /* #266, send only: the file name, as its sender wrote it, of the one held request this replaces
+       (honoured only for the same sender and target, decided by the shared queue). A bare name ending
+       in .json; anything else replaces nothing. */
+    replaces: action === 'send' && typeof j.replaces === 'string' && /^[^/\\]{1,200}\.json$/.test(j.replaces) ? j.replaces : undefined,
     /* A non-string is kept (stringified) rather than dropped, so it reaches validation and is
        refused by name instead of quietly opening the session somewhere else. */
     cwd: j.cwd === undefined || j.cwd === null ? undefined : (typeof j.cwd === 'string' ? j.cwd : JSON.stringify(j.cwd)),
     addDirs: j.addDirs === undefined || j.addDirs === null ? undefined : j.addDirs,
     ...contract4Of(j, action),
     ...groupOf(j, action),
+    ...deliverOf(j, action),
   };
+}
+
+/**
+ * `deliver`, read on a send only. The sender asked for a delivery mode, so a value this surface does not know is
+ * refused naming the field rather than delivered some other way: a typo'd mode must not quietly become a 24 h wait.
+ */
+function deliverOf(j: Record<string, unknown>, action: BusAction): Partial<BusRequest> {
+  if (action !== 'send' || j.deliver === undefined || j.deliver === null) return {};
+  const v = typeof j.deliver === 'string' ? j.deliver.trim().toLowerCase() : '';
+  if (v === DELIVER_WHEN_TURN_IDLE) return { deliver: DELIVER_WHEN_TURN_IDLE };
+  const value = typeof j.deliver === 'string' ? j.deliver : JSON.stringify(j.deliver);
+  return { fieldError: { field: 'deliver', value, reason: `deliver '${value}' is not a delivery mode this surface knows: the one mode is "${DELIVER_WHEN_TURN_IDLE}" (omit the field to wait until the session is fully idle). Not delivered another way instead` } };
 }
 
 /**

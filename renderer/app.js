@@ -2918,6 +2918,10 @@ let restoreQuitting = false;
 let restoreTimer = 0;
 let restorePending = null;
 let restoreSeq = 0;
+/* Resolves true when this page started while main still ran terminals and mounted a tab on each (adoptLivePtys): the page
+   came back after its process died. The launch offer then has nothing to offer for those. Declared here for the same
+   temporal-dead-zone reason as the rest of this state. */
+let liveAdoption = Promise.resolve(false);
 /* Read ONCE, at load, before any pane can exist. Every change in this run overwrites the store
    with THIS run's sessions, so the offer has to be made from a copy taken before that happens. */
 const restoreOnLaunch = (() => {
@@ -3026,6 +3030,11 @@ const active = { main: null, term: null };
    switches when they choose. 'follow' restores the old behaviour. */
 let BUS_FOCUS = 'stay';
 const busBackground = (m) => !!(m && m.background) && BUS_FOCUS !== 'follow';
+/* Contract 5's `open` never takes the screen from someone typing ANYWHERE in the App (a note of their
+   own included, not only a session), and the 'follow' preference does not apply to it. */
+let lastKeyAt = 0;
+document.addEventListener('keydown', () => { lastKeyAt = Date.now(); }, true);
+const openBehind = (o) => !!(o && (o.background || Date.now() - lastKeyAt < 8000));
 /* An agent opened or messaged this pane behind the operator's back. ONE marker for "something
    happened here you have not seen": #45's bold tab name, rather than a second dot beside the
    status dot. A session put to work goes busy (amber) right away, and when it finishes unseen the
@@ -4893,6 +4902,50 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   const el = document.createElement('div');
   el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  // cwd powers "open terminal here"; main validates it against the allowed roots and
+  // falls back to the framework root. It was accepted there and silently dropped here.
+  // `name` travels as data, not smuggled inside the command string — see termEnv().
+  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
+     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
+  let oscPane = null;
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
+  oscPane = id;
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);   // any pane is a split drop target
+  const snap = background ? snapshotFocus() : null;
+  homePane(id, p, { fresh: !background });
+  // raw tty fills the pane — type straight into the session; drag with the mouse
+  // to select, which copies to the clipboard (xterm-native, no composer bar).
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  setActive(id);
+  fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
+  if (snap) { restoreFocus(snap, id); markActivity(id); }
+  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
+     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
+     the command before this point ran it at 80×24 and then resized underneath it, which is
+     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+  wireTermPane(id, p, { el, twrap, cwd });
+  paintRunning(); // reflect the new terminal in the RUNNING card immediately
+  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
+  return id;
+}
+
+/* THE ONE PLACE AN XTERM IS BUILT, with the fit addon on it (termClipboard.test counts this). createPane opens every
+   terminal through it; split out of createPane so a terminal can also be mounted on a pty that already exists. */
+function newTerminal() {
   const term = new Terminal({
     // Apple Color Emoji last: the statusline is full of emoji (📁 🌿 ⚡ 👤) and none of the
     // mono faces carry them, so without a fallback they render as a substitute glyph of the
@@ -4922,28 +4975,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  // cwd powers "open terminal here"; main validates it against the allowed roots and
-  // falls back to the framework root. It was accepted there and silently dropped here.
-  // `name` travels as data, not smuggled inside the command string — see termEnv().
-  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
-     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
-  let oscPane = null;
-  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
-  oscPane = id;
-  const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
-  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
-     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
-  panes.set(id, p);
-  attachPaneDropTarget(p, id);   // any pane is a split drop target
-  const snap = background ? snapshotFocus() : null;
-  homePane(id, p, { fresh: !background });
-  // raw tty fills the pane — type straight into the session; drag with the mouse
-  // to select, which copies to the clipboard (xterm-native, no composer bar).
-  const twrap = document.createElement('div'); twrap.className = 'twrap';
-  el.append(twrap);
-  term.open(twrap);
+  return { term, fit };
+}
+
+/* What a terminal needs once it is open in its pane: the GPU renderer, the texture-atlas upkeep and the Unicode 11 widths. */
+function termDisplay(p, term) {
   // GPU renderer. xterm's DEFAULT is the DOM renderer, which draws every cell as spans: it
   // ignores devicePixelRatio (hence the soft, low-res look next to Antigravity's terminal)
   // and repaints a frame behind, which is the "mega lag" where a click's result appears late.
@@ -5017,17 +5053,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
       term.unicode.activeVersion = '11';
     }
   } catch { /* keep the default tables rather than failing to open a terminal */ }
-  setActive(id);
-  fit.fit();
-  ensureTermRoom(id, p);
-  pushPtyGeom(id, p);
-  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
-  if (snap) { restoreFocus(snap, id); markActivity(id); }
-  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
-     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
-     the command before this point ran it at 80×24 and then resized underneath it, which is
-     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+}
+
+/* Everything a mounted terminal listens to: its keys, its size, drops, typing, links and the session title. Its pty is `id`. */
+function wireTermPane(id, p, { el, twrap, cwd }) {
+  const { term, fit } = p;
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -5191,9 +5221,6 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      saw only the single word its right-click selected and "Copy as plain text" copied that word.
      Plain-text copy lives on the session TAB as "Copy last answer", read from the transcript —
      no selection needed. A plain terminal keeps select-to-copy. */
-  paintRunning(); // reflect the new terminal in the RUNNING card immediately
-  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
-  return id;
 }
 
 /* Type text into a pty and THEN submit, as two writes. Claude Code turns on bracketed paste:
@@ -6055,6 +6082,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   }, 250);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', (e) => {
+    if (ta.readOnly) return;   // a session's snapshot: Tab and ⌘S change nothing and save nothing
     if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart, en = ta.selectionEnd; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 2; hl(); hooks.onInput(ta.value); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); hooks.onSave(ta.value); }
     // ⌥↓ / ⌥↑ — next / previous uncommitted change
@@ -6077,6 +6105,17 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
     hl(); refreshGutter();
   };
   wrap.stepChange = step;               // the header stepper drives the same path as ⌥↑/⌥↓
+  /* A session's snapshot (contract 5): shown and selectable, never typed into, never saved. */
+  wrap.setReadOnly = (on) => { ta.readOnly = !!on; wrap.classList.toggle('readonly', !!on); };
+  /* The caret at the start of line n, centred; focus is not taken (the bus's `open` with a line). */
+  wrap.goToLine = (n) => {
+    const lines = ta.value.split('\n');
+    const k = Math.min(Math.max(1, Math.floor(n)), lines.length);
+    let at = 0;
+    for (let i = 0; i < k - 1; i++) at += lines[i].length + 1;
+    ta.selectionStart = ta.selectionEnd = at;
+    requestAnimationFrame(() => centerLine(k));
+  };
   return wrap;
 }
 
@@ -6213,7 +6252,7 @@ function sessionsSnapshot() {
       if (!p || p.sessionId) continue;
       const group = tgOf(id) ? { group: tgOf(id) } : {};
       if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
-      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });
+      else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
       else if (p.kind === 'browser') { const url = browserRestoreUrl(p.at || p.url); if (url) others.push({ kind: 'browser', url, name: String(p.name || '').slice(0, 80), ...group }); }
@@ -6380,11 +6419,10 @@ async function restoreOthers(saved) {
         id = openBrowserPane(url, String(o.name || '').slice(0, 80) || url.replace(/^https?:\/\//, '').split('/')[0], { background: true });
       } else if (o && o.kind === 'page' && restorablePage(o.path)) {
         /* #317: the App's own page, through the opener the menu uses; the focus stays where it was. */
-        const snap = snapshotFocus();
-        restorablePage(o.path)();
+        toolTabsBehind++;
+        try { restorablePage(o.path)(); } finally { toolTabsBehind--; }
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
-        restoreFocus(snap, id);
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
@@ -6397,6 +6435,7 @@ async function restoreOthers(saved) {
 
 /** On launch: offer back what was open, lazily. */
 async function offerRestore() {
+  if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
   if (!saved) return;
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
@@ -6466,6 +6505,115 @@ async function offerRestore() {
   void materializeRestore(ids[at >= 0 ? at : 0]);
   persistSessions();
   toast(report(picked.length));
+}
+
+/* ── A PAGE THAT CAME BACK ───────────────────────────────────────────────────
+   The page runs in its own process and the terminals in main. When that process dies, main reloads the page and keeps every
+   terminal (main/viewRecovery.ts). This page then starts while main still runs them: it mounts a tab on each instead of
+   offering to resume them, because they never stopped. Their names, groups and the tab that was active come from the
+   snapshot the last page kept (sessionsSnapshot), matched by session id, which main's process tree gives exactly. */
+async function adoptLivePtys() {
+  let live = [];
+  try { live = await window.glassShell.ptyLive(); } catch { live = []; }
+  if (!Array.isArray(live) || !live.length) return false;
+  const saved = restoreOnLaunch || { sessions: [] };
+  let under = {};
+  try { under = await window.glassShell.sessionUnder(live.map((m) => m.id)); } catch { under = {}; }
+  tgAdopt(saved);
+  const sessions = Array.isArray(saved.sessions) ? saved.sessions : [];
+  /* A saved plain terminal is this one when the names agree and, if the save knew a folder, the folders too (a tab opened
+     with no folder is saved with none, while main knows where its shell started). */
+  const sameTerm = (o, m) => !!o && o.kind === 'term' && o.name === m.name && (!o.cwd || o.cwd === m.cwd);
+  const others = Array.isArray(saved.others) ? saved.others : [];
+  /* The order the operator had: saved sessions first in their order, then the plain terminals in theirs, then anything new. */
+  const rank = (m) => {
+    const sid = under[m.id] && under[m.id].id;
+    const i = sid ? sessions.findIndex((x) => x.sessionId === sid) : -1;
+    if (i >= 0) return i;
+    const j = others.findIndex((o) => sameTerm(o, m));
+    return j >= 0 ? sessions.length + j : sessions.length + others.length + m.id;
+  };
+  tgPruneHold++;
+  try {
+    for (const m of [...live].sort((a, b) => rank(a) - rank(b))) {
+      const u = under[m.id];
+      const s = u && u.id ? sessions.find((x) => x.sessionId === u.id) : null;
+      const o = s ? null : others.find((x) => sameTerm(x, m));
+      try { mountLivePane(m, s, o, u); } catch (e) { console.error('[recover] could not mount terminal', m.id, e); }
+    }
+    /* What the last page had that was not a running terminal: a session that was only a placeholder comes back as one
+       (no process, as before), and every saved tab that is not a terminal reopens: files, the App's own pages and browser
+       tabs (#317's kinds), as a restart reopens them. Only the plain terminals are left out: they came back live above. */
+    const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
+    for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
+  } finally { tgPruneHold--; }
+  /* The terminal goes to the front BEFORE the other tabs come back. Each restored page opens through its menu opener,
+     which takes the front, and hands it back to what snapshotFocus() saw; with nothing in front yet the page kept it,
+     the terminal was fitted while hidden, and the extra resize made the shell redraw a wrapped prompt over the output
+     from before the crash (CI's long host name, #359). */
+  const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
+  const front = back ? back[0] : live[0].id;
+  setActive(front);
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  tgRepaint();
+  if (panes.has(front)) setActive(front);
+  persistSessions();
+  toast(t('recover.done', { n: String(live.length) }));
+  return true;
+}
+
+/** Mount a tab on a terminal main already runs: createPane's sequence without the spawn and without the opening command
+ *  (the program is running). `s` is its saved session entry, `o` its saved plain-terminal entry, `u` main's answer for
+ *  the session under it — each may be missing. */
+function mountLivePane(m, s, o, u) {
+  const id = m.id;
+  const el = document.createElement('div');
+  el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(id, data));
+  const name = (s && s.name) || (o && o.name) || (u && u.name) || m.name || 'terminal';
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
+              isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
+  if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  if (s && s.manual) p.manualName = true;
+  const group = (s && s.group) || (o && o.group) || '';
+  if (group && tabGroups.has(group)) p.group = group;
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);
+  homePane(id, p, { fresh: false });
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  /* The tab starts at the size its program already has (main's pty), so mounting it resizes nothing: a resize makes a
+     shell at its prompt redraw it, over the last output when the prompt is wider than the tab. While the page is still
+     mounting its tabs the layout is not final (a fit here gave a row more than the settled one), so the fit is left to
+     the pane's ResizeObserver, on the next frame, which resizes the pty only if the settled size differs. */
+  const sized = Number.isInteger(m.cols) && Number.isInteger(m.rows) && m.cols > 1 && m.rows > 1;
+  if (sized) { term.resize(m.cols, m.rows); p.lastGeom = m.cols + 'x' + m.rows; }
+  /* The modes the program turned on at its start (alternate screen, mouse, bracketed paste), then the last output it
+     printed: the tab shows the program's own screen at once, before the repaint below. */
+  if (m.modes) term.write(m.modes);
+  if (m.tail) term.write(m.tail);
+  if (!sized) fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  wireTermPane(id, p, { el, twrap, cwd: p.cwd });
+  /* A full-screen program repaints on a size change. Its size did not change (same window), so give it one: the terminal a
+     column narrower, then fitted back. Each step reaches the pty through term.onResize → pushPtyGeom, the one sender of a
+     resize. Only a full-screen program (main's modes put it on the alternate screen) or a claude session: anything else
+     on the normal screen is a shell at its prompt, which the tail already shows, and whose prompt, when it is wider than
+     the tab, redraws one row too high on a width change, over the last output. */
+  const fullScreen = /\x1b\[\?(1049|1047|47)h/.test(m.modes || '');
+  setTimeout(() => {
+    if (panes.get(id) !== p || p.exited || term.cols < 2) return;
+    if (!fullScreen && !p.isSession) return;
+    term.resize(term.cols - 1, term.rows);
+    setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
+  }, 50);
+  paintRunning();
+  return id;
 }
 
 /* ── UNATTENDED MODE ───────────────────────────────────────────────────────────
@@ -6678,19 +6826,64 @@ async function openRecents() {
    never through marked.use(), which would also change every other marked caller. */
 const NOTE_MD = { gfm: true, breaks: true };
 
-async function openViewer(p) {
-  seenExport(p);   // an opened export is no longer new
-  for (const [id, pane] of panes) {
-    if (pane.kind === 'view' && pane.path === p) { setActive(id); return; }
+/* A local image in a note a SESSION opened is shown only if main says it passes the same checks as the
+   note (inside the roots once resolved, not a secret by name, one link). Until then it has no source,
+   so nothing is fetched; refused, it says why in one line. Remote images keep their usual chip. */
+/* At most this many local images per snapshot are asked of main, each path once: a note can name one
+   image a hundred thousand times. */
+const IMAGE_PER_NOTE = 50;
+const blobUrl = (img, blob) => { const u = URL.createObjectURL(blob); img.addEventListener('load', () => URL.revokeObjectURL(u), { once: true }); img.addEventListener('error', () => URL.revokeObjectURL(u), { once: true }); return u; };
+function holdSnapshotImage(img, s, dir, holds) {
+  if (!s || /^(https?|data):/i.test(s)) return;
+  img.removeAttribute('src');
+  let abs = s;
+  try {
+    if (/^file:/i.test(s)) { abs = decodeURIComponent(new URL(s).pathname); if (/^\/[A-Za-z]:/.test(abs)) abs = abs.slice(1); }
+    else { let rel = s; try { rel = decodeURIComponent(s); } catch { /* keep as written */ } abs = dir + '/' + rel; }   // marked percent-encodes spaces and accents
+  } catch { abs = ''; }
+  const deny = () => { const n = document.createElement('span'); n.className = 'vchip'; n.textContent = t('viewer.imageHeld'); img.replaceWith(n); };
+  if (!abs) { deny(); return; }
+  if (!holds.by.has(abs)) {
+    if (holds.by.size >= IMAGE_PER_NOTE) { deny(); return; }
+    holds.by.set(abs, (window.glassShell.busImageBytes?.(abs) ?? Promise.resolve(null))
+      .then((r) => (r && r.bytes ? new Blob([r.bytes], { type: r.type }) : null)).catch(() => null));
   }
-  const file = await window.glassShell.fsRead(p);
+  void holds.by.get(abs).then((b) => { if (b) img.src = blobUrl(img, b); else deny(); });
+}
+
+/* `o` comes from the bus's `open` verb (contract 5) and is empty for everything the operator does:
+   { bus: true, by: '<session>', background, mode: 'source' | 'auto', line, content, asset }.
+   A file a SESSION asked for is a snapshot: main read and checked the content and
+   sends it here; this pane never reads the path, never reloads from disk, cannot be edited, and says
+   so on screen. "Open to edit" reopens it as the operator's own file. It opens in front unless main
+   saw the operator typing (background), never hands a file to the desktop, and puts the cursor on
+   `line` (which needs the source view). */
+async function openViewer(p, o = {}) {
+  seenExport(p);   // an opened export is no longer new
+  const ro = !!o.bus;
+  const behind = ro && openBehind(o);
+  for (const [id, pane] of panes) {
+    if (pane.kind === 'view' && pane.path === p && !!pane.readOnly === ro) {
+      if (ro) { closePane(id); break; }   // asked again: the old snapshot goes, the fresh one opens below
+      setActive(id);
+      return;
+    }
+  }
+  const file = ro
+    ? (typeof o.content === 'string' ? { path: p, content: o.content } : (o.asset && o.bytes ? { path: p, content: '' } : null))
+    : await window.glassShell.fsRead(p);
+  /* An image or PDF a session asked for is shown from the bytes main read from the checked file. */
+  const roBlob = ro && o.asset && o.bytes ? new Blob([o.bytes], { type: /\.svg$/i.test(p) ? 'image/svg+xml' : 'image/' + (p.split('.').pop() || 'png').toLowerCase().replace('jpg', 'jpeg') }) : null;
   if (!file) { toast(t('viewer.cannotOpen', { name: xBase(p) })); return; }
   /* A file the pane cannot SHOW is handed to the desktop, not frozen into a pane: main did not
      read it (binary, or too large for the editor) and says so. The folder is where a .dmg or a
-     .zip is useful anyway — the same "reveal" the header button below offers for every file. */
+     .zip is useful anyway — the same "reveal" the header button below offers for every file.
+     Never for a session's request: the bus decided the file was showable, and if it changed since,
+     the answer is "cannot open", not the desktop. */
+  if (file.unreadable && o.bus) { toast(t('viewer.cannotOpen', { name: xBase(file.path) })); return; }
   if (file.unreadable) { toast(t('viewer.revealedInstead', { name: xBase(file.path) })); void window.glassShell.revealInOS(file.path); return; }
   const name = xBase(file.path);
-  noteRecentFile(file.path);   // only after a successful read — a file that failed to open is not "recent"
+  if (!ro) noteRecentFile(file.path);   // only after a successful read — a file that failed to open is not "recent"; a session's snapshot is not the operator's recent file
   const id = 'v' + (++viewSeq);
   const el = document.createElement('div');
   el.className = 'pane viewer';
@@ -6708,16 +6901,17 @@ async function openViewer(p) {
   el.append(head, body);
 
   const tab = makeTab(id, name, fileIconName(name));
-  const paneObj = { kind: 'view', name, el, tab, path: file.path };
+  const paneObj = { kind: 'view', name, el, tab, path: file.path, readOnly: ro };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
   homePane(id, paneObj, { fresh: true });
 
   const renderable = MD_EXT.test(name) || HTML_EXT.test(name) || IMG_EXT.test(name) || PDF_EXT.test(name);
-  const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
+  const editable = !ro && !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
   let mode = renderable && OPENNOTESIN !== 'source' ? 'rendered' : 'source';
+  if (o.mode === 'source' || (o.line && !o.asset)) mode = 'source';   // HTML a session asked for never runs; a line needs the source
   let saveTimer = null;
   const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); };
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
@@ -6731,10 +6925,13 @@ async function openViewer(p) {
   const toEditor = (v) => String(v).replace(/\r\n/g, '\n');
   let base = file.content;
   let editorRef = null;
+  let pendingLine = o.line || 0;
+  /* Asked again for a file already open (the bus's `open` with a line): move there in Edit mode. */
+  paneObj.goToLine = (n) => { if (mode !== 'source') { mode = 'source'; pendingLine = n; paint(); } else editorRef?.goToLine?.(n); };
   let saveChain = Promise.resolve();
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
-  const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
+  const save = (content, prefer) => (ro ? Promise.resolve(null) : (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null)));   // a snapshot is never saved
   async function saveNow(content, prefer) {
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
     const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
@@ -6783,7 +6980,7 @@ async function openViewer(p) {
   /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
      leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   paneObj.onDiskMaybeChanged = async () => {
-    if (paneObj.dirty || paneObj.asking || !editable) return;
+    if (paneObj.dirty || paneObj.asking || !editable) return;   // a session's snapshot is never editable, so it never reloads from disk
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
     if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
     base = file.content = f.content;
@@ -6795,10 +6992,13 @@ async function openViewer(p) {
     body.scrollTop = top;
   };
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
-  void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
-  paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  if (!ro) {
+    void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
+    paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  }
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
   paneObj.flushSave = (quitting) => {
+    if (ro) return;   // a snapshot is never saved
     if (!saveTimer && !paneObj.dirty) return;   // dirty with no timer: a save that failed or was decided against still gets saved
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (!quitting) { void save(null); return; }
@@ -6833,8 +7033,28 @@ async function openViewer(p) {
     sync();
     head.appendChild(seg);
   }
+  /* A session's snapshot says what it is, in words: who opened it, that it cannot be edited here, and
+     the one way to edit it. The PNG export and "reveal" below are the operator's tools for the
+     operator's own files; on a snapshot the edit button is the way to them. */
+  if (ro) {
+    const badge = document.createElement('span'); badge.className = 'vro';
+    badge.textContent = t('viewer.readOnlyBadge', { by: String(o.by || '?') });
+    const edit = document.createElement('button'); edit.className = 'vbtn'; edit.type = 'button';
+    edit.innerHTML = icon('design', 13) + ' ';
+    edit.append(document.createTextNode(t('viewer.openToEdit')));
+    edit.title = t('viewer.openToEditTip');
+    /* The real file is checked again first: a session that swapped it after the snapshot does not get
+       the swapped file opened for editing. */
+    edit.addEventListener('click', () => {
+      void (window.glassShell.busRecheckSnapshot?.(o.snap || '') ?? Promise.resolve({ reason: 'old' })).then((r) => {
+        if (!r || !r.real) { toast(t(r && r.reason === 'changed' ? 'viewer.changedSinceSnapshot' : 'viewer.snapshotTooOld')); return; }
+        closePane(id); void openViewer(r.real);
+      }).catch(() => toast(t('viewer.changedSinceSnapshot')));
+    });
+    head.append(badge, edit);
+  }
   // HTML deliverables → download as a high-res PNG
-  if (HTML_EXT.test(name)) {
+  if (HTML_EXT.test(name) && !ro) {
     const png = document.createElement('button'); png.className = 'vbtn'; png.innerHTML = icon('download', 13) + ' PNG'; png.title = t('viewer.pngTitle');
     png.addEventListener('click', async () => {
       const label = png.innerHTML; png.disabled = true; png.textContent = t('viewer.rendering');
@@ -6852,7 +7072,7 @@ async function openViewer(p) {
      preview is a dead end (images, PDFs — the non-editable kinds). */
   const rev = document.createElement('button'); rev.className = 'vbtn'; rev.innerHTML = icon('folder', 13) + ' ' + t(IS_WIN ? 'ctx.revealWin' : 'ctx.reveal'); rev.title = t('viewer.revealTitle');
   rev.addEventListener('click', () => { void window.glassShell.revealInOS(file.path); });
-  head.appendChild(rev);
+  if (!ro) head.appendChild(rev);
 
   function paint() {
     editorRef = null;   // set again below when Edit mode builds its editor
@@ -6884,18 +7104,20 @@ async function openViewer(p) {
         onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
         onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
         onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
-        onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
+        onChanges: (n) => { if (ro) return; chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
         onStep: (i, n) => { chgN.textContent = i + '/' + n; },
-      }, file.path);
+      }, ro ? null : file.path);   // a snapshot is not compared with git: that reads the file on disk
       head.appendChild(chg);
       body.appendChild(editor);
       editorRef = editor;
+      if (ro) { editor.setReadOnly?.(true); chg.hidden = true; }
+      if (pendingLine) { editor.goToLine?.(pendingLine); pendingLine = 0; }
       return;
     }
     if (IMG_EXT.test(name)) {
       const img = document.createElement('img');
       img.className = 'imgview';
-      img.src = fileUrl(file.path);
+      img.src = ro ? (roBlob ? blobUrl(img, roBlob) : '') : fileUrl(file.path);   // a snapshot only from its checked bytes
       body.appendChild(img);
       return;
     }
@@ -6903,7 +7125,7 @@ async function openViewer(p) {
       // Chromium's built-in PDF viewer (no sandbox attr — it blocks the plugin)
       const fr = document.createElement('iframe');
       fr.className = 'htmlview';
-      fr.src = fileUrl(file.path);
+      fr.src = fileUrl(file.path);   // never a snapshot: main does not send a PDF a session asks for
       body.appendChild(fr);
       return;
     }
@@ -6947,13 +7169,16 @@ async function openViewer(p) {
     md.replaceChildren(vaultSanitize(marked.parse(src, NOTE_MD)));
     vaultHeldBanner(md);
     const dir = xDirOf(file.path);
+    const holds = { by: new Map() };   // this paint's image requests, one per path
     for (const img of md.querySelectorAll('img')) {
       const s = img.getAttribute('src') || '';
+      if (ro) { holdSnapshotImage(img, s, dir, holds); continue; }
       if (s && !/^(https?|file|data):/.test(s)) img.src = fileUrl(dir + '/' + s);
     }
     // live task checkboxes — click toggles [ ]/[x] in the FILE (Obsidian-style)
     const boxes = md.querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box, i) => {
+      if (ro) { box.disabled = true; return; }   // a snapshot writes nothing
       box.disabled = false;
       box.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -6983,7 +7208,8 @@ async function openViewer(p) {
   }
 
   paint();
-  setActive(id);
+  if (behind) { markActivity(id); toast(t('viewer.openedBehind', { by: String(o.by || ''), name })); }
+  else setActive(id);
   persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
@@ -8666,7 +8892,7 @@ window.glassShell.onIntent(async (m) => {
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
     case 'openFile':
-      if (m.path) void openViewer(m.path);
+      if (m.path) void openViewer(m.path, m.bus ? { bus: true, by: m.by, background: m.background, mode: m.mode, line: m.line, content: m.content, asset: m.asset, bytes: m.bytes, snap: m.snap } : {});
       return;
     case 'exportReady':   // a new export in badge mode — counted, never opened, no focus taken
       if (m.path) noteExport(m.path, m.name);
@@ -8924,7 +9150,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'download'], [2, 'globe'], [3, 'term'], [4, 'sync'], [5, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.3: Intel Macs, restored tabs, terminals and sessions, the update session, Setup)
+    for (const [n, glyph] of [[1, 'inbox'], [2, 'file'], [3, 'layout'], [4, 'stack']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.20.0: nothing lost on the bus, a session shows a file, the window comes back, one set of rules with Glass)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9017,7 +9243,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -13748,6 +13974,10 @@ const TOOL_TAB_ICONS = {
   '::designer': 'design',
 };
 
+/* While above zero, a tool tab opens BEHIND: placed, never brought to the front. restoreOthers sets it, so a page coming
+   back (#317) never takes the front from the terminal being fitted: on recovery that extra resize made the shell redraw a
+   wrapped prompt over the output from before the crash (#359, CI's macOS smoke). */
+let toolTabsBehind = 0;
 function openToolTab(key, titleText, build, opts) {
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === key) {
@@ -13763,7 +13993,7 @@ function openToolTab(key, titleText, build, opts) {
           void Promise.resolve(build(body, pane.el.querySelector('.vhead'))).then(() => { body.scrollTop = keep; });
         }
       }
-      setActive(id);
+      if (!toolTabsBehind) setActive(id);
       return;
     }
   }
@@ -13828,7 +14058,7 @@ function openToolTab(key, titleText, build, opts) {
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
   homePane(id, paneObj, { fresh: true });
   build(body, head);
-  setActive(id);
+  if (!toolTabsBehind) setActive(id);
   /* A page a restart brings back (#317) is saved the moment it opens. setActive saves only for a session, and a quit
      writes only a save already pending, so a page opened after the last save was lost (0.18.3 hand test, A3). */
   if (restorablePage(key)) persistSessions();
@@ -16824,6 +17054,10 @@ function relocalize(loc) {
 applyLayout();
 applyPulseOrder();
 wirePanelCardDrag();   // drag a card's title to reorder the panel
+/* Before anything opens a tab: a page that came back after its process died mounts the terminals main kept running
+   (adoptLivePtys). At a normal launch main runs none and this resolves false at once. Not behind readiness: the terminals
+   exist whether or not Setup is finished. */
+liveAdoption = adoptLivePtys().catch((e) => { console.error('[recover] adopting running terminals failed', e); return false; });
 void initLocale().then(async () => {
   applyStaticI18n();       // re-resolve static HTML now that the real locale is loaded
   mountExplorerRefresh();  // …and re-assert the button, which an innerHTML wipe would have taken
@@ -16870,6 +17104,10 @@ void initLocale().then(async () => {
 });
 
 window.__workbenchOk = true; // smoke gate 4
+/* Tell main this page can take the bus's requests (main/viewHealth.ts). Here, at the end of the script, because the intent handler
+   above exists by now, and because a script that threw before this line is a page that cannot take them. Until main hears it, a
+   send waits instead of being typed into nothing, and a spawn waits instead of being logged as opened. */
+try { window.glassShell.viewReady(); } catch { /* an older preload: the bus waits, then dead-letters with the reason */ }
 
 /* Esc stops the reply in front of you from anywhere in the window (0.14.0 round): the chat's own listener only hears it while
    the focus is inside the chat, and a click on a tab, a chip or the panel moved it out. Runs last, and only when nothing

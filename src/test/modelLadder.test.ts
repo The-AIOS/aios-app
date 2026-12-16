@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { frameworkLadder, modelLabel, mergeLadder, ladderAfterRefresh } from '../core/modelLadder';
-import { bashLookup } from '../core/bashResolve';
+import { bashLookup } from '@the-aios/surface-core/bashResolve';
 
 test('the framework v0.8.21 ladder (real resolve-tier --list output) gives the current family, Fable 5.2 included', () => {
   const list = fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.21.txt', 'utf8');

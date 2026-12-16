@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
+  /** The terminals main still runs, for a page that came back after its process died (main/viewRecovery.ts). */
+  ptyLive: (): Promise<Array<{ id: number; pid: number; name: string; cmd: string; cwd: string; modes: string; tail: string }>> => ipcRenderer.invoke('pty:live'),
   onPtyData: (cb: (m: { id: number; data: string }) => void) => ipcRenderer.on('pty:data', (_e, m) => cb(m)),
   onPtyExit: (cb: (m: { id: number; exitCode: number }) => void) => ipcRenderer.on('pty:exit', (_e, m) => cb(m)),
   // panel bridge: panel iframe ⇄ main PanelHost
@@ -107,6 +109,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   onPanelPost: (cb: (msg: unknown) => void) => ipcRenderer.on('panel:post', (_e, m) => cb(m)),
   // shell intents: main → renderer (open terminals, files, ask modal, toasts)
   onIntent: (cb: (m: { kind: string; [k: string]: unknown }) => void) => ipcRenderer.on('shell:intent', (_e, m) => cb(m)),
+  /** The page's script ran to the end, so its intent handler exists: the bus may hand it requests (main/viewHealth). */
+  viewReady: (): void => ipcRenderer.send('shell:viewReady'),
   /** The tab groups, for the menu bar icon's menu (macOS): [{ name, color, members: session names }]. */
   menuBarGroups: (groups: unknown): void => ipcRenderer.send('menuBar:groups', groups),
   /* Ask panel destinations (a live session, an agent) — the same inbox request the quick bar writes. */
@@ -294,5 +298,10 @@ contextBridge.exposeInMainWorld('glassShell', {
   fsUnwatchFile: (p: string): Promise<void> => ipcRenderer.invoke('fs:unwatchFile', p),
   fsUnwatchAll: (): Promise<void> => ipcRenderer.invoke('fs:unwatchAll'),
   onFileChanged: (cb: (m: { path: string }) => void) => ipcRenderer.on('shell:fileChanged', (_e, m) => cb(m)),
+  /* Contract 5: a local image in a note a SESSION opened, as the checked file's bytes, or null when
+     a request for it would not pass the note's own checks. */
+  busImageBytes: (p: string): Promise<{ bytes: Uint8Array; type: string } | null> => ipcRenderer.invoke('bus:imageBytes', p),
+  /** Contract 5: before "Open to edit", main checks the real file is still the one shown; null if not. */
+  busRecheckSnapshot: (token: string): Promise<{ real: string } | { reason: 'old' | 'changed' }> => ipcRenderer.invoke('bus:recheckSnapshot', token),
   onRootsChanged: (cb: (m: { framework: string; vault: string }) => void) => ipcRenderer.on('shell:rootsChanged', (_e, m) => cb(m)),
 });

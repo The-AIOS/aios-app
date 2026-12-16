@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as aios from './aios';
+import { turnState, type TurnState } from '../core/turnGate';
 
 /** Where a session's transcript lives, or undefined when it does not exist (yet). */
 export function transcriptPath(sessionId: string): string | undefined {
@@ -116,4 +117,37 @@ export class SubagentsSince {
     }
     return out;
   }
+}
+
+/** How much of a transcript's end `turnStateOf` reads, step by step, until a record decides: a tail of tool output or
+ *  request blobs can hold no decisive record, and reading further back costs nothing when the first step decides. */
+export const TURN_TAIL_STEPS = [256 * 1024, 1024 * 1024, 4 * 1024 * 1024];
+const turnCache = new Map<string, { size: number; mtimeMs: number; state: TurnState }>();
+
+/**
+ * Whether the session's main turn is running (core/turnGate turnState), from the END of its transcript only: never
+ * the whole file, and not read again until the file changes. 'unknown' when there is no transcript, it cannot be
+ * read, or its last TURN_TAIL_STEPS bytes hold nothing decisive; callers treat that as a running turn.
+ */
+export function turnStateOf(sessionId: string): TurnState {
+  const f = transcriptPath(sessionId);
+  if (!f) return 'unknown';
+  try {
+    const st = fs.statSync(f);
+    const hit = turnCache.get(f);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.state;
+    let state: TurnState = 'unknown';
+    for (const want of TURN_TAIL_STEPS) {
+      const len = Math.min(want, st.size);
+      const buf = Buffer.alloc(len);
+      const fd = fs.openSync(f, 'r');
+      try { fs.readSync(fd, buf, 0, len, st.size - len); } finally { fs.closeSync(fd); }
+      const lines = buf.toString('utf8').split('\n');
+      state = turnState(len < st.size ? lines.slice(1) : lines);   // a window that starts mid-file starts mid-line
+      if (state !== 'unknown' || len === st.size) break;
+    }
+    turnCache.set(f, { size: st.size, mtimeMs: st.mtimeMs, state });
+    if (turnCache.size > 64) turnCache.delete(turnCache.keys().next().value as string);
+    return state;
+  } catch { return 'unknown'; }
 }
