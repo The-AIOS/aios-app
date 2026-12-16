@@ -5430,6 +5430,7 @@ function pushPtyGeom(id, p) {
   if (!p.term) return false;
   const g = p.term.cols + 'x' + p.term.rows;
   if (g === p.lastGeom) return false;
+  (window.__geom = window.__geom || []).push({ id, from: p.lastGeom || null, to: g, at: Math.round(performance.now()), shown: p.el ? p.el.offsetParent !== null : null, by: (new Error().stack || '').split('\n').slice(2, 6).map((l) => l.trim().replace(/^at /, '').replace(/ \(.*app\.js:(\d+):\d+\)/, '@$1')).join(' < ') });
   p.lastGeom = g;
   window.glassShell.ptyResize(id, p.term.cols, p.term.rows);
   return true;
@@ -6590,7 +6591,9 @@ function mountLivePane(m, s, o, u) {
      printed: the tab shows the program's own screen at once, before the repaint below. */
   if (m.modes) term.write(m.modes);
   if (m.tail) term.write(m.tail);
+  (window.__geom = window.__geom || []).push({ id, mount: term.cols + 'x' + term.rows, at: Math.round(performance.now()) });
   fit.fit();
+  (window.__geom = window.__geom || []).push({ id, afterFit: term.cols + 'x' + term.rows, shown: el.offsetParent !== null, at: Math.round(performance.now()) });
   ensureTermRoom(id, p);
   pushPtyGeom(id, p);
   wireTermPane(id, p, { el, twrap, cwd: p.cwd });

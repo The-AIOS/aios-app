@@ -111,11 +111,13 @@ test('after the recovery the width nudge reaches a full-screen program and a cla
     const count = async (p: Cdp, id: number, mark: string): Promise<number> => ((await p.eval<string>(textOf(id))).match(new RegExp(`winch-${mark}`, 'g')) || []).length;
     await new Promise((r) => setTimeout(r, 500));
     const before = await count(page, normal, 'normal');
+    console.log('DIAG5 before', JSON.stringify(await page.eval<unknown>(`[${normal}, ${full}, ${claude}].map((id) => { const p = panes.get(id); return [id, p.name, p.term.cols + 'x' + p.term.rows, p.lastGeom, p.el.offsetParent !== null]; })`)), 'geomlog-before', JSON.stringify(await page.eval<unknown>('window.__geom || []')));
     page.crash();
     const back = await backAfterCrash(app, [normal, full, claude]);
     await waitFor('the full-screen program to be resized', async () => ((await count(back, full, 'full')) > 0 ? true : undefined), 10_000);
     await waitFor('the claude session to be resized', async () => ((await count(back, claude, 'claude')) > 0 ? true : undefined), 10_000);
     await new Promise((r) => setTimeout(r, 1_000));   // the nudge is done for every tab by now (50 ms, then 150 ms)
+    console.log('DIAG5 after', JSON.stringify({ ids: { normal, full, claude }, before, now: await count(back, normal, 'normal'), live: await back.eval<unknown>('window.glassShell.ptyLive().then((l) => l.map((m) => [m.id, m.name, JSON.stringify(m.modes)]))'), panes: await back.eval<unknown>(`[${normal}, ${full}, ${claude}].map((id) => { const p = panes.get(id); return [id, p.name, p.term.cols + 'x' + p.term.rows, p.lastGeom, p.el.offsetParent !== null, p.isSession]; })`), geom: await back.eval<unknown>('window.__geom || []') }));
     assert.equal(await count(back, normal, 'normal'), before, 'a program on the normal screen, not a claude session, was resized by the recovery');
     back.close();
   } finally { await app.stop(); fs.rmSync(fake, { recursive: true, force: true }); }
