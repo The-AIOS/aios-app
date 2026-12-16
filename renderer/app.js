@@ -6590,7 +6590,12 @@ function mountLivePane(m, s, o, u) {
      printed: the tab shows the program's own screen at once, before the repaint below. */
   if (m.modes) term.write(m.modes);
   if (m.tail) term.write(m.tail);
+  window.__diag = window.__diag || {}; window.__diag[id] = [];
+  const diagSnap = (tag) => window.__diag[id].push(tag + ' ' + (() => { const b = term.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return term.cols + 'x' + term.rows + ' ' + out.join('\\n').replace(/(\\n)+$/, ''); })());
+  term.write('', () => diagSnap('after-replay@' + term.cols));
   fit.fit();
+  term.write('', () => diagSnap('after-fit'));
+  [60, 160, 260, 400, 800, 1500].forEach((ms) => setTimeout(() => diagSnap('t+' + ms), ms));
   ensureTermRoom(id, p);
   pushPtyGeom(id, p);
   wireTermPane(id, p, { el, twrap, cwd: p.cwd });

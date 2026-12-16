@@ -65,6 +65,7 @@ test('the page comes back after its process dies, every terminal still running a
         if (now !== last) { console.log('DIAG t+' + (Date.now() - t0) + 'ms', now); last = now; }
         await new Promise((r) => setTimeout(r, 75));
       }
+      console.log('DIAG mount-log', JSON.stringify(await back.eval<unknown>(`(window.__diag || {})[${ids[0]}]`).catch((e) => 'ERR ' + e)));
       const live = await back.eval<unknown>('window.glassShell.ptyLive()').catch((e) => 'ERR ' + e);
       console.log('DIAG main-tail', JSON.stringify(live));
     }
