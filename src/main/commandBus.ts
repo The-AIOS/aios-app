@@ -1019,11 +1019,11 @@ async function runSend(
         }
         if (step.do === 'hold') {
           if (step.why === 'background' && !heldForBackground) { heldForBackground = true; log(`holding a message for '${req.name}': it is idle at its prompt with background agents running`); }
-          noteHold(step.why, holdText(step.why, req.name));
+          noteHold(step.why, holdText(step.why, req.name, step.why === 'background' ? writtenName(path.basename(heldPath)) : ''));
           await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
           continue;
         }
-        if (!typedPastBackground) { typedPastBackground = true; log(`send → '${req.name}': its turn is idle with background agents running; typing it now, as the sender asked (deliver: ${DELIVER_WHEN_TURN_IDLE})`); }
+        if (!typedPastBackground) { typedPastBackground = true; log(`send → '${req.name}': its turn is idle with background agents running; it does not wait for them, as the sender asked (deliver: ${DELIVER_WHEN_TURN_IDLE})`); }
         typeIntoIdleTurn = true;
       } else {
         noteHold('status', holdText('status', req.name, decision.reason, target?.status ?? ''));
