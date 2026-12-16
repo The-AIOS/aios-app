@@ -1272,7 +1272,7 @@
   "whatsnew.h3": "The window comes back",
   "whatsnew.b3": "If the window's page stops, after a crash or because something outside the App ended it, it comes back by itself and your terminals keep running. Messages and new sessions wait for it instead of going nowhere.",
   "whatsnew.h4": "One set of rules for the App and Glass",
-  "whatsnew.b4": "This App pairs with framework v0.8.25 and AIOS Glass 0.6.0, and both now decide what the spawn inbox does with the same code. A request is never carried out twice, a name two sessions share is refused and both are named, and on a Mac or Linux a kill also ends the helpers the session started.",
+  "whatsnew.b4": "This App pairs with framework v0.8.25 and AIOS Glass 0.6.0, and both now decide what the spawn inbox does with the same code. A request is never carried out twice, a name two sessions share is refused and both are named, and on a Mac or Linux a kill ends the session together with the tools and servers it is running; something it deliberately set running in the background keeps running.",
   "whatsnew.more": "Full release notes on GitHub →",
   "star.ask": "The AIOS App is free and open source. If it has been useful, a star helps other people find it.",
   "star.yes": "Star it on GitHub",

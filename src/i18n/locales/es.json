@@ -1272,7 +1272,7 @@
   "whatsnew.h3": "La ventana vuelve",
   "whatsnew.b3": "Si la página de la ventana se detiene, por un fallo o porque algo fuera de la App la cerró, vuelve sola y tus terminales siguen corriendo. Los mensajes y las sesiones nuevas la esperan en lugar de perderse.",
   "whatsnew.h4": "Las mismas reglas para la App y Glass",
-  "whatsnew.b4": "Esta App va con el framework v0.8.25 y AIOS Glass 0.6.0, y las dos deciden ahora con el mismo código qué hace el spawn inbox. Una solicitud nunca se ejecuta dos veces, un nombre que comparten dos sesiones se rechaza nombrando a ambas, y en un Mac o en Linux un kill termina también los procesos auxiliares que inició la sesión.",
+  "whatsnew.b4": "Esta App va con el framework v0.8.25 y AIOS Glass 0.6.0, y las dos deciden ahora con el mismo código qué hace el spawn inbox. Una solicitud nunca se ejecuta dos veces, un nombre que comparten dos sesiones se rechaza nombrando a ambas, y en un Mac o en Linux un kill termina la sesión junto con las herramientas y los servidores que tiene en marcha; lo que dejó corriendo a propósito en segundo plano sigue corriendo.",
   "whatsnew.more": "Notas completas en GitHub →",
   "star.ask": "La AIOS App es gratuita y de código abierto. Si te ha sido útil, una estrella ayuda a que otras personas la encuentren.",
   "star.yes": "Darle una estrella en GitHub",
