@@ -90,6 +90,16 @@ test('the page mounts the running terminals before the launch offer, and the off
   assert.match(mount, /if \(m\.modes\) term\.write\(m\.modes\);\s*if \(m\.tail\) term\.write\(m\.tail\);/);
 });
 
+test('a page that came back reopens every saved tab but the terminals: files, App pages and browser tabs (0.20.0 hand test, A8)', () => {
+  /* The filter kept only 'view' (files), written before #317 saved 'page' and 'browser' too: after a crash Settings, the
+     Marketplace and browser tabs were gone although the snapshot held them. Plain terminals stay out: they are mounted live. */
+  const adopt = /async function adoptLivePtys\(\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '';
+  assert.match(adopt, /await restoreOthers\(\{ \.\.\.saved, others: others\.filter\(\(o\) => o && o\.kind !== 'term'\) \}\);/);
+  assert.doesNotMatch(adopt, /o\.kind === 'view'\) \}\)/, 'not files only');
+  const restore = /async function restoreOthers\(saved\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '';
+  for (const k of ['view', 'page', 'browser']) assert.match(restore, new RegExp(`o\\.kind === '${k}'`), `restoreOthers reopens '${k}'`);
+});
+
 test('a closed output never becomes an error dialog, and a test instance can neither show one nor outlive its test', () => {
   assert.match(main, /for \(const out of \[process\.stdout, process\.stderr\]\) out\?\.on\?\.\('error'/);
   const e2e = main.slice(main.indexOf('if (E2E_HIDDEN) {'), main.indexOf('if (E2E_HIDDEN) {') + 1400);

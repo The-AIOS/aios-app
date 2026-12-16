@@ -6543,11 +6543,12 @@ async function adoptLivePtys() {
       try { mountLivePane(m, s, o, u); } catch (e) { console.error('[recover] could not mount terminal', m.id, e); }
     }
     /* What the last page had that was not a running terminal: a session that was only a placeholder comes back as one
-       (no process, as before), and the file tabs reopen. */
+       (no process, as before), and every saved tab that is not a terminal reopens: files, the App's own pages and browser
+       tabs (#317's kinds), as a restart reopens them. Only the plain terminals are left out: they came back live above. */
     const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
     for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
   } finally { tgPruneHold--; }
-  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind === 'view') });
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
   tgRepaint();
   const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
   setActive(back ? back[0] : live[0].id);
