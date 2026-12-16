@@ -12,6 +12,9 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
+import { prepareRoots, decideOpen } from '@the-aios/surface-core/openRequest';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
 const app = fs.readFileSync('renderer/app.js', 'utf8');
@@ -40,6 +43,7 @@ test('runOpen decides with the shared module, on the framework root only, prepar
   assert.match(runOpen, /decideOpen\(\{ body, seenAgoMs: seen\.seenAgoMs, presentAtStart: seen\.atStart, nowMs: now, roots: openRoots,/);
   const prep = between(bus, 'function prepareOpenRoots(', '\n}');
   assert.match(prep, /prepareRoots\(\[fw\], os\.homedir\(\)\)/, 'one root: the framework root');
+  assert.match(prep, /const fw = aios\.frameworkRoot\(\) \? aios\.frameworkTarget\(\) : undefined;/, 'the root as written (~/aios), resolved by prepareRoots itself, not frameworkRoot()\'s realpath');
   assert.doesNotMatch(prep, /workspaceFolders|dropped|grant/i, 'workspace folders and dropped files are not roots for an agent (their lists are session-writable)');
   assert.match(prep, /without vault\/ and plugins\/aios\/\); it is read when the App starts, so restart it/, 'the dead letter says why, and that a restart re-reads it');
   const init = between(bus, 'export function initCommandBus(', '\n}');
@@ -169,4 +173,28 @@ test('in front unless the operator is typing; behind, the tab is marked and a no
 
 test('the read gate lives in the shared package, and the App re-exports it unchanged', () => {
   assert.match(fs.readFileSync('src/main/preview.ts', 'utf8'), /from '@the-aios\/surface-core\/readClass'/);
+});
+
+test('a framework reached through a link (~/aios -> the real folder) opens by either spelling, from the root as written', () => {
+  /* 0.20.0 hand test, A6: the App handed prepareRoots frameworkRoot()'s realpath, so the written and the real form were
+     the same folder and every path a session gave through ~/aios was refused as "not available". */
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-open-root-')));
+  const real = path.join(t, 'obsidian');
+  fs.mkdirSync(path.join(real, 'vault', 'notes'), { recursive: true });
+  fs.mkdirSync(path.join(real, 'plugins', 'aios'), { recursive: true });
+  fs.writeFileSync(path.join(real, 'vault', 'notes', 'a.md'), '# a\n');
+  const link = path.join(t, 'aios');
+  fs.symlinkSync(real, link);
+  try {
+    const ask = (roots: ReturnType<typeof prepareRoots>, p: string) =>
+      decideOpen({ body: { action: 'open', name: 'show-test', path: p }, seenAgoMs: 0, presentAtStart: false, nowMs: Date.now(), roots, decided: [] }).do;
+    const viaLink = path.join(link, 'vault', 'notes', 'a.md');
+    const viaReal = path.join(real, 'vault', 'notes', 'a.md');
+    const written = prepareRoots([link], os.homedir());
+    assert.equal(ask(written, viaLink), 'open', 'the root as written: a path through the link opens');
+    assert.equal(ask(written, viaReal), 'open', 'and so does the real path');
+    const resolved = prepareRoots([real], os.homedir());
+    assert.equal(ask(resolved, viaReal), 'open');
+    assert.equal(ask(resolved, viaLink), 'refuse', 'the resolved root alone refuses the link spelling: why the App passes the written one');
+  } finally { fs.rmSync(t, { recursive: true, force: true }); }
 });

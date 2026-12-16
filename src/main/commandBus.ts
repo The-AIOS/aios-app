@@ -1498,7 +1498,11 @@ let decidedOpens: DecidedOpen[] = [];
 let openRoots: PreparedRoot[] = [];
 let openOff = '';
 function prepareOpenRoots(): void {
-  const fw = aios.frameworkRoot();
+  /* The root AS WRITTEN (the configured folder, ~/aios by default), not frameworkRoot()'s realpath: prepareRoots keeps
+     both the written and the resolved form, so a path a session gives through ~/aios (a link to wherever the folder
+     really is) and the same path through its real folder both pass. Handing it the resolved form made the two forms
+     equal, and every ~/aios path was refused as "not available" (0.20.0 hand test, A6). */
+  const fw = aios.frameworkRoot() ? aios.frameworkTarget() : undefined;
   openRoots = fw ? prepareRoots([fw], os.homedir()) : [];
   /* prepareRoots already drops a root without vault/ and plugins/aios/. Read once, when the bus starts. */
   openOff = !openRoots.length ? 'there is no usable framework root (missing, the home folder, inside a hidden folder, or without vault/ and plugins/aios/); it is read when the App starts, so restart it after setting the AIOS folder' : '';
