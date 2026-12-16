@@ -129,7 +129,7 @@ export function holdText(why: HoldWhy, name: string, detail = '', status = ''): 
   switch (why) {
     case 'turn': return `'${name}' is in the middle of a turn; this message is typed at its next idle (up to 24 h).`;
     case 'busy': return `'${name}' is busy and its transcript does not show whether a turn is running, so this message waits as for a turn (up to 24 h).`;
-    case 'background': return `'${name}' is idle at its prompt but has background agents running; this message waits for them up to ${cap} in all, then is dead-lettered. Send with "deliver":"when-turn-idle" to have it typed while they run.`;
+    case 'background': return `'${name}' is idle at its prompt but has background agents running; this message waits for them up to ${cap} in all, then is dead-lettered. To have it typed while they run, send it again from the same sender with "deliver":"when-turn-idle" and "replaces":"${detail || '<this file>'}": a new message without "replaces" waits behind this one, since messages to one session go out oldest first.`;
     case 'status': return `${detail}${status.trim().toLowerCase() === 'waiting' ? ' (a dialog or a prompt is open in it, and someone has to answer it at that terminal)' : ''}; this message waits until it can be typed (up to 24 h).`;
     case 'queue': return `behind an older message to '${name}' (${detail}); messages to one session go out oldest first.`;
     case 'subagents': return `'${name}' has background subagents running; this message waits for them up to ${cap}, then is dead-lettered.`;

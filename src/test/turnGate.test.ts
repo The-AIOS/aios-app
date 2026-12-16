@@ -183,6 +183,15 @@ test('each hold reason names the session and what happens next', () => {
   assert.match(holdText('background', 'lead'), /idle at its prompt but has background agents running/);
   assert.match(holdText('background', 'lead'), /60 min/);
   assert.match(holdText('background', 'lead'), /"deliver":"when-turn-idle"/);
+  /* 0.20.0 hand test, A9: the text said only "send with deliver:when-turn-idle", and a new send that way waited behind
+     this one (oldest first, another sender cannot replace). It now names the one way that works: the same sender, with
+     "replaces" naming this message's file. */
+  assert.match(holdText('background', 'lead', 'a9-1.json'), /send it again from the same sender with "deliver":"when-turn-idle" and "replaces":"a9-1\.json"/);
+  assert.match(holdText('background', 'lead', 'a9-1.json'), /without "replaces" waits behind this one/);
+  assert.match(holdText('background', 'lead'), /"replaces":"<this file>"/, 'no name known: says what to put there');
+  const bus = require('node:fs').readFileSync('src/main/commandBus.ts', 'utf8') as string;
+  assert.match(bus, /holdText\(step\.why, req\.name, step\.why === 'background' \? writtenName\(path\.basename\(heldPath\)\) : ''\)/, 'the App passes the file name the sender wrote');
+  assert.doesNotMatch(bus, /typing it now, as the sender asked/, 'the log does not claim a type that the queue may still hold back');
   assert.match(holdText('status', 'lead', "'lead' is waiting"), /'lead' is waiting/);
   assert.match(holdText('status', 'lead', "'lead' is waiting", 'waiting'), /dialog or a prompt/);
   assert.match(holdText('queue', 'lead', 'a.json.holding'), /behind an older message to 'lead' \(a\.json\.holding\)/);
