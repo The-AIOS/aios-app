@@ -6604,6 +6604,7 @@ function mountLivePane(m, s, o, u) {
      resize. A plain shell just redraws its prompt. */
   setTimeout(() => {
     if (panes.get(id) !== p || p.exited || term.cols < 2) return;
+    if (p.plainShell && term.buffer.active.type === 'normal') return;
     term.resize(term.cols - 1, term.rows);
     setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
   }, 50);
