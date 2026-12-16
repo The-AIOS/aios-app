@@ -6602,7 +6602,6 @@ function mountLivePane(m, s, o, u) {
   const fullScreen = /\x1b\[\?(1049|1047|47)h/.test(m.modes || '');
   setTimeout(() => {
     if (panes.get(id) !== p || p.exited || term.cols < 2) return;
-    if (!fullScreen && !p.isSession) return;
     term.resize(term.cols - 1, term.rows);
     setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
   }, 50);
