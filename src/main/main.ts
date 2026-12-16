@@ -522,9 +522,10 @@ ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on:
 });
 ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
 /* The terminals still running, for a page that starts while main holds some: one that came back after its process died
-   (main/viewRecovery.ts). Each with what it was opened as and the last output it printed, so the new tab shows something
-   before the program repaints. Empty at a normal launch and after a Reload, which ends the terminals first. */
-ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '' })));
+   (main/viewRecovery.ts). Each with what it was opened as, the last output it printed, so the new tab shows something
+   before the program repaints, and its size, so the new tab starts at it. Empty at a normal launch and after a Reload,
+   which ends the terminals first. */
+ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '', cols: p.cols, rows: p.rows })));
 
 /* ── CHAT SKIN ───────────────────────────────────────────────────────────────────────────────────
    The chat view is a SKIN over a terminal pane, not a second session. The pty and the `claude`

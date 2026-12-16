@@ -11,6 +11,9 @@
  * failure.
  */
 import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { electronBinary, launchApp, waitFor, type App, type Cdp } from './appHarness';
 
@@ -22,10 +25,10 @@ const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 const textOf = (id: number): string => `(() => { const p = panes.get(${id}); if (!p || !p.term) return ''; const b = p.term.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\\n'); })()`;
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-async function openTerminals(page: Cdp): Promise<{ ids: number[]; pids: number[] }> {
+async function openTerminals(page: Cdp, names = ['uno', 'dos']): Promise<{ ids: number[]; pids: number[] }> {
   await waitFor('the page to finish its script', () => page.eval<boolean>('window.__workbenchOk === true && typeof createPane === "function"').catch(() => false), 30_000);
   const ids: number[] = [];
-  for (const name of ['uno', 'dos']) ids.push(await page.eval<number>(`createPane({ name: '${name}' })`));
+  for (const name of names) ids.push(await page.eval<number>(`createPane({ name: '${name}' })`));
   const busy = await page.eval<Record<string, { shell: number }>>(`window.glassShell.ptyBusy(${JSON.stringify(ids)})`);
   return { ids, pids: ids.map((id) => busy[id].shell) };
 }
@@ -54,6 +57,10 @@ test('the page comes back after its process dies, every terminal still running a
   try {
     const page = await app.page();
     const { ids, pids } = await openTerminals(page);
+    /* A prompt wider than the tab, so it wraps on every runner (CI's long host name did this on some): the shell at that
+       prompt must still show its last output after the recovery. */
+    const cols = await page.eval<number>(`panes.get(${ids[0]}).term.cols`);
+    await typeAndSee(page, ids[0], `PS1='${'p'.repeat(cols + 12)}$ '; echo ps1-$((40+1))`, 'ps1-41');
     await typeAndSee(page, ids[0], 'echo antes-$((40+2))', 'antes-42');
     page.crash();
     const back = await backAfterCrash(app, ids);
@@ -78,6 +85,46 @@ test('the page comes back after its process dies, every terminal still running a
     assert.match(line, /nothing to close/, `the page that came back did not answer the bus: ${line}`);
     back.close();
   } finally { await app.stop(); }
+});
+
+test('after the recovery the width nudge reaches a full-screen program and a claude session, and no other program on the normal screen', { skip, timeout: 240_000 }, async () => {
+  assert.ok(bin, `strict mode, but ${why}`);
+  /* Each program says when its size changes (a WINCH trap), so the nudge (one column narrower, then fitted back) is seen
+     arriving or not. Each is a script, the foreground job of its tab, so the signal reaches it (an interactive shell's
+     own loop would not get it: each sleep it runs is the foreground job). The claude session is a stand-in named claude,
+     put first on PATH in its own command line (the login profile rebuilds PATH, and a real claude must never start
+     here): the App knows a session by the word claude in its command. */
+  const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-e2e-bin-'));
+  const loop = (mark: string, pre = ''): string => `#!/bin/sh\n${pre}trap 'echo winch-${mark}' WINCH\necho ${mark}-listo\nwhile :; do sleep 0.2; done\n`;
+  fs.writeFileSync(path.join(fake, 'claude'), loop('claude'), { mode: 0o755 });
+  fs.writeFileSync(path.join(fake, 'normal.sh'), loop('normal'), { mode: 0o755 });
+  fs.writeFileSync(path.join(fake, 'full.sh'), loop('full', "printf '\\033[?1049h'\n"), { mode: 0o755 });
+  const app = launchApp(bin!, { maxLifeMs: 230_000 });
+  try {
+    const page = await app.page();
+    const { ids } = await openTerminals(page, ['normal', 'full']);
+    const [normal, full] = ids;
+    const claude = await page.eval<number>(`createPane({ name: 'sesion', cmd: ${JSON.stringify(`PATH='${fake}':$PATH claude`)}, bypassReady: true })`);
+    await waitFor('the claude stand-in to start', async () => (await page.eval<string>(textOf(claude))).includes('claude-listo'), 15_000);
+    await typeAndSee(page, normal, `sh '${fake}/normal.sh'`, 'normal-listo');
+    await typeAndSee(page, full, `sh '${fake}/full.sh'`, 'full-listo');
+    const count = async (p: Cdp, id: number, mark: string): Promise<number> => ((await p.eval<string>(textOf(id))).match(new RegExp(`winch-${mark}`, 'g')) || []).length;
+    /* The page can still resize its tabs while it settles (a row, a few seconds in): the count before the crash is read
+       once it has held for a second, so only what the recovery does is compared. */
+    let before = await count(page, normal, 'normal');
+    for (let still = 0; still < 4;) {
+      await new Promise((r) => setTimeout(r, 250));
+      const n = await count(page, normal, 'normal');
+      still = n === before ? still + 1 : 0; before = n;
+    }
+    page.crash();
+    const back = await backAfterCrash(app, [normal, full, claude]);
+    await waitFor('the full-screen program to be resized', async () => ((await count(back, full, 'full')) > 0 ? true : undefined), 10_000);
+    await waitFor('the claude session to be resized', async () => ((await count(back, claude, 'claude')) > 0 ? true : undefined), 10_000);
+    await new Promise((r) => setTimeout(r, 1_000));   // the nudge is done for every tab by now (50 ms, then 150 ms)
+    assert.equal(await count(back, normal, 'normal'), before, 'a program on the normal screen, not a claude session, was resized by the recovery');
+    back.close();
+  } finally { await app.stop(); fs.rmSync(fake, { recursive: true, force: true }); }
 });
 
 test('a page that keeps dying stops being reloaded after three tries in a minute, and the terminals keep running', { skip, timeout: 240_000 }, async () => {
