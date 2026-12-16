@@ -55,8 +55,19 @@ test('the page comes back after its process dies, every terminal still running a
     const page = await app.page();
     const { ids, pids } = await openTerminals(page);
     await typeAndSee(page, ids[0], 'echo antes-$((40+2))', 'antes-42');
+    console.log('DIAG host', require('node:os').hostname(), 'before', JSON.stringify(await page.eval<string>(textOf(ids[0]))));
+    console.log('DIAG geo-before', await page.eval<string>(`(() => { const p = panes.get(${ids[0]}); return p.term.cols + 'x' + p.term.rows; })()`));
     page.crash();
     const back = await backAfterCrash(app, ids);
+    { const t0 = Date.now(); let last = '';
+      for (let i = 0; i < 40; i++) {
+        const now = await back.eval<string>(`(() => { const p = panes.get(${ids[0]}); const b = p.term.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return p.term.cols + 'x' + p.term.rows + ' y=' + b.cursorY + ' ' + JSON.stringify(out.join('\\n').replace(/(\\n)+$/, '')); })()`).catch((e) => 'ERR ' + e);
+        if (now !== last) { console.log('DIAG t+' + (Date.now() - t0) + 'ms', now); last = now; }
+        await new Promise((r) => setTimeout(r, 75));
+      }
+      const live = await back.eval<unknown>('window.glassShell.ptyLive()').catch((e) => 'ERR ' + e);
+      console.log('DIAG main-tail', JSON.stringify(live));
+    }
     /* the same processes, never restarted */
     for (const pid of pids) assert.ok(alive(pid), `shell ${pid} was ended by the recovery`);
     const busy = await back.eval<Record<string, { shell: number }>>(`window.glassShell.ptyBusy(${JSON.stringify(ids)})`);
