@@ -6419,11 +6419,10 @@ async function restoreOthers(saved) {
         id = openBrowserPane(url, String(o.name || '').slice(0, 80) || url.replace(/^https?:\/\//, '').split('/')[0], { background: true });
       } else if (o && o.kind === 'page' && restorablePage(o.path)) {
         /* #317: the App's own page, through the opener the menu uses; the focus stays where it was. */
-        const snap = snapshotFocus();
-        restorablePage(o.path)();
+        toolTabsBehind++;
+        try { restorablePage(o.path)(); } finally { toolTabsBehind--; }
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
-        restoreFocus(snap, id);
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
@@ -6543,14 +6542,21 @@ async function adoptLivePtys() {
       try { mountLivePane(m, s, o, u); } catch (e) { console.error('[recover] could not mount terminal', m.id, e); }
     }
     /* What the last page had that was not a running terminal: a session that was only a placeholder comes back as one
-       (no process, as before), and the file tabs reopen. */
+       (no process, as before), and every saved tab that is not a terminal reopens: files, the App's own pages and browser
+       tabs (#317's kinds), as a restart reopens them. Only the plain terminals are left out: they came back live above. */
     const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
     for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
   } finally { tgPruneHold--; }
-  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind === 'view') });
-  tgRepaint();
+  /* The terminal goes to the front BEFORE the other tabs come back. Each restored page opens through its menu opener,
+     which takes the front, and hands it back to what snapshotFocus() saw; with nothing in front yet the page kept it,
+     the terminal was fitted while hidden, and the extra resize made the shell redraw a wrapped prompt over the output
+     from before the crash (CI's long host name, #359). */
   const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
-  setActive(back ? back[0] : live[0].id);
+  const front = back ? back[0] : live[0].id;
+  setActive(front);
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  tgRepaint();
+  if (panes.has(front)) setActive(front);
   persistSessions();
   toast(t('recover.done', { n: String(live.length) }));
   return true;
@@ -13958,6 +13964,10 @@ const TOOL_TAB_ICONS = {
   '::designer': 'design',
 };
 
+/* While above zero, a tool tab opens BEHIND: placed, never brought to the front. restoreOthers sets it, so a page coming
+   back (#317) never takes the front from the terminal being fitted: on recovery that extra resize made the shell redraw a
+   wrapped prompt over the output from before the crash (#359, CI's macOS smoke). */
+let toolTabsBehind = 0;
 function openToolTab(key, titleText, build, opts) {
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === key) {
@@ -13973,7 +13983,7 @@ function openToolTab(key, titleText, build, opts) {
           void Promise.resolve(build(body, pane.el.querySelector('.vhead'))).then(() => { body.scrollTop = keep; });
         }
       }
-      setActive(id);
+      if (!toolTabsBehind) setActive(id);
       return;
     }
   }
@@ -14038,7 +14048,7 @@ function openToolTab(key, titleText, build, opts) {
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
   homePane(id, paneObj, { fresh: true });
   build(body, head);
-  setActive(id);
+  if (!toolTabsBehind) setActive(id);
   /* A page a restart brings back (#317) is saved the moment it opens. setActive saves only for a session, and a quit
      writes only a save already pending, so a page opened after the last save was lost (0.18.3 hand test, A3). */
   if (restorablePage(key)) persistSessions();
