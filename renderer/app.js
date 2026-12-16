@@ -6586,11 +6586,17 @@ function mountLivePane(m, s, o, u) {
   el.append(twrap);
   term.open(twrap);
   termDisplay(p, term);
+  /* The tab starts at the size its program already has (main's pty), so mounting it resizes nothing: a resize makes a
+     shell at its prompt redraw it, over the last output when the prompt is wider than the tab. While the page is still
+     mounting its tabs the layout is not final (a fit here gave a row more than the settled one), so the fit is left to
+     the pane's ResizeObserver, on the next frame, which resizes the pty only if the settled size differs. */
+  const sized = Number.isInteger(m.cols) && Number.isInteger(m.rows) && m.cols > 1 && m.rows > 1;
+  if (sized) { term.resize(m.cols, m.rows); p.lastGeom = m.cols + 'x' + m.rows; }
   /* The modes the program turned on at its start (alternate screen, mouse, bracketed paste), then the last output it
      printed: the tab shows the program's own screen at once, before the repaint below. */
   if (m.modes) term.write(m.modes);
   if (m.tail) term.write(m.tail);
-  fit.fit();
+  if (!sized) fit.fit();
   ensureTermRoom(id, p);
   pushPtyGeom(id, p);
   wireTermPane(id, p, { el, twrap, cwd: p.cwd });

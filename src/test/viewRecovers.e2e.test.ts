@@ -109,8 +109,14 @@ test('after the recovery the width nudge reaches a full-screen program and a cla
     await typeAndSee(page, normal, `sh '${fake}/normal.sh'`, 'normal-listo');
     await typeAndSee(page, full, `sh '${fake}/full.sh'`, 'full-listo');
     const count = async (p: Cdp, id: number, mark: string): Promise<number> => ((await p.eval<string>(textOf(id))).match(new RegExp(`winch-${mark}`, 'g')) || []).length;
-    await new Promise((r) => setTimeout(r, 500));
-    const before = await count(page, normal, 'normal');
+    /* The page can still resize its tabs while it settles (a row, a few seconds in): the count before the crash is read
+       once it has held for a second, so only what the recovery does is compared. */
+    let before = await count(page, normal, 'normal');
+    for (let still = 0; still < 4;) {
+      await new Promise((r) => setTimeout(r, 250));
+      const n = await count(page, normal, 'normal');
+      still = n === before ? still + 1 : 0; before = n;
+    }
     page.crash();
     const back = await backAfterCrash(app, [normal, full, claude]);
     await waitFor('the full-screen program to be resized', async () => ((await count(back, full, 'full')) > 0 ? true : undefined), 10_000);

@@ -92,6 +92,11 @@ test('the page mounts the running terminals before the launch offer, and the off
      as its tail shows it, since a prompt wider than the tab redraws over the last output on a width change */
   assert.match(mount, /const fullScreen = \/\\x1b\\\[\\\?\(1049\|1047\|47\)h\/\.test\(m\.modes \|\| ''\);/);
   assert.match(mount, /if \(!fullScreen && !p\.isSession\) return;\s*term\.resize\(term\.cols - 1, term\.rows\);/);
+  /* and the tab starts at the pty's own size, with no fit at mount: mounting resizes nothing (a fit there, before the
+     layout is final, gave a row more and resized the pty twice) */
+  assert.match(main, /tail: ptyTails\.get\(id\) \?\? '', cols: p\.cols, rows: p\.rows \}\)/);
+  assert.match(mount, /if \(sized\) \{ term\.resize\(m\.cols, m\.rows\); p\.lastGeom = m\.cols \+ 'x' \+ m\.rows; \}/);
+  assert.match(mount, /if \(m\.tail\) term\.write\(m\.tail\);\s*if \(!sized\) fit\.fit\(\);/);
 });
 
 test('a page that came back reopens every saved tab but the terminals: files, App pages and browser tabs (0.20.0 hand test, A8)', () => {
