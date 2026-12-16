@@ -178,13 +178,18 @@ test('the read gate lives in the shared package, and the App re-exports it uncha
 test('a framework reached through a link (~/aios -> the real folder) opens by either spelling, from the root as written', () => {
   /* 0.20.0 hand test, A6: the App handed prepareRoots frameworkRoot()'s realpath, so the written and the real form were
      the same folder and every path a session gave through ~/aios was refused as "not available". */
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-open-root-')));
+  /* .native: on Windows the JS realpath keeps short names (RUNNER~1) that the package's own realpath expands. */
+  const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aios-open-root-')));
   const real = path.join(t, 'obsidian');
   fs.mkdirSync(path.join(real, 'vault', 'notes'), { recursive: true });
   fs.mkdirSync(path.join(real, 'plugins', 'aios'), { recursive: true });
   fs.writeFileSync(path.join(real, 'vault', 'notes', 'a.md'), '# a\n');
   const link = path.join(t, 'aios');
-  fs.symlinkSync(real, link);
+  /* What each platform really has at ~/aios: a symbolic link on macOS and Linux, a JUNCTION on Windows (Setup makes one,
+     and a standard user cannot create a directory symbolic link at all: EPERM). Measured on Windows Server 2022 as a
+     standard user, through the package's own decideOpen: junction + root as written → open by both spellings; the
+     resolved root alone refuses the junction spelling, as on macOS. */
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
   try {
     const ask = (roots: ReturnType<typeof prepareRoots>, p: string) =>
       decideOpen({ body: { action: 'open', name: 'show-test', path: p }, seenAgoMs: 0, presentAtStart: false, nowMs: Date.now(), roots, decided: [] }).do;
