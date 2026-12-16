@@ -6596,9 +6596,13 @@ function mountLivePane(m, s, o, u) {
   wireTermPane(id, p, { el, twrap, cwd: p.cwd });
   /* A full-screen program repaints on a size change. Its size did not change (same window), so give it one: the terminal a
      column narrower, then fitted back. Each step reaches the pty through term.onResize → pushPtyGeom, the one sender of a
-     resize. A plain shell just redraws its prompt. */
+     resize. Only a full-screen program (main's modes put it on the alternate screen) or a claude session: anything else
+     on the normal screen is a shell at its prompt, which the tail already shows, and whose prompt, when it is wider than
+     the tab, redraws one row too high on a width change, over the last output. */
+  const fullScreen = /\x1b\[\?(1049|1047|47)h/.test(m.modes || '');
   setTimeout(() => {
     if (panes.get(id) !== p || p.exited || term.cols < 2) return;
+    if (!fullScreen && !p.isSession) return;
     term.resize(term.cols - 1, term.rows);
     setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
   }, 50);

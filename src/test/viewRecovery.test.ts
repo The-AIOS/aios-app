@@ -88,6 +88,10 @@ test('the page mounts the running terminals before the launch offer, and the off
   assert.match(mount, /newTerminal\(\)/);
   assert.match(mount, /wireTermPane\(id, p,/);
   assert.match(mount, /if \(m\.modes\) term\.write\(m\.modes\);\s*if \(m\.tail\) term\.write\(m\.tail\);/);
+  /* the width nudge is for full-screen programs and claude sessions: a terminal with neither, on the normal screen, is left
+     as its tail shows it, since a prompt wider than the tab redraws over the last output on a width change */
+  assert.match(mount, /const fullScreen = \/\\x1b\\\[\\\?\(1049\|1047\|47\)h\/\.test\(m\.modes \|\| ''\);/);
+  assert.match(mount, /if \(!fullScreen && !p\.isSession\) return;\s*term\.resize\(term\.cols - 1, term\.rows\);/);
 });
 
 test('a page that came back reopens every saved tab but the terminals: files, App pages and browser tabs (0.20.0 hand test, A8)', () => {
