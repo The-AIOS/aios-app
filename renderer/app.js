@@ -6548,10 +6548,16 @@ async function adoptLivePtys() {
     const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
     for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
   } finally { tgPruneHold--; }
+  /* The terminal goes to the front BEFORE the other tabs come back. Each restored page opens through its menu opener,
+     which takes the front, and hands it back to what snapshotFocus() saw; with nothing in front yet the page kept it,
+     the terminal was fitted while hidden, and the extra resize made the shell redraw a wrapped prompt over the output
+     from before the crash (CI's long host name, #359). */
+  const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
+  const front = back ? back[0] : live[0].id;
+  setActive(front);
   await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
   tgRepaint();
-  const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
-  setActive(back ? back[0] : live[0].id);
+  if (panes.has(front)) setActive(front);
   persistSessions();
   toast(t('recover.done', { n: String(live.length) }));
   return true;

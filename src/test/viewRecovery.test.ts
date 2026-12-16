@@ -95,6 +95,9 @@ test('a page that came back reopens every saved tab but the terminals: files, Ap
      Marketplace and browser tabs were gone although the snapshot held them. Plain terminals stay out: they are mounted live. */
   const adopt = /async function adoptLivePtys\(\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '';
   assert.match(adopt, /await restoreOthers\(\{ \.\.\.saved, others: others\.filter\(\(o\) => o && o\.kind !== 'term'\) \}\);/);
+  /* the terminal is in front before the pages come back: each page hands the front back to what was there (#359 CI) */
+  const front = adopt.indexOf('setActive(front);'), others2 = adopt.indexOf('await restoreOthers(');
+  assert.ok(front > 0 && front < others2, 'adoptLivePtys brings the terminal forward before restoreOthers');
   assert.doesNotMatch(adopt, /o\.kind === 'view'\) \}\)/, 'not files only');
   const restore = /async function restoreOthers\(saved\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '';
   for (const k of ['view', 'page', 'browser']) assert.match(restore, new RegExp(`o\\.kind === '${k}'`), `restoreOthers reopens '${k}'`);
