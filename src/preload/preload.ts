@@ -244,8 +244,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   addFrequent: (task: { label: string; kind: string; target: string; hint?: string; assignment?: string }): Promise<unknown[]> => ipcRenderer.invoke('aios:addFrequent', task),
   removeFrequent: (id: string): Promise<unknown[]> => ipcRenderer.invoke('aios:removeFrequent', id),
   setAutoUpdates: (on: boolean): Promise<boolean> => ipcRenderer.invoke('shell:setAutoUpdates', on),
-  countStatus: (): Promise<{ on: boolean }> => ipcRenderer.invoke('count:status'),   // #366
-  countSet: (on: boolean): Promise<{ on: boolean }> => ipcRenderer.invoke('count:set', on === true),
+  countStatus: (): Promise<{ on: boolean; noticed: boolean }> => ipcRenderer.invoke('count:status'),   // #366
+  countSet: (on: boolean): Promise<{ on: boolean; noticed: boolean }> => ipcRenderer.invoke('count:set', on === true),
+  countNoticed: (): Promise<{ on: boolean; noticed: boolean }> => ipcRenderer.invoke('count:noticed'),
   permissionModes: (): Promise<string[]> => ipcRenderer.invoke('claude:permissionModes'),
   frameworkPath: (): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:frameworkPath'),
   setFrameworkPath: (v: string): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:setFrameworkPath', v),

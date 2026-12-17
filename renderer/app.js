@@ -13864,6 +13864,52 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
+/* ── #366: the install count's notice ────────────────────────────────────────────────────────────
+   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
+   after an update. Showing it is what lets the first ping go (count:noticed); one click turns counting off. */
+function countDisclosure(parent, cls) {
+  const list = el('ul', cls + ' count-fields');
+  for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
+  parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
+}
+/** The disclosure, the state, and the one-click off, in a notice; showing it marks the notice as seen while counting is on. */
+async function countNoticeBody(parent, cls) {
+  countDisclosure(parent, cls);
+  const acts = el('div', 'step-acts');
+  const state = el('div', cls);
+  parent.append(state, acts);
+  const paint = (st) => {
+    acts.textContent = '';
+    state.textContent = st && st.on ? t('count.isOn') : t('count.isOff');
+    if (st && st.on) {
+      const off = el('button', 'vbtn', t('count.turnOff'));
+      off.addEventListener('click', async () => paint(await window.glassShell.countSet(false).catch(() => null)));
+      acts.appendChild(off);
+    }
+  };
+  let st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.on && !st.noticed) st = await window.glassShell.countNoticed().catch(() => st);
+  paint(st);
+}
+function openCountNoticeTab() {
+  openToolTab('::count', t('count.tab'), async (body) => {
+    const wrap = el('div', 'tool home');
+    body.appendChild(wrap);
+    wrap.appendChild(el('div', 'tbig', t('count.title')));
+    wrap.appendChild(el('div', 'tsub', t('count.lead')));
+    const box = el('section', 'ns-sect');
+    wrap.appendChild(box);
+    await countNoticeBody(box, 'ns-b');
+  });
+}
+/** Once after updating to a version that counts: an install that already had a profile, counting on, notice not yet shown.
+ *  A first-ever launch is told on Next steps instead, at the end of setup. */
+async function maybeShowCountNotice() {
+  if (PROFILE_WAS_EMPTY) return;
+  const st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.on && !st.noticed) openCountNoticeTab();
+}
+
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
    Opens on its own the moment the setup stepper reaches done, and from the done screen after.
    It answers the question every newcomer asks right then ("…and now what?") in four plain
@@ -13949,6 +13995,11 @@ function openNextStepsTab() {
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
 
+    /* #366: the install count is on by default, and a new install is told here, at the end of setup: what is sent, and one
+       click to turn it off. Until this (or the notice after an update) has been shown, no ping goes. */
+    const count = section('', t('nextSteps.countTitle'), t('nextSteps.countBody'));
+    countNoticeBody(count, 'ns-b');
+
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
     const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
     const cActs = el('div', 'step-acts');
@@ -13976,6 +14027,7 @@ const TOOL_TAB_ICONS = {
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
+  '::count': 'chart',
   '::plugins': 'plug',
   '::designer': 'design',
 };
@@ -14745,8 +14797,8 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. Off by default, Settings only; the disclosure names every field before the switch is on,
-       written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    /* #366: the install count. On by default; the disclosure names every field, written from the count's privacy contract
+       (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
@@ -14756,9 +14808,8 @@ function openSettingsTab() {
       toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
-    const cnList = el('ul', 'thint count-fields');
-    for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) cnList.appendChild(el('li', '', t('settings.' + k)));
-    cnRow.querySelector('.tlabel')?.append(cnList, el('div', 'thint', t('settings.countNot')), el('div', 'thint', t('settings.countSecret')));
+    const cnLabel = cnRow.querySelector('.tlabel');
+    if (cnLabel) countDisclosure(cnLabel, 'thint');
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
@@ -17119,7 +17170,7 @@ void initLocale().then(async () => {
     /* Logged, not swallowed. The first build caught this silently, so a failure here would have
        looked exactly like "nothing was saved" — two different bugs with one symptom. */
     try { await offerRestore(); } catch (e) { console.error('[restore] launch offer failed', e); }
-    void maybeShowWhatsNew();
+    void (async () => { try { await maybeShowWhatsNew(); } finally { await maybeShowCountNotice(); } })();   // #366: the count's notice after What's New, so it is the tab in front
   } catch { /* if we cannot even ask, the Setup tab is still reachable by hand */ }
 });
 

@@ -5,8 +5,9 @@
  * The files and the timer are main's (src/main/installCount.ts).
  *
  * What the contract fixes, and this file follows:
- *   - Off by default. Turning it on makes an install secret, 32 random bytes, kept only on this machine and never sent.
- *     Turning it off deletes it; on again makes a new one, unrelated to the old.
+ *   - On by default: with no record on this machine, the App makes an install secret, 32 random bytes, kept only here and
+ *     never sent. No ping goes until the notice saying what is sent has been shown here. Turning it off deletes the secret
+ *     and leaves an off record, so the default never turns it back on; on again makes a new secret, unrelated to the old.
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
  *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
@@ -106,21 +107,40 @@ export interface CountState {
   /** A retry waiting: the week it is for and when it may go. */
   retryWeek?: string;
   retryAt?: number;
+  /** The notice saying what is sent has been shown on this machine. No ping goes before it. */
+  noticed?: boolean;
 }
 
-/** The state file, or null when counting is off (no file, or no valid secret in it). */
-export function readCountState(file: string): CountState | null {
+/** What the file says: never decided (no file), turned off by the operator (an off record: no secret, no id), or on. */
+export type CountFile = { kind: 'unset' } | { kind: 'off' } | { kind: 'on'; state: CountState };
+
+/** The off record: the operator's choice, kept so the default never turns counting back on. It holds no secret. */
+export const OFF_RECORD = { off: true } as const;
+
+export function readCountFile(file: string): CountFile {
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return { kind: 'unset' }; }
   try {
-    const s = JSON.parse(fs.readFileSync(file, 'utf8')) as CountState;
-    return s && isInstallSecret(s.secret) ? s : null;
-  } catch { return null; }
+    const s = JSON.parse(raw) as CountState & { off?: unknown };
+    if (s && s.off === true) return { kind: 'off' };
+    if (s && isInstallSecret(s.secret)) return { kind: 'on', state: s };
+  } catch { /* unreadable */ }
+  /* Present but unreadable is NOT unset: reading it as unset would make a new secret, which could turn counting on over a
+     file that was an off record. It reads as off, and the operator's switch writes a valid one. */
+  return { kind: 'off' };
+}
+
+/** The state while counting is on, or null (unset, or off). */
+export function readCountState(file: string): CountState | null {
+  const f = readCountFile(file);
+  return f.kind === 'on' ? f.state : null;
 }
 
 /**
  * Write the state owner-only, atomically. A `mode` on write applies only when the file is CREATED, so a temp file left by
  * an earlier crash would keep its own mode: it is removed first, and the mode is set again after the write (review).
  */
-export function writeCountState(s: CountState, file: string): void {
+export function writeCountState(s: CountState | typeof OFF_RECORD, file: string): void {
   const tmp = file + '.tmp';
   fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
@@ -128,12 +148,20 @@ export function writeCountState(s: CountState, file: string): void {
   fs.renameSync(tmp, file);
 }
 
+/** On by default: with no record (a new install, or one updating to the version that counts), a new secret, not yet noticed.
+ *  An off record, or anything present but unreadable, is left as it is. Returns what the file now says. */
+export function ensureCountDefault(file: string, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
+  if (readCountFile(file).kind === 'unset') writeCountState({ secret: newInstallSecret(rand) }, file);
+  return readCountFile(file);
+}
+
 /**
- * What to do now. `null` state = counting is off: nothing. A week already settled: nothing. A retry for this week whose time
+ * What to do now. `null` state = counting is off: nothing. Before the notice has been shown on this machine: nothing. A week
+ * already settled: nothing. A retry for this week whose time
  * has not come: wait until then. A retry left from a week that has ended is dropped, never sent.
  */
 export function nextStep(state: CountState | null, now: number): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
-  if (!state || !isInstallSecret(state.secret)) return { act: 'none' };
+  if (!state || !isInstallSecret(state.secret) || state.noticed !== true) return { act: 'none' };
   const week = isoWeekUTC(new Date(now));
   if (state.settled === week) return { act: 'none' };
   if (state.retryWeek === week && typeof state.retryAt === 'number' && state.retryAt > now) return { act: 'wait', until: state.retryAt, week };
@@ -143,7 +171,7 @@ export function nextStep(state: CountState | null, now: number): { act: 'none' }
 /** The state after a ping for `week` was answered. A retry that would land after the week ends is a drop. */
 export function afterPing(state: CountState, week: string, status: number, now: number, rand: () => number = Math.random): CountState {
   const outcome = pingOutcome(status);
-  const base: CountState = { secret: state.secret, settled: state.settled };
+  const base: CountState = { secret: state.secret, settled: state.settled, ...(state.noticed === true ? { noticed: true } : {}) };
   if (outcome !== 'retry') return { ...base, settled: week };
   const at = now + retryDelayMs(rand);
   if (at >= weekEndsAt(new Date(now))) return { ...base, settled: week };
