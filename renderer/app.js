@@ -3829,7 +3829,10 @@ async function tgChipMenu(gid, z) {
   } else if (pick === 'close') {
     /* Each member through the SAME close a tab's × uses, so a live session still gets its
        capture-or-end picker. One at a time: those pickers are modal. */
-    for (const id of tgMembers(gid)) await requestClosePane(id);
+    /* #366: closing a whole group is not an answer to the count's notice (review): its tab closes without the notice-ack
+       marker and opens again at the next launch. Only its own tab's × is a dismissal. */
+    closingGroup = true;
+    try { for (const id of tgMembers(gid)) await requestClosePane(id); } finally { closingGroup = false; }
   }
 }
 
@@ -5311,12 +5314,14 @@ function submitToPty(id, text, stillWaiting, opts) {
        never meet a modal, because there is no hand there to answer it.
    It asks; it does not capture. Wrapping the session up first is what the RUNNING row's
    close and kill actions already offer. */
+/** True while a whole tab group closes (tgChipMenu): requestClosePane then closes the count's notice without answering it. */
+let closingGroup = false;
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
   /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
      hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
-  if (p.kind === 'view' && p.path === '::count') await window.glassShell.countAck().catch(() => null);
+  if (p.kind === 'view' && p.path === '::count' && !closingGroup) await window.glassShell.countAck().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the

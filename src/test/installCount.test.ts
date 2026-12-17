@@ -236,8 +236,11 @@ test('DO_NOT_TRACK=1 makes the default off: no secret is made and nothing is wri
     assert.ok(!fs.existsSync(file), 'nothing written');
     assert.equal(readCountState(file), null, 'and it reads as off');
     assert.equal(ensureCountDefault(file, {}).kind, 'on', 'with DO_NOT_TRACK unset, the default applies again');
+    assert.equal(readCountState(file)!.noticeAck, undefined, 'on by default, not yet answered');
+    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }), { kind: 'unset' }, 'DO_NOT_TRACK set later withdraws an unanswered default');
+    assert.ok(!fs.existsSync(file), 'secret and all');
     writeCountState({ secret: SECRET, noticeAck: true }, file);
-    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }), { kind: 'on', state: { secret: SECRET, noticeAck: true } }, 'an operator who turned it on is not overruled');
+    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }), { kind: 'on', state: { secret: SECRET, noticeAck: true } }, 'an operator who answered is not overruled');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -278,8 +281,11 @@ test('the switch is in Settings; the notice is on Next steps and once after an u
   // the marker comes only from a click or a hand close, never from showing the notice
   assert.equal([...app.matchAll(/countAck\(/g)].length, 2, 'Keep counting on, and the hand close');
   const close = /async function requestClosePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
-  assert.match(close, /if \(p\.kind === 'view' && p\.path === '::count'\) await window\.glassShell\.countAck\(\)/, 'closing the notice by hand dismisses it');
+  assert.match(close, /if \(p\.kind === 'view' && p\.path === '::count' && !closingGroup\) await window\.glassShell\.countAck\(\)/, 'closing the notice by hand dismisses it');
   assert.ok(!/function closePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0].includes('countAck'), 'a programmatic close sets nothing');
+  assert.match(app, /closingGroup = true;\n\s+try \{ for \(const id of tgMembers\(gid\)\) await requestClosePane\(id\); \} finally \{ closingGroup = false; \}/, 'closing a whole group is not an answer');
+  // every other loop that closes several tabs at once goes through closePane, which never answers the notice
+  assert.deepEqual([...app.matchAll(/for \(const [^\n]*\) await requestClosePane\(/g)].map((m) => m[0]), ['for (const id of tgMembers(gid)) await requestClosePane('], 'the group close is the only bulk hand close');
   assert.ok(!/function openCountNoticeTab\(\) \{[\s\S]*?\n\}/.exec(app)![0].includes('countAck'), 'opening the notice sets nothing');
   const maybe = /async function maybeShowCountNotice\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.match(maybe, /if \(PROFILE_WAS_EMPTY\) return;/, 'a first-ever launch is told on Next steps, not here');

@@ -158,11 +158,15 @@ export function doNotTrack(env: NodeJS.ProcessEnv): boolean {
 /**
  * On by default: with no record (a new install, or one updating to the version that counts), a new secret, without the
  * notice-ack marker. With DO_NOT_TRACK=1 the default is off: no secret is made and nothing is written, so the default
- * applies again only if that is unset. An off record, or anything present but unreadable, is left as it is. Returns what the
+ * applies again only if that is unset; a default-on record the operator has not answered yet is withdrawn. An off record, or anything present but unreadable, is left as it is. Returns what the
  * file now says.
  */
 export function ensureCountDefault(file: string, env: NodeJS.ProcessEnv = process.env, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
-  if (readCountFile(file).kind === 'unset' && !doNotTrack(env)) writeCountState({ secret: newInstallSecret(rand) }, file);
+  const f = readCountFile(file);
+  if (f.kind === 'unset' && !doNotTrack(env)) writeCountState({ secret: newInstallSecret(rand) }, file);
+  /* DO_NOT_TRACK=1 seen after the default turned counting on, before the operator answered the notice (review): the default
+     is withdrawn, secret and all, back to unset. An operator's own answer (the marker) is never overruled. */
+  if (f.kind === 'on' && f.state.noticeAck !== true && doNotTrack(env)) fs.rmSync(file, { force: true });
   return readCountFile(file);
 }
 
