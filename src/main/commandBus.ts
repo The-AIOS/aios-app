@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { unusedSpills, type SendSpills } from '../core/sendSpills';
+import { unusedSpills, writeUniquePayload, type SendSpills } from '../core/sendSpills';
 import { findHook, hookCandidates } from '../core/hookPaths';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -561,10 +561,7 @@ function writePayload(name: string, prompt: string): string {
     const dir = payloadDir();
     fs.mkdirSync(dir, { recursive: true });
     sweepPayloads();
-    const safe = String(name || 'session').replace(/[^a-z0-9-]/gi, '-').slice(0, 40);
-    const file = path.join(dir, `${safe}-${Date.now()}.md`);
-    fs.writeFileSync(file, prompt, { mode: 0o600 });   // arbitrary prompt text: owner-only
-    return file;
+    return writeUniquePayload(dir, name, prompt);   // a name no other spill can share, never overwritten (core/sendSpills)
   } catch { return ''; }
 }
 
