@@ -1266,7 +1266,7 @@
   "whatsnew.title": "What's new in AIOS {version}",
   "whatsnew.sub": "Chat view sends again, messages to a busy session wait and arrive together, a session can show you a file in the App, and the window comes back by itself if its page stops.",
   "whatsnew.h1": "Chat view sends again",
-  "whatsnew.b1": "After a reply, Claude Code shows a grey suggestion in its prompt. Chat view took it for text typed in the terminal and refused to send, on Windows and on some Macs. Now a suggestion is never in the way of your message. Text you really typed in the terminal still is, and Chat view quotes it.",
+  "whatsnew.b1": "After a reply, Claude Code shows a grey suggestion in its prompt. Chat view took it for text typed in the terminal and refused to send, on Windows and on some Macs. Now a suggestion is never in the way of your message. Text you really typed in the terminal still is, and Chat view quotes it. A screenshot you paste in Chat view sends from there too.",
   "whatsnew.h2": "Nothing sent to a busy session is lost",
   "whatsnew.b2": "Messages to a session that is working wait for its next pause, and then arrive together as one message, each part saying who sent it and how long it waited. A newer message replaces an older one only when it names it. A message held only because the session's background agents are still running waits at most an hour, and the waiting file says why. Past that, it is set aside as undelivered, and its file says why; it is never typed late.",
   "whatsnew.h3": "A session can show you a file",

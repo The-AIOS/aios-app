@@ -1266,7 +1266,7 @@
   "whatsnew.title": "Novedades de AIOS {version}",
   "whatsnew.sub": "La vista de chat vuelve a enviar, los mensajes a una sesión ocupada esperan y llegan juntos, una sesión puede mostrarte un archivo en la App, y la ventana vuelve sola si su página se detiene.",
   "whatsnew.h1": "La vista de chat vuelve a enviar",
-  "whatsnew.b1": "Después de una respuesta, Claude Code muestra una sugerencia gris en su prompt. La vista de chat la tomaba por texto escrito en la terminal y se negaba a enviar, en Windows y en algunos Mac. Ahora una sugerencia nunca se cruza en el camino de tu mensaje. El texto que de verdad escribiste en la terminal sí, y la vista de chat lo cita.",
+  "whatsnew.b1": "Después de una respuesta, Claude Code muestra una sugerencia gris en su prompt. La vista de chat la tomaba por texto escrito en la terminal y se negaba a enviar, en Windows y en algunos Mac. Ahora una sugerencia nunca se cruza en el camino de tu mensaje. El texto que de verdad escribiste en la terminal sí, y la vista de chat lo cita. Una captura de pantalla que pegues en la vista de chat también se envía desde ahí.",
   "whatsnew.h2": "No se pierde nada de lo que envías a una sesión ocupada",
   "whatsnew.b2": "Los mensajes a una sesión que está trabajando esperan a su siguiente pausa y llegan juntos, como un solo mensaje, y cada parte dice quién la envió y cuánto esperó. Un mensaje nuevo reemplaza a uno anterior solo cuando lo nombra. Un mensaje retenido solo porque los agentes en segundo plano de la sesión siguen corriendo espera como máximo una hora, y el archivo en espera dice por qué. Pasado ese tiempo, se aparta como no entregado y su archivo dice por qué; nunca se escribe tarde.",
   "whatsnew.h3": "Una sesión puede mostrarte un archivo",
