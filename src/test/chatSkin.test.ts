@@ -3885,6 +3885,9 @@ test('#386: a caret-moving key in the terminal is noted until the next Enter or 
     assert.equal(after('my draft', key, '\x03'), false, what + ', then Ctrl-C: cleared');
   }
   assert.equal(after('my draft\x1b[H\r'), false, 'a move and an Enter in one chunk: the Enter comes last, cleared');
+  assert.equal(after('my draft', '\x1b[H', '\x1b\r'), true, 'Alt/Option-Enter is a new line in the draft, not an Enter: the note stays');
+  assert.equal(after('my draft', '\x1b[H', '\x1b\r', '\x7f'), true, 'and a Backspace after it leaves the note set');
+  assert.equal(after('my draft\x1b[H\x1b\r'), true, 'a move then Alt-Enter in one chunk: still noted');
   assert.equal(after('sent\rnew\x1b[H'), true, 'an Enter then a move in one chunk: noted');
   assert.equal(after('my draft', '\x1b[<0;12;5M'), true, 'a left click reported by the terminal (SGR)');
   assert.equal(after('my draft', '\x1b[M !!'), true, 'a left click (legacy report)');

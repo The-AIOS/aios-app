@@ -5261,9 +5261,10 @@ function noteOperatorKeys(p, d) {
   }
   /* #386: a caret moved since the last Enter or Ctrl-C means a draft in the terminal may hold its caret at the start, where it
      reads like Claude Code's suggestion (chatSkinCaretAtStart). Noted until the next Enter or Ctrl-C, however long ago. */
+  const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
   let moved = -1;
-  for (const m of rest.matchAll(CARET_MOVE)) moved = m.index;
-  const ended = Math.max(rest.lastIndexOf('\r'), rest.lastIndexOf('\x03'));
+  for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
   if (click || moved > ended) p.caretMoved = true;
   else if (ended >= 0) p.caretMoved = false;
   const was = !!p.composing;
