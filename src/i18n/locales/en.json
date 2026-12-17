@@ -458,7 +458,7 @@
   "settings.countFieldWeekName": "week: the week, written like 2026-W51.",
   "settings.countNot": "Nothing from your vault is sent: no note, path, name, email or model usage. No account, sign-in or cookie, and the request describes itself only as aios-count/1. The server sees your IP address, as any connection does, and does not keep it.",
   "settings.countSecret": "The secret stays on this computer and is never sent. Turning this off deletes it, sends nothing, and keeps counting off; turning it on again makes a new one, so switching off and on within one week can count this install twice that week. Glass has its own switch and is counted separately.",
-  "settings.countDnt": "DO_NOT_TRACK=1 makes counting off by default. The App reads its own environment, so set it where the App is launched from (on a Mac, launchctl setenv DO_NOT_TRACK 1 for an App opened from the Dock), not only in a shell profile.",
+  "settings.countDnt": "DO_NOT_TRACK=1 turns counting off by default. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.",
   "settings.countOn": "Counting on: one anonymous ping a week",
   "settings.countOff": "Counting off: the secret is deleted",
   "count.tab": "Anonymous count",

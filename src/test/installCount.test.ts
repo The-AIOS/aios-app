@@ -7,11 +7,12 @@ import * as assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
+import { execFileSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   COUNT_CONTRACT_SHA256, COUNT_URL, COUNT_USER_AGENT, RETRY_MAX_MS, RETRY_MIN_MS,
-  OFF_RECORD, afterPing, countVersion, doNotTrack, ensureCountDefault, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
+  DNT_PROBE, OFF_RECORD, afterPing, countEnv, needsDntProbe, countVersion, doNotTrack, ensureCountDefault, shellDoNotTrack, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
 } from '../core/installCount';
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -244,6 +245,36 @@ test('DO_NOT_TRACK=1 makes the default off: no secret is made and nothing is wri
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder launch does not inherit a shell export', () => {
+  assert.equal(shellDoNotTrack(['welcome banner\n@@DNT=1@@\n']), true);
+  assert.equal(shellDoNotTrack([null, '\n@@DNT= 1 @@\n']), true, 'any shell that sets it');
+  for (const o of [['\n@@DNT=@@\n'], ['\n@@DNT=0@@\n'], [null], ['DO_NOT_TRACK=1 echoed by a banner'], ['@@DNT=1\n@@']]) assert.equal(shellDoNotTrack(o), false, JSON.stringify(o));
+  assert.deepEqual(countEnv({ A: 'x' }, true), { A: 'x', DO_NOT_TRACK: '1' });
+  assert.deepEqual(countEnv({ A: 'x' }, false), { A: 'x' });
+  assert.equal(doNotTrack(countEnv({}, true)), true);
+  const svc = read('src/main/installCount.ts');
+  assert.match(svc, /const cp = execFile\(sh, \['-ilc', DNT_PROBE\], \{ timeout: 8000, killSignal: 'SIGKILL', windowsHide: true \}/, 'a login, interactive shell, killed outright at the timeout');
+  assert.match(svc, /cp\.stdin\?\.end\(\);/, 'stdin closed at once, so a profile that reads it cannot wait out the timeout');
+  assert.match(svc, /if \(!needsDntProbe\(readCountFile\(stateFile\(\)\), process\.env\)\) return Promise\.resolve\(false\);/, 'no shells started when the answer cannot change anything');
+  const SA = { secret: SECRET };
+  assert.equal(needsDntProbe({ kind: 'unset' }, {}), true);
+  assert.equal(needsDntProbe({ kind: 'on', state: SA }, {}), true, 'default-on, unanswered: DO_NOT_TRACK could still withdraw it');
+  assert.equal(needsDntProbe({ kind: 'on', state: { ...SA, noticeAck: true } }, {}), false, 'answered');
+  assert.equal(needsDntProbe({ kind: 'off' }, {}), false, 'off');
+  assert.equal(needsDntProbe({ kind: 'unset' }, { DO_NOT_TRACK: '1' }), false, 'already known from the environment');
+  assert.match(svc, /ensureDefault\(countEnv\(process\.env, dnt\)\)/, 'the default reads the shell\'s answer');
+  assert.match(svc, /export async function checkNow[^{]*\{\n\s+if \(inFlight\) return;\n\s+await settle\(\);/, 'no ping before the default is settled');
+  const main = read('src/main/main.ts');
+  for (const h of ["'count:status', () => installCount.statusSettled()", "'count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true)", "'count:ack', () => installCount.noticeAckSettled()"]) assert.ok(main.includes(h), h);
+});
+
+test('LIVE: the probe snippet reads the variable from the environment a shell gives it', { skip: process.platform === 'win32' }, () => {
+  const run = (env: NodeJS.ProcessEnv) => execFileSync('/bin/sh', ['-c', DNT_PROBE], { env, encoding: 'utf8' });
+  assert.equal(shellDoNotTrack([run({ PATH: process.env.PATH, DO_NOT_TRACK: '1' })]), true);
+  assert.equal(shellDoNotTrack([run({ PATH: process.env.PATH })]), false);
+  assert.equal(shellDoNotTrack([run({ PATH: process.env.PATH, DO_NOT_TRACK: '0' })]), false);
+});
+
 test('the disclosure, in every locale, names every field the contract sends, the endpoint, the User-Agent and the twice-in-a-week cost', () => {
   const fields = contractFields();
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
@@ -258,7 +289,11 @@ test('the disclosure, in every locale, names every field the contract sends, the
   assert.match(en['settings.countSecret'], /twice that week/);
   assert.match(en['settings.countHint'], /^On by default\./);
   assert.match(en['settings.countSecret'], /keeps counting off/);
-  assert.match(en['settings.countDnt'], /^DO_NOT_TRACK=1 makes counting off by default\. The App reads its own environment, so set it where the App is launched from/);
+  assert.equal(en['settings.countDnt'], 'DO_NOT_TRACK=1 turns counting off by default. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
+  for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
+    const v = (JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>)['settings.countDnt'];
+    assert.ok(v.includes('DO_NOT_TRACK=1') && /bash/.test(v) && /zsh/.test(v) && /fish/.test(v) && !/launchctl/.test(v), `${loc}: names where it is read, and what is not`);
+  }
   assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });
 
@@ -292,17 +327,17 @@ test('the switch is in Settings; the notice is on Next steps and once after an u
   assert.match(maybe, /if \(st && st\.on && !st\.acked\) openCountNoticeTab\(\);/, 'until the operator answers it');
   assert.match(app, /try \{ await maybeShowWhatsNew\(\); \} finally \{ await maybeShowCountNotice\(\); \}/, 'after What\'s New');
   assert.equal([...app.matchAll(/countSet\(/g)].length, 2, 'the Settings switch and the one-click off; nothing else sets it');
-  assert.match(main, /ipcMain\.handle\('count:set', \(_e, on: unknown\) => installCount\.setEnabled\(on === true\)\);/);
-  assert.match(main, /ipcMain\.handle\('count:status', \(\) => installCount\.status\(\)\);/);
-  assert.match(main, /ipcMain\.handle\('count:ack', \(\) => installCount\.noticeAck\(\)\);/);
+  assert.match(main, /ipcMain\.handle\('count:set', \(_e, on: unknown\) => installCount\.setEnabledSettled\(on === true\)\);/);
+  assert.match(main, /ipcMain\.handle\('count:status', \(\) => installCount\.statusSettled\(\)\);/);
+  assert.match(main, /ipcMain\.handle\('count:ack', \(\) => installCount\.noticeAckSettled\(\)\);/);
   assert.match(pre, /countSet: \(on: boolean\): Promise<\{ on: boolean; acked: boolean \}> => ipcRenderer\.invoke\('count:set', on === true\)/);
   // main: the default runs at start; off writes the off record; the marker is set only by the switch or an answer to the notice
-  assert.match(svc, /try \{ ensureDefault\(\); \}/);
+  assert.match(svc, /export function start\(\): void \{\n\s+if \(timer\) return;\n\s+void settle\(\);/, 'the default is settled at start');
   assert.match(svc, /try \{ writeCountState\(OFF_RECORD, stateFile\(\)\); \}/);
   assert.match(svc, /if \(on\) \{\n\s+if \(!readState\(\)\) writeState\(\{ secret: newInstallSecret\(\), noticeAck: true \}\);/);
   assert.match(svc, /if \(st && st\.noticeAck !== true\) \{ writeState\(\{ \.\.\.st, noticeAck: true \}\); void checkNow\(\); \}/);
   assert.equal([...svc.matchAll(/noticeAck: true/g)].length, 2, 'the marker is written by the switch and by an answer to the notice, nowhere else');
-  assert.match(svc, /export function ensureDefault\(file: string = stateFile\(\)\): void \{ ensureCountDefault\(file\); \}/, 'the default reads process.env, DO_NOT_TRACK included');
+  assert.match(svc, /export function ensureDefault\(env: NodeJS\.ProcessEnv = process\.env, file: string = stateFile\(\)\): void \{ ensureCountDefault\(file, env\); \}/, 'the default reads DO_NOT_TRACK');
   // the state lives in userData, never the vault
   assert.match(svc, /path\.join\(app\.getPath\('userData'\), 'install-count\.json'\)/);
   // nothing else in the App sends to the endpoint
