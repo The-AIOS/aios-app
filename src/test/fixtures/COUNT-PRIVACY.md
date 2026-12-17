@@ -43,7 +43,7 @@ The body is a JSON object with exactly these fields:
 
 The request carries no cookie and no `Authorization` header. Its `User-Agent` is fixed: `aios-count/1`, with no platform, version or machine detail. The surfaces' tests assert the exact bytes of the body and headers sent, that the install secret never appears in them, and that one install's week ids differ from week to week.
 
-**When:** once in each UTC week the surface is used, with counting on. A ping refused with `400` or `413` is dropped, not retried. A ping that failed on the network, or got `429` or a `5xx`, is retried after a random delay of 1 to 6 hours, so installs refused together do not retry together. It keeps retrying within the same week, then is dropped when the week ends.
+**When:** once in each UTC week the surface is used, with counting on. Every refusal drops the ping for the week, not retried: any `4xx` other than `429` (`400`, `404` and `413` included), and any `3xx`, which is never followed. Only a ping that failed on the network, or got `429` or a `5xx`, is retried after a random delay of 1 to 6 hours, so installs refused together do not retry together. It keeps retrying within the same week, then is dropped when the week ends.
 
 **Turning counting off** sends nothing. There is nothing to delete: once the secret is gone from the machine, no one can compute this install's week ids, and nothing on the server leads back to it. The pings simply stop.
 
@@ -155,5 +155,6 @@ These tests come with the code and run in CI:
 - No week id appears in the database file or the log, searched byte for byte.
 - The totals view's socket refuses a non-root user, the view refuses a `Host` other than `localhost` or `127.0.0.1`, and none of its routes returns a code or a row.
 - The surfaces' retry delay after a `429`, a `5xx` or a network failure is between 1 and 6 hours and differs between attempts.
+- The surfaces drop the week's ping, without retrying, on any `3xx` (never following it) and on any `4xx` other than `429`.
 - A flake check fails if the box's Caddy configuration sets any log level below `INFO`, globally or on any logger.
 - The unit's hardening is checked with `systemd-analyze security`, and a connect attempt from the service to any IP address fails.
