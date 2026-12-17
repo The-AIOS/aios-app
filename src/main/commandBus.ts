@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { unusedSpills, writeUniquePayload, type SendSpills } from '../core/sendSpills';
 import { findHook, hookCandidates } from '../core/hookPaths';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -560,10 +561,7 @@ function writePayload(name: string, prompt: string): string {
     const dir = payloadDir();
     fs.mkdirSync(dir, { recursive: true });
     sweepPayloads();
-    const safe = String(name || 'session').replace(/[^a-z0-9-]/gi, '-').slice(0, 40);
-    const file = path.join(dir, `${safe}-${Date.now()}.md`);
-    fs.writeFileSync(file, prompt, { mode: 0o600 });   // arbitrary prompt text: owner-only
-    return file;
+    return writeUniquePayload(dir, name, prompt);   // a name no other spill can share, never overwritten (core/sendSpills)
   } catch { return ''; }
 }
 
@@ -870,11 +868,30 @@ function otherSurfaceRunning(): boolean {
  * hold → deliver → verify lifecycle. The file on disk IS the queue, so a crash mid-hold
  * leaves a recoverable artifact rather than a lost message.
  */
+/**
+ * #365: a send writes its payload file when it is claimed, before it knows whether it will go out alone. If it then goes
+ * out inside a batch (a new payload file), or is batched into an older one, superseded or dead-lettered, the file it wrote
+ * is never pointed to. So each send records the payload files it wrote and the ones whose pointer it emitted, and on the
+ * way out removes every file it wrote and never pointed to. A file whose pointer went out stays (the aging sweep removes it).
+ */
+
 async function runSend(
   win: () => BrowserWindow | undefined,
   heldPath: string,
   req: BusRequest,
   claimedAt: number,
+): Promise<void> {
+  const spills: SendSpills = { written: [], pointed: new Set() };
+  try { await runSendOnce(win, heldPath, req, claimedAt, spills); }
+  finally { for (const f of unusedSpills(spills)) { try { fs.rmSync(f, { force: true }); } catch { /* the aging sweep */ } } }
+}
+
+async function runSendOnce(
+  win: () => BrowserWindow | undefined,
+  heldPath: string,
+  req: BusRequest,
+  claimedAt: number,
+  spills: SendSpills,
 ): Promise<void> {
   if (!req.prompt) { markUndelivered(heldPath, req, "send request carried no 'prompt'"); return; }
   if (req.fieldError) { markUndelivered(heldPath, req, req.fieldError.reason); return; }
@@ -889,8 +906,10 @@ async function runSend(
      whereas verifying a needle from the long form would confirm a message we never sent.
      If the spill itself fails we mark undelivered. Loud beats a partial prompt. */
   let deliverText = req.prompt;
+  let curSpill = '';   // the payload file deliverText points to, if any
   if (needsPointer(req.prompt)) {
     const spilled = writePayload(req.name, req.prompt);
+    if (spilled) { spills.written.push(spilled); curSpill = spilled; }
     if (!spilled) {
       markUndelivered(heldPath, req, `prompt is ${byteLength(req.prompt)} bytes (inline limit ${INLINE_LIMIT}) and the payload file could not be written`);
       return;
@@ -1080,8 +1099,9 @@ async function runSend(
         if (batchDelivery(batch.length + 1, combined) === 'payload') {
           const spilled = writePayload(req.name, combined);
           if (!spilled) { markUndelivered(heldPath, req, `a batch of ${batch.length + 1} messages is ${byteLength(combined)} bytes and the payload file could not be written`); return; }
+          spills.written.push(spilled); curSpill = spilled;
           deliverText = pointerText(spilled);
-        } else deliverText = combined;
+        } else { deliverText = combined; curSpill = ''; }
         log(`send → '${req.name}' carries ${batch.length} newer message(s) from '${req.from}' in one prompt: ${batch.map((b) => b.key).join(', ')}`);
       } else {
         /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
@@ -1185,6 +1205,7 @@ async function runSend(
        retired by a newer message) between attempts was typed anyway — the "re-send from memory". */
     if (!fs.existsSync(heldPath)) return;
     noteHold(null);   // no longer waiting: being typed, then verified
+    if (curSpill) spills.pointed.add(curSpill);   // #365: this file's pointer may now be typed: it stays
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
     emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
