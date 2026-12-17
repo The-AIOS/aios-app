@@ -3749,7 +3749,7 @@ test('a prompt box at the top of a tall pane is still seen: the mic works, and a
      it. These screens copy what Claude Code 2.1.316 painted in a real pty; `dim` marks a greyed suggestion. */
   const grab = (head: string): string => skin.slice(skin.indexOf(head), skin.indexOf('\n', skin.indexOf(head)) + 1);
   const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name), skin.indexOf('\n}\n', skin.indexOf('function ' + name)) + 2);
-  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
     + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, screen: chatSkinScreenText };')();
   const paneOf = (rows: number, prompt: string, dim = false) => {
     const top = ['⏺ ok', '', '─'.repeat(60), '❯ ' + prompt, '─'.repeat(60), '  [Opus] aios | main', '  ⏵⏵ auto mode on'];
@@ -3778,6 +3778,85 @@ test('a prompt box at the top of a tall pane is still seen: the mic works, and a
   const blank = { length: 0, translateToString: () => '', getCell: () => { /* */ } };
   none.term.buffer.active = { ...pane, getLine: () => blank };
   assert.equal(api.empty(none), false);
+});
+
+test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a Windows- and a macOS-shaped screen', () => {
+  /* Claude Code parks the terminal's cursor on its caret (measured on 2.1.351 in a pty: an empty box with its placeholder or
+     suggestion leaves it at column 2 of the ❯ row; typed text leaves it after the text). The suggestion arrives UNDIMMED on
+     Windows (and on a Mac on 2.1.351), so the dim rule alone read it as typed text and refused the send. */
+  const grabLine = (src: string, head: string): string => src.slice(src.indexOf(head), src.indexOf('\n', src.indexOf(head)) + 1);
+  const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name + '('), skin.indexOf('\n}\n', skin.indexOf('function ' + name + '(')) + 2);
+  const api = new Function(grabLine(app, 'const BUS_COMPOSE_STALE_MS') + grabLine(skin, 'const chatSkinLookBack') + fn('chatSkinCaretAtStart')
+    + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft') + fn('chatSkinSendNow')
+    + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, sendNow: chatSkinSendNow };')() as {
+      empty: (p: unknown) => boolean; draft: (p: unknown) => string; sendNow: (id: string, p: unknown) => void;
+    };
+  const suggestion = 'yes, run the tests';
+  /* `shape`: 'windows' is what ConPTY hands on (a plain space after ❯, every row padded to the full width, and history above, so
+     the box sits below baseY); 'mac' keeps Claude Code's no-break space and unpadded rows, with no history. */
+  const paneOf = (shape: 'windows' | 'mac', o: { prompt?: string; dim?: boolean; caret?: 'start' | 'end' | 'none'; framing?: boolean; composing?: boolean; keyAgo?: number } = {}) => {
+    const cols = 80;
+    const prompt = o.prompt ?? suggestion;
+    const gap = shape === 'windows' ? ' ' : '\u00a0';
+    const pad = (s: string) => (shape === 'windows' ? s.padEnd(cols, ' ') : s);
+    const history = shape === 'windows' ? Array(37).fill('older output') : [];
+    const box = ['⏺ Done. Want me to run the tests?', '', '─'.repeat(cols), '❯' + gap + prompt, '─'.repeat(cols), '  ⏵⏵ auto mode on'];
+    const screen = history.concat(box).map(pad);
+    const top = history.length + 3;
+    const rows = 24;
+    const baseY = Math.max(0, screen.length - rows);
+    const caret = o.caret ?? 'start';
+    const line = (s: string, y: number) => ({
+      length: s.length,
+      translateToString: (trim?: boolean) => (trim ? s.replace(/\s+$/, '') : s),
+      getCell: (x: number, c: { ch: string; dim: boolean }) => { c.ch = s[x] || ''; c.dim = !!o.dim && y === top && x >= 2 && x < 2 + prompt.length; },
+    });
+    const cursorX = caret === 'start' ? 2 : caret === 'end' ? 2 + prompt.length : undefined;
+    return {
+      composing: !!o.composing, lastKeyAt: Date.now() - (o.keyAgo ?? 1000),
+      chatSkin: { framing: !!o.framing },
+      term: { rows, buffer: { active: {
+        length: screen.length, baseY, cursorX, cursorY: caret === 'none' ? undefined : top - baseY,
+        getLine: (y: number) => (screen[y] === undefined ? undefined : line(screen[y], y)),
+        getNullCell: () => ({ ch: '', dim: false, getChars() { return this.ch; }, isDim() { return this.dim; } }),
+      } } },
+    };
+  };
+  for (const shape of ['windows', 'mac'] as const) {
+    assert.equal(api.empty(paneOf(shape)), true, shape + ': an undimmed suggestion, caret before it, is not a draft');
+    assert.equal(api.draft(paneOf(shape)), '', shape + ': and nothing is quoted as typed');
+    assert.equal(api.empty(paneOf(shape, { dim: true })), true, shape + ': the dimmed suggestion as before');
+    assert.equal(api.empty(paneOf(shape, { dim: true, caret: 'none' })), true, shape + ': dim alone still counts, with no cursor to read');
+    /* Controls: nothing the operator typed is let through. */
+    assert.equal(api.empty(paneOf(shape, { prompt: 'my draft', caret: 'end' })), false, shape + ': typed text, caret after it, still stops a send');
+    assert.equal(api.draft(paneOf(shape, { prompt: 'my draft', caret: 'end' })), 'my draft', shape + ': and is quoted');
+    assert.equal(api.empty(paneOf(shape, { caret: 'none' })), false, shape + ': undimmed text with no cursor to read stays a draft');
+    assert.equal(api.empty(paneOf(shape, { framing: true })), false, shape + ': mid-frame the cursor is not trusted');
+    assert.equal(api.empty(paneOf(shape, { composing: true })), false, shape + ': the operator typing in the terminal: caret not trusted');
+    assert.equal(api.draft(paneOf(shape, { composing: true })), suggestion, shape + ': and the text is quoted as theirs');
+    assert.equal(api.empty(paneOf(shape, { composing: true, keyAgo: 4 * 60 * 1000 })), true, shape + ': a draft flag with no key for 4 min is abandoned (BUS_COMPOSE_STALE_MS)');
+  }
+  /* The send itself, through chatSkinSendNow with the real readers: the message goes, and no refusal is shown. */
+  for (const shape of ['windows', 'mac'] as const) {
+    const toasts: string[] = [];
+    const sent: string[] = [];
+    const p = { ...paneOf(shape), exited: false } as Record<string, unknown>;
+    const cs = { input: { value: 'hello' }, suggest: '', ...(p.chatSkin as object) };
+    p.chatSkin = cs;
+    const ctx = new Function('api', 'toasts', 'sent',
+      'const toast = (m) => toasts.push(m), t = (k) => k, chatSkinPanelOpen = () => false, chatSkinFooterFocus = () => false;'
+      + 'const chatSkinAgentCursor = () => -1, chatSkinPromptEmpty = api.empty, chatSkinPromptDraft = api.draft;'
+      + 'const chatSkinAutosize = () => {}, chatSkinPlaceholder = () => {}, chatSkinSlashClose = () => {}, chatSkinWorking = () => false, chatSkinQueueAdd = () => {};'
+      + 'const chatSkinSubmit = (_id, _p, text) => sent.push(text);'
+      + fn('chatSkinSendNow') + 'return chatSkinSendNow;')(api, toasts, sent) as (id: string, p: unknown) => void;
+    ctx('t1', p);
+    assert.deepEqual({ toasts, sent }, { toasts: [], sent: ['hello'] }, shape + ': Chat view sends over the suggestion');
+    const typed = { ...paneOf(shape, { prompt: 'my draft', caret: 'end' }), exited: false } as Record<string, unknown>;
+    typed.chatSkin = { input: { value: 'hello' }, suggest: '', framing: false };
+    toasts.length = 0; sent.length = 0;
+    ctx('t1', typed);
+    assert.deepEqual({ toasts, sent }, { toasts: ['chat.send.draftShown'], sent: [] }, shape + ': control: a real terminal draft still refuses, quoted');
+  }
 });
 
 test('the chat view sees tap-to-talk listening: either dot, on a box high in a tall pane, and never from a reply (operator-reported on Windows)', () => {

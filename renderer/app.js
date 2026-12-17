@@ -11461,7 +11461,21 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
     if (String(chatSkinAgentCursor(p)) === before && chatSkinFooterFocus(p) && ++still >= 2) break;   // nothing moved twice: stop, never keep pressing blind (review)
   }
 }
-/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells) does not count. */
+/* Whether the text in Claude Code's prompt box sits AFTER its caret, with the caret at the box's very start (`top` is the ❯ row).
+   Claude Code parks the terminal's own cursor on its caret once a frame is drawn (measured on 2.1.351 in a pty: an empty box
+   with its suggestion or placeholder leaves the cursor at column 2 of the ❯ row; typed text, and a message put back after an
+   Esc, leave it after the text). So text with the caret still in front of it was not typed: it is Claude Code's suggestion or
+   placeholder, whatever it is coloured. Dim is only how it USUALLY arrives: on Windows, and on a Mac with Claude Code 2.1.351,
+   it can arrive undimmed, and read as typed text it refused every send (#382). Trusted only between frames (mid-frame the
+   cursor is wherever the painting is) and only while the operator holds no draft of their own in the terminal (they may
+   have moved the caret back over what they typed). */
+function chatSkinCaretAtStart(p, b, top) {
+  if (p.chatSkin && p.chatSkin.framing) return false;
+  if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
+  return b.baseY + b.cursorY === top && b.cursorX === 2;
+}
+/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells, or any text with the caret still in
+   front of it: chatSkinCaretAtStart) does not count. */
 function chatSkinPromptEmpty(p) {
   /* Only the LIVE prompt box: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last
      ❯ anywhere could be a stale row above a dialog, read as an empty prompt). No box on screen → not empty. */
@@ -11475,6 +11489,7 @@ function chatSkinPromptEmpty(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return false;
+    if (chatSkinCaretAtStart(p, b, top)) return true;   // #382: a suggestion, however it is coloured
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
       for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return false; }
@@ -11495,6 +11510,7 @@ function chatSkinPromptDraft(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return '';
+    if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
