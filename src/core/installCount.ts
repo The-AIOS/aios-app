@@ -1,0 +1,151 @@
+/**
+ * The install count (#366), written from the count service's privacy contract, The-AIOS/forum
+ * COUNT-PRIVACY.md (forum main 93b5d29). No file and no clock of its own, so every rule below is tested as it is
+ * written; the one network call, sendPing, takes its URL, so the tests read its exact bytes from a local stand-in.
+ * The files and the timer are main's (src/main/installCount.ts).
+ *
+ * What the contract fixes, and this file follows:
+ *   - Off by default. Turning it on makes an install secret, 32 random bytes, kept only on this machine and never sent.
+ *     Turning it off deletes it; on again makes a new one, unrelated to the old.
+ *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
+ *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
+ *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
+ *   - 400 or 413: dropped, not retried. Network failure, 429 or 5xx: retried after a random 1 to 6 hours, within the same
+ *     week; dropped when the week ends.
+ */
+import * as crypto from 'crypto';
+import * as http from 'http';
+import * as https from 'https';
+
+/** The endpoint, from the contract (section 1). */
+export const COUNT_URL = 'https://count.the-aios.com/v1/ping';
+/** The one User-Agent the ping carries: no platform, version or machine detail. */
+export const COUNT_USER_AGENT = 'aios-count/1';
+/** The contract this code is written from: COUNT-PRIVACY.md at forum main 93b5d29, by sha256. The test pins the
+ *  fixture copy to it, and the disclosure to the fixture's fields, so a new contract fails here until both follow. */
+export const COUNT_CONTRACT_SHA256 = '80f6a36ba38c9d8b0052f3d763c6a7ac4b4af4e4ad544818b46ea5a27fe7e9b4';
+
+export const RETRY_MIN_MS = 60 * 60 * 1000;
+export const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
+
+/** A new install secret: 32 bytes from the OS's secure random source, as 64 hex characters. */
+export function newInstallSecret(rand: (n: number) => Buffer = crypto.randomBytes): string {
+  return rand(32).toString('hex');
+}
+
+export function isInstallSecret(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+}
+
+/** The ISO 8601 week of an instant, in UTC: `YYYY-Www`. */
+export function isoWeekUTC(at: Date): string {
+  const d = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  const day = d.getUTCDay() || 7;            // Monday 1 … Sunday 7
+  d.setUTCDate(d.getUTCDate() + 4 - day);    // the Thursday of this week names its year
+  const year = d.getUTCFullYear();
+  const week = Math.ceil(((d.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+
+/** The instant the UTC ISO week holding `at` ends (the next Monday, 00:00 UTC). */
+export function weekEndsAt(at: Date): number {
+  const d = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
+  const day = new Date(d).getUTCDay() || 7;
+  return d + (8 - day) * 86_400_000;
+}
+
+/** The contract's week id: hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)). The secret is used as its 32 bytes. */
+export function weekId(installSecret: string, week: string): string {
+  return crypto.createHmac('sha256', Buffer.from(installSecret, 'hex')).update('aios-count/v1/week:' + week).digest('hex');
+}
+
+/** The contract's version format: X.Y.Z, an optional leading v, an optional -suffix of up to 32 of [0-9A-Za-z.-]. */
+export function countVersion(v: unknown): string | null {
+  const s = String(v ?? '').trim();
+  return /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,32})?$/.test(s) ? s : null;
+}
+
+export interface PingFields { week_id: string; surface: 'app'; surface_version: string; framework_release: string; week: string }
+
+/** The ping's fields, in the contract's order, or null when one would not pass the contract (then nothing is sent). */
+export function pingFields(installSecret: string, week: string, appVersion: string, frameworkRelease: string | null): PingFields | null {
+  const sv = countVersion(appVersion), fr = countVersion(frameworkRelease);
+  if (!isInstallSecret(installSecret) || !/^\d{4}-W\d{2}$/.test(week) || !sv || !fr) return null;
+  return { week_id: weekId(installSecret, week), surface: 'app', surface_version: sv, framework_release: fr, week };
+}
+
+/** Every header the ping sends, in order, and nothing else: no cookie, no Authorization, the fixed User-Agent. */
+export function pingHeaders(host: string, body: string): Array<[string, string]> {
+  return [
+    ['Host', host],
+    ['User-Agent', COUNT_USER_AGENT],
+    ['Content-Type', 'application/json'],
+    ['Content-Length', String(Buffer.byteLength(body))],
+    ['Connection', 'close'],
+  ];
+}
+
+/** What a ping's answer means. `status` is the HTTP status, or 0 when the network failed. */
+export function pingOutcome(status: number): 'done' | 'drop' | 'retry' {
+  if (status >= 200 && status < 300) return 'done';
+  if (status === 0 || status === 429 || status >= 500) return 'retry';
+  return 'drop';   // 400 and 413 by the contract; any other refusal is not hammered either
+}
+
+/** A retry delay, uniformly random in [1 h, 6 h]. */
+export function retryDelayMs(rand: () => number = Math.random): number {
+  return RETRY_MIN_MS + Math.floor(rand() * (RETRY_MAX_MS - RETRY_MIN_MS + 1));
+}
+
+/** What the App keeps on this machine while counting is on. Nothing else, and none of it is sent. */
+export interface CountState {
+  secret: string;
+  /** The last week whose ping is settled (sent, or dropped). */
+  settled?: string;
+  /** A retry waiting: the week it is for and when it may go. */
+  retryWeek?: string;
+  retryAt?: number;
+}
+
+/**
+ * What to do now. `null` state = counting is off: nothing. A week already settled: nothing. A retry for this week whose time
+ * has not come: wait until then. A retry left from a week that has ended is dropped, never sent.
+ */
+export function nextStep(state: CountState | null, now: number): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
+  if (!state || !isInstallSecret(state.secret)) return { act: 'none' };
+  const week = isoWeekUTC(new Date(now));
+  if (state.settled === week) return { act: 'none' };
+  if (state.retryWeek === week && typeof state.retryAt === 'number' && state.retryAt > now) return { act: 'wait', until: state.retryAt, week };
+  return { act: 'send', week };
+}
+
+/** The state after a ping for `week` was answered. A retry that would land after the week ends is a drop. */
+export function afterPing(state: CountState, week: string, status: number, now: number, rand: () => number = Math.random): CountState {
+  const outcome = pingOutcome(status);
+  const base: CountState = { secret: state.secret, settled: state.settled };
+  if (outcome !== 'retry') return { ...base, settled: week };
+  const at = now + retryDelayMs(rand);
+  if (at >= weekEndsAt(new Date(now))) return { ...base, settled: week };
+  return { ...base, retryWeek: week, retryAt: at };
+}
+
+/** Send one body to the endpoint. Resolves with the HTTP status, or 0 when the network failed. */
+export function sendPing(body: string, url: string = COUNT_URL, timeoutMs = 30_000): Promise<number> {
+  return new Promise((resolve) => {
+    let u: URL;
+    try { u = new URL(url); } catch { resolve(0); return; }
+    const mod = u.protocol === 'http:' ? http : https;   // http only for the tests' local stand-in; the endpoint is https
+    const headers: Record<string, string> = {};
+    for (const [k, v] of pingHeaders(u.host, body)) headers[k] = v;
+    let done = false;
+    const finish = (n: number) => { if (!done) { done = true; resolve(n); } };
+    const req = mod.request({ protocol: u.protocol, hostname: u.hostname, port: u.port || undefined, path: u.pathname, method: 'POST', headers, agent: false, timeout: timeoutMs }, (res) => {
+      res.resume();
+      res.on('end', () => finish(res.statusCode ?? 0));
+      res.on('error', () => finish(res.statusCode ?? 0));
+    });
+    req.on('timeout', () => { req.destroy(); finish(0); });
+    req.on('error', () => finish(0));
+    req.end(body);
+  });
+}

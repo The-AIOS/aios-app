@@ -71,6 +71,7 @@ import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
+import * as installCount from './installCount';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
 /**
@@ -2451,6 +2452,9 @@ ipcMain.handle('aios:removeFrequent', (_e, id: string) => {
 });
 // AIOS's own auto-update preference (USER.md), deliberately NOT on the claude:* channel
 ipcMain.handle('shell:setAutoUpdates', (_e, on: boolean) => { aios.setAutoUpdates(!!on); return aios.claudeConfig().autoUpdates; });
+/* #366: the install count's switch. Only a boolean crosses; the secret never leaves main. */
+ipcMain.handle('count:status', () => installCount.status());
+ipcMain.handle('count:set', (_e, on: unknown) => installCount.setEnabled(on === true));
 /* Is a command running in a pane's shell? The renderer asks before it closes a tab a finished session
    left behind: an idle shell is closed, a shell with something running in it is not. Answer by pane
    handle: `{ shell, child }`, where `child` is a process running under the shell (0 when idle); or
@@ -2920,6 +2924,7 @@ app.whenReady().then(() => {
   aios.applyLocale();            // load the resolved UI locale before building the menu
   const win = createWindow();
   mainWin = win;
+  installCount.start();   // #366: off by default; with no switch on, each check reads one missing file and stops
   if (E2E_HIDDEN) lockWindowHidden(win);
   /* macOS: THE RED BUTTON HIDES, IT DOES NOT QUIT. The Mac convention, and here it protects work:
      the terminals live in this window and the App answers the spawn-inbox, so a reflexive close

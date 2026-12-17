@@ -14745,6 +14745,20 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
+    /* #366: the install count. Off by default, Settings only; the disclosure names every field before the switch is on,
+       written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    const cnToggle = document.createElement('input');
+    cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
+    cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
+    cnToggle.addEventListener('change', async () => {
+      const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
+      cnToggle.checked = !!(st && st.on);
+      toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
+    });
+    const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
+    const cnList = el('ul', 'thint count-fields');
+    for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) cnList.appendChild(el('li', '', t('settings.' + k)));
+    cnRow.querySelector('.tlabel')?.append(cnList, el('div', 'thint', t('settings.countNot')), el('div', 'thint', t('settings.countSecret')));
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
