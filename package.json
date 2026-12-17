@@ -205,5 +205,9 @@
   },
   "overrides": {
     "js-yaml": "^4.3.2"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true,
+    "electron-winstaller": false
   }
 }
