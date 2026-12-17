@@ -6,7 +6,8 @@
  *
  * What the contract fixes, and this file follows:
  *   - On by default: with no record on this machine, the App makes an install secret, 32 random bytes, kept only here and
- *     never sent. No ping goes until the notice saying what is sent has been shown here. Turning it off deletes the secret
+ *     never sent, unless DO_NOT_TRACK=1. No ping goes until the operator has interacted with the notice here (the
+ *     notice-ack marker). Turning it off deletes the secret
  *     and leaves an off record, so the default never turns it back on; on again makes a new secret, unrelated to the old.
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
@@ -107,8 +108,9 @@ export interface CountState {
   /** A retry waiting: the week it is for and when it may go. */
   retryWeek?: string;
   retryAt?: number;
-  /** The notice saying what is sent has been shown on this machine. No ping goes before it. */
-  noticed?: boolean;
+  /** The notice-ack marker: the operator interacted with the notice on this machine (kept counting on, dismissed the notice,
+   *  or used the switch). A notice merely displayed, in a hidden window or anywhere, does not set it. No ping goes before it. */
+  noticeAck?: boolean;
 }
 
 /** What the file says: never decided (no file), turned off by the operator (an off record: no secret, no id), or on. */
@@ -148,20 +150,29 @@ export function writeCountState(s: CountState | typeof OFF_RECORD, file: string)
   fs.renameSync(tmp, file);
 }
 
-/** On by default: with no record (a new install, or one updating to the version that counts), a new secret, not yet noticed.
- *  An off record, or anything present but unreadable, is left as it is. Returns what the file now says. */
-export function ensureCountDefault(file: string, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
-  if (readCountFile(file).kind === 'unset') writeCountState({ secret: newInstallSecret(rand) }, file);
+/** `DO_NOT_TRACK=1` in the environment: the operator has already declined telemetry, so the default is off. */
+export function doNotTrack(env: NodeJS.ProcessEnv): boolean {
+  return String(env.DO_NOT_TRACK ?? '').trim() === '1';
+}
+
+/**
+ * On by default: with no record (a new install, or one updating to the version that counts), a new secret, without the
+ * notice-ack marker. With DO_NOT_TRACK=1 the default is off: no secret is made and nothing is written, so the default
+ * applies again only if that is unset. An off record, or anything present but unreadable, is left as it is. Returns what the
+ * file now says.
+ */
+export function ensureCountDefault(file: string, env: NodeJS.ProcessEnv = process.env, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
+  if (readCountFile(file).kind === 'unset' && !doNotTrack(env)) writeCountState({ secret: newInstallSecret(rand) }, file);
   return readCountFile(file);
 }
 
 /**
- * What to do now. `null` state = counting is off: nothing. Before the notice has been shown on this machine: nothing. A week
+ * What to do now. `null` state = counting is off: nothing. Before the notice-ack marker exists on this machine: nothing. A week
  * already settled: nothing. A retry for this week whose time
  * has not come: wait until then. A retry left from a week that has ended is dropped, never sent.
  */
 export function nextStep(state: CountState | null, now: number): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
-  if (!state || !isInstallSecret(state.secret) || state.noticed !== true) return { act: 'none' };
+  if (!state || !isInstallSecret(state.secret) || state.noticeAck !== true) return { act: 'none' };
   const week = isoWeekUTC(new Date(now));
   if (state.settled === week) return { act: 'none' };
   if (state.retryWeek === week && typeof state.retryAt === 'number' && state.retryAt > now) return { act: 'wait', until: state.retryAt, week };
@@ -171,7 +182,7 @@ export function nextStep(state: CountState | null, now: number): { act: 'none' }
 /** The state after a ping for `week` was answered. A retry that would land after the week ends is a drop. */
 export function afterPing(state: CountState, week: string, status: number, now: number, rand: () => number = Math.random): CountState {
   const outcome = pingOutcome(status);
-  const base: CountState = { secret: state.secret, settled: state.settled, ...(state.noticed === true ? { noticed: true } : {}) };
+  const base: CountState = { secret: state.secret, settled: state.settled, ...(state.noticeAck === true ? { noticeAck: true } : {}) };
   if (outcome !== 'retry') return { ...base, settled: week };
   const at = now + retryDelayMs(rand);
   if (at >= weekEndsAt(new Date(now))) return { ...base, settled: week };

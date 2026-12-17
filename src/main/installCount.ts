@@ -6,7 +6,7 @@
  *     (ensureDefault). Turning counting off replaces the file with the off record: the secret is gone, nothing is sent,
  *     and the default never turns it back on (COUNT-PRIVACY.md § 1).
  *   - When: a check shortly after launch, every hour while the App runs, when the operator turns it on, and when the notice
- *     is shown. Nothing goes before the notice; a week already settled sends nothing; a retry waits for its time.
+ *     is acknowledged. Nothing goes before the notice-ack marker; a week already settled sends nothing; a retry waits for its time.
  *   - The request: Node's own https, so none of Chromium's headers go out. Exactly the headers in pingHeaders.
  */
 import { app } from 'electron';
@@ -54,16 +54,16 @@ export async function checkNow(now: () => number = Date.now, send: (body: string
   if (armRetry) void checkNow(now, send);   // the retry's wait, armed once the pass is over
 }
 
-export function status(): { on: boolean; noticed: boolean } {
+export function status(): { on: boolean; acked: boolean } {
   const st = readState();
-  return { on: st !== null, noticed: st?.noticed === true };
+  return { on: st !== null, acked: st?.noticeAck === true };
 }
 
-/** The operator's switch. On: a new secret (the operator chose it, so the notice counts as seen), then a check. Off: the
+/** The operator's switch. On: a new secret (choosing it is an interaction with the notice, so it carries the marker), then a check. Off: the
  *  secret is replaced by the off record, which keeps the default from turning it back on, and nothing is sent. */
-export function setEnabled(on: boolean): { on: boolean; noticed: boolean } {
+export function setEnabled(on: boolean): { on: boolean; acked: boolean } {
   if (on) {
-    if (!readState()) writeState({ secret: newInstallSecret(), noticed: true });
+    if (!readState()) writeState({ secret: newInstallSecret(), noticeAck: true });
     void checkNow();
   } else {
     if (waitTimer) { clearTimeout(waitTimer); waitTimer = undefined; }
@@ -72,15 +72,17 @@ export function setEnabled(on: boolean): { on: boolean; noticed: boolean } {
   return status();
 }
 
-/** The notice saying what is sent was shown on this machine: from now on the weekly ping may go. */
-export function noticeShown(): { on: boolean; noticed: boolean } {
+/** The operator interacted with the notice (kept counting on, or dismissed it): the notice-ack marker. From now on the
+ *  weekly ping may go. Called only from a click, never from showing the notice. */
+export function noticeAck(): { on: boolean; acked: boolean } {
   const st = readState();
-  if (st && st.noticed !== true) { writeState({ ...st, noticed: true }); void checkNow(); }
+  if (st && st.noticeAck !== true) { writeState({ ...st, noticeAck: true }); void checkNow(); }
   return status();
 }
 
 /** On by default: with no record on this machine (a new install, or one updating to this version), counting starts on,
- *  with a new secret and no ping until the notice has been shown. An off record stays off. */
+ *  with a new secret and no ping until the notice-ack marker exists. DO_NOT_TRACK=1 makes the default off. An off record
+ *  stays off. */
 export function ensureDefault(file: string = stateFile()): void { ensureCountDefault(file); }
 
 /** Started once the App is ready. Off, or before the notice was shown, every check reads one file and stops. */

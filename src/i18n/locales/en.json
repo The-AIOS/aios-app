@@ -465,6 +465,8 @@
   "count.lead": "To know how many people use the AIOS, the App now sends one anonymous ping a week. It is on; here is exactly what is sent, and one click turns it off. Settings has the same switch.",
   "count.isOn": "Counting is on.",
   "count.isOff": "Counting is off. Nothing is sent, and it stays off; Settings turns it back on.",
+  "count.askKeep": "Counting is on, and nothing is sent until you answer here.",
+  "count.keepOn": "Keep counting on",
   "count.turnOff": "Turn counting off",
   "settings.account": "Account",
   "settings.signedInAs": "Signed in as",

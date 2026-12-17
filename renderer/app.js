@@ -5314,6 +5314,9 @@ function submitToPty(id, text, stillWaiting, opts) {
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
+     hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
+  if (p.kind === 'view' && p.path === '::count') await window.glassShell.countAck().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -13866,30 +13869,34 @@ async function planMyDay() {
 
 /* ── #366: the install count's notice ────────────────────────────────────────────────────────────
    One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
-   after an update. Showing it is what lets the first ping go (count:noticed); one click turns counting off. */
+   after an update. The first ping waits for the notice-ack marker, which only the operator's interaction sets: Keep counting
+   on, Turn counting off, or closing the notice tab by hand (requestClosePane). Showing it sets nothing, so a notice in a
+   hidden window, or one never looked at, lets nothing go. */
 function countDisclosure(parent, cls) {
   const list = el('ul', cls + ' count-fields');
   for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
   parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
-/** The disclosure, the state, and the one-click off, in a notice; showing it marks the notice as seen while counting is on. */
-async function countNoticeBody(parent, cls) {
+/** The disclosure, the state, and the two answers. `after` runs once the operator has answered (the notice tab closes). */
+async function countNoticeBody(parent, cls, after) {
   countDisclosure(parent, cls);
   const acts = el('div', 'step-acts');
   const state = el('div', cls);
   parent.append(state, acts);
   const paint = (st) => {
     acts.textContent = '';
-    state.textContent = st && st.on ? t('count.isOn') : t('count.isOff');
-    if (st && st.on) {
-      const off = el('button', 'vbtn', t('count.turnOff'));
-      off.addEventListener('click', async () => paint(await window.glassShell.countSet(false).catch(() => null)));
-      acts.appendChild(off);
+    state.textContent = !(st && st.on) ? t('count.isOff') : st.acked ? t('count.isOn') : t('count.askKeep');
+    if (!(st && st.on)) return;
+    if (!st.acked) {
+      const keep = el('button', 'vbtn primary', t('count.keepOn'));
+      keep.addEventListener('click', async () => { paint(await window.glassShell.countAck().catch(() => null)); if (after) after(); });
+      acts.appendChild(keep);
     }
+    const off = el('button', 'vbtn', t('count.turnOff'));
+    off.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); });
+    acts.appendChild(off);
   };
-  let st = await window.glassShell.countStatus().catch(() => null);
-  if (st && st.on && !st.noticed) st = await window.glassShell.countNoticed().catch(() => st);
-  paint(st);
+  paint(await window.glassShell.countStatus().catch(() => null));
 }
 function openCountNoticeTab() {
   openToolTab('::count', t('count.tab'), async (body) => {
@@ -13899,15 +13906,15 @@ function openCountNoticeTab() {
     wrap.appendChild(el('div', 'tsub', t('count.lead')));
     const box = el('section', 'ns-sect');
     wrap.appendChild(box);
-    await countNoticeBody(box, 'ns-b');
+    await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
   });
 }
-/** Once after updating to a version that counts: an install that already had a profile, counting on, notice not yet shown.
- *  A first-ever launch is told on Next steps instead, at the end of setup. */
+/** After updating into counting: an install that already had a profile, counting on, no notice-ack marker yet. A first-ever
+ *  launch is told on Next steps instead, at the end of setup. Until the operator answers, it opens again at the next launch. */
 async function maybeShowCountNotice() {
   if (PROFILE_WAS_EMPTY) return;
   const st = await window.glassShell.countStatus().catch(() => null);
-  if (st && st.on && !st.noticed) openCountNoticeTab();
+  if (st && st.on && !st.acked) openCountNoticeTab();
 }
 
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────

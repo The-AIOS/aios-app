@@ -2455,7 +2455,7 @@ ipcMain.handle('shell:setAutoUpdates', (_e, on: boolean) => { aios.setAutoUpdate
 /* #366: the install count's switch. Only a boolean crosses; the secret never leaves main. */
 ipcMain.handle('count:status', () => installCount.status());
 ipcMain.handle('count:set', (_e, on: unknown) => installCount.setEnabled(on === true));
-ipcMain.handle('count:noticed', () => installCount.noticeShown());
+ipcMain.handle('count:ack', () => installCount.noticeAck());
 /* Is a command running in a pane's shell? The renderer asks before it closes a tab a finished session
    left behind: an idle shell is closed, a shell with something running in it is not. Answer by pane
    handle: `{ shell, child }`, where `child` is a process running under the shell (0 when idle); or

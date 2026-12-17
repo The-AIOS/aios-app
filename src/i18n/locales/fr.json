@@ -465,6 +465,8 @@
   "count.lead": "Pour savoir combien de personnes utilisent AIOS, l’App envoie désormais un ping anonyme par semaine. C’est activé ; voici exactement ce qui est envoyé, et un clic le désactive. Les Réglages ont le même interrupteur.",
   "count.isOn": "Le comptage est activé.",
   "count.isOff": "Le comptage est désactivé. Rien n’est envoyé et il le reste ; les Réglages le réactivent.",
+  "count.askKeep": "Le comptage est activé, et rien n’est envoyé tant que vous n’avez pas répondu ici.",
+  "count.keepOn": "Garder le comptage",
   "count.turnOff": "Désactiver le comptage",
   "settings.account": "Compte",
   "settings.signedInAs": "Connecté en tant que",

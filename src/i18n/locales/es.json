@@ -465,6 +465,8 @@
   "count.lead": "Para saber cuántas personas usan AIOS, la App ahora envía un ping anónimo a la semana. Está encendido; esto es exactamente lo que se envía, y un clic lo apaga. Ajustes tiene el mismo interruptor.",
   "count.isOn": "El conteo está encendido.",
   "count.isOff": "El conteo está apagado. No se envía nada y queda apagado; Ajustes lo vuelve a encender.",
+  "count.askKeep": "El conteo está encendido, y no se envía nada hasta que respondas aquí.",
+  "count.keepOn": "Mantener el conteo",
   "count.turnOff": "Apagar el conteo",
   "settings.account": "Cuenta",
   "settings.signedInAs": "Sesión iniciada como",

@@ -465,6 +465,8 @@
   "count.lead": "Para saber quantas pessoas usam o AIOS, o App agora envia um ping anônimo por semana. Está ligado; aqui está exatamente o que é enviado, e um clique desliga. As Configurações têm o mesmo botão.",
   "count.isOn": "A contagem está ligada.",
   "count.isOff": "A contagem está desligada. Nada é enviado e ela continua desligada; as Configurações a ligam de novo.",
+  "count.askKeep": "A contagem está ligada, e nada é enviado até você responder aqui.",
+  "count.keepOn": "Manter a contagem",
   "count.turnOff": "Desligar a contagem",
   "settings.account": "Conta",
   "settings.signedInAs": "Conectado como",
