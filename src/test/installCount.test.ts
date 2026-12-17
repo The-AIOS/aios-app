@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   COUNT_CONTRACT_SHA256, COUNT_URL, COUNT_USER_AGENT, RETRY_MAX_MS, RETRY_MIN_MS,
-  DNT_PROBE, OFF_RECORD, afterPing, countEnv, countVersion, doNotTrack, ensureCountDefault, shellDoNotTrack, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
+  DNT_PROBE, OFF_RECORD, afterPing, countEnv, needsDntProbe, countVersion, doNotTrack, ensureCountDefault, shellDoNotTrack, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
 } from '../core/installCount';
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -253,7 +253,15 @@ test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder lau
   assert.deepEqual(countEnv({ A: 'x' }, false), { A: 'x' });
   assert.equal(doNotTrack(countEnv({}, true)), true);
   const svc = read('src/main/installCount.ts');
-  assert.match(svc, /execFile\(sh, \['-ilc', DNT_PROBE\]/, 'a login, interactive shell, as the terminal reads it');
+  assert.match(svc, /const cp = execFile\(sh, \['-ilc', DNT_PROBE\], \{ timeout: 8000, killSignal: 'SIGKILL', windowsHide: true \}/, 'a login, interactive shell, killed outright at the timeout');
+  assert.match(svc, /cp\.stdin\?\.end\(\);/, 'stdin closed at once, so a profile that reads it cannot wait out the timeout');
+  assert.match(svc, /if \(!needsDntProbe\(readCountFile\(stateFile\(\)\), process\.env\)\) return Promise\.resolve\(false\);/, 'no shells started when the answer cannot change anything');
+  const SA = { secret: SECRET };
+  assert.equal(needsDntProbe({ kind: 'unset' }, {}), true);
+  assert.equal(needsDntProbe({ kind: 'on', state: SA }, {}), true, 'default-on, unanswered: DO_NOT_TRACK could still withdraw it');
+  assert.equal(needsDntProbe({ kind: 'on', state: { ...SA, noticeAck: true } }, {}), false, 'answered');
+  assert.equal(needsDntProbe({ kind: 'off' }, {}), false, 'off');
+  assert.equal(needsDntProbe({ kind: 'unset' }, { DO_NOT_TRACK: '1' }), false, 'already known from the environment');
   assert.match(svc, /ensureDefault\(countEnv\(process\.env, dnt\)\)/, 'the default reads the shell\'s answer');
   assert.match(svc, /export async function checkNow[^{]*\{\n\s+if \(inFlight\) return;\n\s+await settle\(\);/, 'no ping before the default is settled');
   const main = read('src/main/main.ts');
@@ -281,10 +289,10 @@ test('the disclosure, in every locale, names every field the contract sends, the
   assert.match(en['settings.countSecret'], /twice that week/);
   assert.match(en['settings.countHint'], /^On by default\./);
   assert.match(en['settings.countSecret'], /keeps counting off/);
-  assert.equal(en['settings.countDnt'], 'DO_NOT_TRACK=1 is respected: with it set, counting is off by default.');
+  assert.equal(en['settings.countDnt'], 'DO_NOT_TRACK=1 turns counting off by default. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const v = (JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>)['settings.countDnt'];
-    assert.ok(v.includes('DO_NOT_TRACK=1') && !/launchctl|shell/i.test(v), `${loc}: respected, with no launch caveat`);
+    assert.ok(v.includes('DO_NOT_TRACK=1') && /bash/.test(v) && /zsh/.test(v) && /fish/.test(v) && !/launchctl/.test(v), `${loc}: names where it is read, and what is not`);
   }
   assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });

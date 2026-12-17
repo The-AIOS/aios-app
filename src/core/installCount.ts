@@ -164,6 +164,14 @@ export function shellDoNotTrack(outputs: Array<string | null>): boolean {
   return outputs.some((o) => [...String(o ?? '').matchAll(/@@DNT=([^@\n]*)@@/g)].some((m) => m[1].trim() === '1'));
 }
 
+/** Whether the shell needs asking at all: only while its answer can change something, a record not decided yet (unset) or a
+ *  default-on record the operator has not answered. An off record, an answered one, or DO_NOT_TRACK=1 already in the App's
+ *  environment needs no login shells started (review). */
+export function needsDntProbe(f: CountFile, env: NodeJS.ProcessEnv): boolean {
+  if (doNotTrack(env)) return false;
+  return f.kind === 'unset' || (f.kind === 'on' && f.state.noticeAck !== true);
+}
+
 /** The environment the default reads: the App's own, with DO_NOT_TRACK=1 when the operator's shell exports it. A Dock or
  *  Finder launch does not inherit a shell export, so the shell is asked too. */
 export function countEnv(env: NodeJS.ProcessEnv, shellDnt: boolean): NodeJS.ProcessEnv {

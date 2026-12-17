@@ -12,7 +12,7 @@
 import { app } from 'electron';
 import * as path from 'path';
 import { execFile } from 'child_process';
-import { DNT_PROBE, OFF_RECORD, afterPing, countEnv, ensureCountDefault, shellDoNotTrack, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
+import { DNT_PROBE, OFF_RECORD, afterPing, countEnv, ensureCountDefault, needsDntProbe, readCountFile, shellDoNotTrack, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
 import { installedFramework } from './frameworkPair';
 import { probeShell } from './aios';
 
@@ -99,9 +99,14 @@ export function ensureDefault(env: NodeJS.ProcessEnv = process.env, file: string
  */
 function probeShellDnt(): Promise<boolean> {
   if (process.platform === 'win32') return Promise.resolve(false);
+  if (!needsDntProbe(readCountFile(stateFile()), process.env)) return Promise.resolve(false);   // nothing it could change (review)
   const shells = [...new Set([probeShell(), process.env.SHELL].filter((s): s is string => !!s && /\/(bash|zsh)$/.test(s)))];
   return Promise.all(shells.map((sh) => new Promise<string | null>((res) => {
-    execFile(sh, ['-ilc', DNT_PROBE], { timeout: 8000, windowsHide: true }, (err, out) => res(err ? null : String(out)));
+    /* SIGKILL at the timeout: an interactive zsh ignores SIGTERM, Node's default, so a profile that blocks would outlive it
+       (measured: a .zshrc reading stdin, still running 30 s on). And stdin is closed at once, so a profile that reads it gets
+       end-of-file and goes on (review; measured 12 ms). */
+    const cp = execFile(sh, ['-ilc', DNT_PROBE], { timeout: 8000, killSignal: 'SIGKILL', windowsHide: true }, (err, out) => res(err ? null : String(out)));
+    cp.stdin?.end();
   }))).then(shellDoNotTrack, () => false);
 }
 
