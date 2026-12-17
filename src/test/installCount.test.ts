@@ -1,5 +1,5 @@
 /**
- * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main e74e8dc,
+ * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main e8b16ea,
  * byte for byte, pinned by sha256: a new contract fails here until the code, the disclosure and the pin follow.
  */
 import { test } from 'node:test';
@@ -31,6 +31,18 @@ function contractFields(): string[] {
 
 test('the fixture is the contract, byte for byte, as pinned', () => {
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(CONTRACT)).digest('hex'), COUNT_CONTRACT_SHA256);
+});
+
+test('the contract states the rules the App follows: on by default, the notice-ack gate, DO_NOT_TRACK, off stays off', () => {
+  const c = contract();
+  for (const line of [
+    'Counting is on by default, in the App and, separately, in Glass, unless the operator has already declined telemetry:',
+    '`DO_NOT_TRACK=1` in the environment makes the default off, in the App and in Glass.',
+    '**No ping is sent until the notice has been shown on that machine.** *Shown* means an operator interaction with the notice: dismissing it, choosing to keep counting on, or turning it off.',
+    'The surface records that interaction as a notice-ack marker, and no ping is sent before that marker exists.',
+    'The surface keeps only a plain "off" marker, with no secret and no id in it.',
+    'the default never turns it back on, and only the operator does.',
+  ]) assert.ok(c.includes(line), line);
 });
 
 test('the ping sends exactly the contract\'s fields, in its order, to its endpoint, with its User-Agent and week id', () => {
