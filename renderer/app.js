@@ -12581,11 +12581,12 @@ function chatSkinMakeItem(role, cs) {
   return { node, body: node, role: 'system' };
 }
 /* A message the bus typed (another session, a routine) is labelled with its sender instead of passing as the operator's own.
-   Main matches the text against the provenance log the surfaces keep. */
-function chatSkinBusLabel(rec, text) {
+   Main matches the text against the provenance log the surfaces keep, near the message's time (`ts`): the same words typed by
+   the operator long after the bus typed them are the operator's (0.20.1 hand test, A4). */
+function chatSkinBusLabel(rec, text, ts) {
   const gs = typeof window !== 'undefined' ? window.glassShell : null;
   if (!text.trim() || !gs || typeof gs.chatBusFrom !== 'function') return;
-  Promise.resolve(gs.chatBusFrom(text)).then((r) => {
+  Promise.resolve(gs.chatBusFrom(text, typeof ts === 'string' ? ts : undefined)).then((r) => {
     if (!r || rec.text !== text || !rec.node.isConnected) return;
     rec.node.classList.add('from-bus');
     let tag = rec.node.querySelector('.chat-from');
@@ -12960,7 +12961,7 @@ function chatSkinUpsert(cs, item, animate, before) {
     }
     rec.node.hidden = !text.trim();   // a tool-only message leaves no empty bubble
   } else if (rec.role === 'user') {
-    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
+    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
     rec.node.hidden = !text.trim() || CS_HIDDEN_CMD.test(text.trim());
   } else if (rec.role === 'tool') {
     rec.info = chatToolInfo(item);
