@@ -63,3 +63,17 @@ test('an unsigned Windows build stops the lane before anything is attached, so i
   assert.match(step, /^\s+exit 1\s*$/m, 'and it stops the lane');
   assert.ok(at < wf.indexOf('- name: Attach the Windows artifacts'), 'before the installer is attached');
 });
+
+test('#364: RELEASING.md names every workflow in the release environment, and says a re-run asks for approval again', () => {
+  const doc = fs.readFileSync('RELEASING.md', 'utf8');
+  const named = fs.readdirSync(DIR).filter((n) => /\.ya?ml$/.test(n) && /^ {4}environment: release\s*$/m.test(fs.readFileSync(path.join(DIR, n), 'utf8'))).sort();
+  assert.ok(named.length >= 5, 'the lanes, publish and canary');
+  const line = /The (\w+) workflows that name\nit: ([^\n]+)\./.exec(doc);
+  assert.ok(line, 'the list of workflows');
+  assert.deepEqual([...line![2].matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort(), named, 'every one, and only those');
+  const words: Record<number, string> = { 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven' };
+  assert.equal(line![1], words[named.length], 'and the count says how many');
+  assert.match(doc, /\*\*A re-run asks for approval again\*\*/);
+  const steps = doc.slice(doc.indexOf('### Approvals, in order'));
+  assert.ok(steps.indexOf('**The three tag runs**') > 0 && steps.indexOf('**Any re-run of a lane**') > steps.indexOf('**The three tag runs**') && steps.indexOf('**Publish release**') > steps.indexOf('**Any re-run of a lane**'), 'the order the sheet copies');
+});
