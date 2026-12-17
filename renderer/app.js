@@ -5239,8 +5239,16 @@ const BUS_COMPOSE_STALE_MS = 3 * 60 * 1000;
 /* Terminal-generated replies arrive through the same onData as keys: focus in/out, cursor-position and
    device-attribute reports, mode reports, OSC answers, mouse reports. None of them is the operator writing. */
 const TERM_REPLY = /\x1b\[[IO]|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}/g;
+/* Keys that move the caret in a prompt without typing (#386): arrows (plain, modified, application mode), Home and End in every
+   form xterm sends, Ctrl-A/B/E/F, and Alt/Option-B/F (a word left or right). */
+const CARET_MOVE = /\x1b\[(?:\d+(?:;\d+)?)?[ABCDHF]|\x1bO[ABCDHF]|\x1b\[[1478]~|\x1b[bf]|[\x01\x02\x05\x06]/g;
+/* A left-button press reported by the terminal (SGR or legacy form): a click that can move the caret, in a program that asks for
+   clicks. Claude Code 2.1.351 asks for none (it turns on bracketed paste only), so today a click cannot move its caret. */
+const CARET_CLICK = /\x1b\[<0;\d+;\d+M|\x1b\[M /;
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
+  const click = CARET_CLICK.test(d);
+  if (click) p.caretMoved = true;
   d = d.replace(TERM_REPLY, '');
   if (!d) return;                                    // only the terminal answering: the draft is unchanged
   p.lastKeyAt = Date.now();
@@ -5251,6 +5259,13 @@ function noteOperatorKeys(p, d) {
     if (!p.inPaste) rest += d[k];
     k++;
   }
+  /* #386: a caret moved since the last Enter or Ctrl-C means a draft in the terminal may hold its caret at the start, where it
+     reads like Claude Code's suggestion (chatSkinCaretAtStart). Noted until the next Enter or Ctrl-C, however long ago. */
+  let moved = -1;
+  for (const m of rest.matchAll(CARET_MOVE)) moved = m.index;
+  const ended = Math.max(rest.lastIndexOf('\r'), rest.lastIndexOf('\x03'));
+  if (click || moved > ended) p.caretMoved = true;
+  else if (ended >= 0) p.caretMoved = false;
   const was = !!p.composing;
   if (p.inPaste) p.composing = true;
   else {
@@ -11468,9 +11483,12 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
    placeholder, whatever it is coloured. Dim is only how it USUALLY arrives: on Windows, and on a Mac with Claude Code 2.1.351,
    it can arrive undimmed, and read as typed text it refused every send (#382). Trusted only between frames (mid-frame the
    cursor is wherever the painting is) and only while the operator holds no draft of their own in the terminal (they may
-   have moved the caret back over what they typed). */
+   have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
+   last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
+   it sits, #386). */
 function chatSkinCaretAtStart(p, b, top) {
   if (p.chatSkin && p.chatSkin.framing) return false;
+  if (p.caretMoved) return false;
   if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
   return b.baseY + b.cursorY === top && b.cursorX === 2;
 }
@@ -13519,6 +13537,7 @@ const CS_PASTE_DRAFT = /^\[Pasted text #\d+/;   // how Claude Code's box shows a
 function chatSkinSubmit(id, p, text) {
   const cs = p.chatSkin;
   cs.lastSubmitAt = Date.now();
+  p.caretMoved = false;   // #386: the send's Enter submits the box, as the operator's own Enter does
   cs.suggest = ''; cs.suggestGoneAt = 0;   // a send ends the suggestion now: it is never held into the next turn
   cs.staleSpinner = '';   // a new turn: any spinner from here on is live
   cs.turnStartAt = Date.now();   // the working line's own clock (chatSkinWorkMeta)

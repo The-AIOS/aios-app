@@ -3794,7 +3794,7 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
   const suggestion = 'yes, run the tests';
   /* `shape`: 'windows' is what ConPTY hands on (a plain space after ❯, every row padded to the full width, and history above, so
      the box sits below baseY); 'mac' keeps Claude Code's no-break space and unpadded rows, with no history. */
-  const paneOf = (shape: 'windows' | 'mac', o: { prompt?: string; dim?: boolean; caret?: 'start' | 'end' | 'none'; framing?: boolean; composing?: boolean; keyAgo?: number } = {}) => {
+  const paneOf = (shape: 'windows' | 'mac', o: { prompt?: string; dim?: boolean; caret?: 'start' | 'end' | 'none'; framing?: boolean; composing?: boolean; keyAgo?: number; caretMoved?: boolean } = {}) => {
     const cols = 80;
     const prompt = o.prompt ?? suggestion;
     const gap = shape === 'windows' ? ' ' : '\u00a0';
@@ -3813,7 +3813,7 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
     });
     const cursorX = caret === 'start' ? 2 : caret === 'end' ? 2 + prompt.length : undefined;
     return {
-      composing: !!o.composing, lastKeyAt: Date.now() - (o.keyAgo ?? 1000),
+      composing: !!o.composing, lastKeyAt: Date.now() - (o.keyAgo ?? 1000), caretMoved: !!o.caretMoved,
       chatSkin: { framing: !!o.framing },
       term: { rows, buffer: { active: {
         length: screen.length, baseY, cursorX, cursorY: caret === 'none' ? undefined : top - baseY,
@@ -3835,6 +3835,11 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
     assert.equal(api.empty(paneOf(shape, { composing: true })), false, shape + ': the operator typing in the terminal: caret not trusted');
     assert.equal(api.draft(paneOf(shape, { composing: true })), suggestion, shape + ': and the text is quoted as theirs');
     assert.equal(api.empty(paneOf(shape, { composing: true, keyAgo: 4 * 60 * 1000 })), true, shape + ': a draft flag with no key for 4 min is abandoned (BUS_COMPOSE_STALE_MS)');
+    /* #386: an operator draft with its caret moved back to the start and left past the 3 min stays a draft. */
+    const parked = { prompt: 'my own draft', composing: true, keyAgo: 4 * 60 * 1000, caretMoved: true };
+    assert.equal(api.empty(paneOf(shape, parked)), false, shape + ': caret moved to the start, idle 4 min: still a draft');
+    assert.equal(api.draft(paneOf(shape, parked)), 'my own draft', shape + ': and quoted as the operator\'s');
+    assert.equal(api.empty(paneOf(shape, { caretMoved: false })), true, shape + ': a suggestion with no caret move still reads as empty');
   }
   /* The send itself, through chatSkinSendNow with the real readers: the message goes, and no refusal is shown. */
   for (const shape of ['windows', 'mac'] as const) {
@@ -3856,7 +3861,42 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
     toasts.length = 0; sent.length = 0;
     ctx('t1', typed);
     assert.deepEqual({ toasts, sent }, { toasts: ['chat.send.draftShown'], sent: [] }, shape + ': control: a real terminal draft still refuses, quoted');
+    const parked = { ...paneOf(shape, { prompt: 'my own draft', composing: true, keyAgo: 4 * 60 * 1000, caretMoved: true }), exited: false } as Record<string, unknown>;
+    parked.chatSkin = { input: { value: 'hello' }, suggest: '', framing: false };
+    toasts.length = 0; sent.length = 0;
+    ctx('t1', parked);
+    assert.deepEqual({ toasts, sent }, { toasts: ['chat.send.draftShown'], sent: [] }, shape + ': #386: a terminal draft with its caret moved to the start, idle 4 min, still refuses a Chat send');
   }
+});
+
+test('#386: a caret-moving key in the terminal is noted until the next Enter or Ctrl-C, a click too; nothing else sets it', () => {
+  const grabLine = (head: string): string => app.slice(app.indexOf(head), app.indexOf('\n', app.indexOf(head)) + 1);
+  const at = app.indexOf('function noteOperatorKeys(');
+  const note = new Function('window', grabLine('const TERM_REPLY') + grabLine('const CARET_MOVE') + grabLine('const CARET_CLICK')
+    + app.slice(at, app.indexOf('\n}\n', at) + 2) + 'return noteOperatorKeys;')({ glassShell: { busComposing: () => {} } }) as (p: object, d: string) => void;
+  const after = (...chunks: string[]) => { const p: { caretMoved?: boolean } = {}; for (const c of chunks) note(p, c); return !!p.caretMoved; };
+  assert.equal(after('my draft'), false, 'typing alone moves nothing');
+  for (const [key, what] of [['\x1b[H', 'Home'], ['\x1b[1~', 'Home (vt)'], ['\x1bOH', 'Home (app mode)'], ['\x1b[F', 'End'], ['\x1b[4~', 'End (vt)'],
+    ['\x1b[D', 'left'], ['\x1bOD', 'left (app mode)'], ['\x1b[1;5D', 'Ctrl-left'], ['\x1b[1;3D', 'Alt-left'], ['\x1b[A', 'up'], ['\x1b[C', 'right'],
+    ['\x01', 'Ctrl-A'], ['\x05', 'Ctrl-E'], ['\x02', 'Ctrl-B'], ['\x06', 'Ctrl-F'], ['\x1bb', 'Option-left (word)'], ['\x1bf', 'Option-right (word)']] as const) {
+    assert.equal(after('my draft', key), true, what + ' is a caret move');
+    assert.equal(after('my draft', key, 'more'), true, what + ', then more typing: still noted');
+    assert.equal(after('my draft', key, '\r'), false, what + ', then Enter: cleared');
+    assert.equal(after('my draft', key, '\x03'), false, what + ', then Ctrl-C: cleared');
+  }
+  assert.equal(after('my draft\x1b[H\r'), false, 'a move and an Enter in one chunk: the Enter comes last, cleared');
+  assert.equal(after('sent\rnew\x1b[H'), true, 'an Enter then a move in one chunk: noted');
+  assert.equal(after('my draft', '\x1b[<0;12;5M'), true, 'a left click reported by the terminal (SGR)');
+  assert.equal(after('my draft', '\x1b[M !!'), true, 'a left click (legacy report)');
+  assert.equal(after('my draft', '\x1b[<0;12;5m'), false, 'a release alone is not a click');
+  assert.equal(after('my draft', '\x1b[<2;12;5M'), false, 'a right click does not move the caret');
+  assert.equal(after('\x1b[200~text with \x1b[D inside\x1b[201~'), false, 'a move sequence inside a paste is text, not a key');
+  assert.equal(after('my draft', '\x1b[I', '\x1b[12;5R'), false, 'focus and cursor reports are the terminal answering');
+  assert.equal(after('abc'), false, 'control: plain letters');
+  /* A Chat view send ends with the App's own Enter, which submits the box: the note goes with it, or a send would keep the
+     caret rule off for that session until the operator next pressed Enter in the terminal. */
+  const sub = skin.slice(skin.indexOf('function chatSkinSubmit('), skin.indexOf('\n}\n', skin.indexOf('function chatSkinSubmit(')));
+  assert.match(sub, /\n  p\.caretMoved = false;/, 'chatSkinSubmit clears the note');
 });
 
 test('the chat view sees tap-to-talk listening: either dot, on a box high in a tall pane, and never from a reply (operator-reported on Windows)', () => {
