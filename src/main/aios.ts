@@ -1472,6 +1472,12 @@ export async function setRotation(change: RotationChange): Promise<{ ok: boolean
   return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
 }
 
+/** #357: what the limit rule reads, from the last account answer (anthropicAccounts refreshes it): the rows, the stored
+ *  rotation setting's `enabled` (null when the framework does not send it) and the watcher's pause. */
+export function rotationRuleNow(): { rows: AccountRow[]; enabled: boolean | null; pausedUntil: number | null } {
+  return { rows: swapCache.rows, enabled: rotationCache ? rotationCache.enabled.value : null, pausedUntil: swapCache.rule ? swapCache.rule.pausedUntil : null };
+}
+
 export async function anthropicAccounts(): Promise<AccountsAnswer> {
   const r = frameworkRoot();
   if (!r) return { accounts: [], error: '' };
