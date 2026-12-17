@@ -3829,7 +3829,10 @@ async function tgChipMenu(gid, z) {
   } else if (pick === 'close') {
     /* Each member through the SAME close a tab's × uses, so a live session still gets its
        capture-or-end picker. One at a time: those pickers are modal. */
-    for (const id of tgMembers(gid)) await requestClosePane(id);
+    /* #366: closing a whole group is not an answer to the count's notice (review): its tab closes without the notice-ack
+       marker and opens again at the next launch. Only its own tab's × is a dismissal. */
+    closingGroup = true;
+    try { for (const id of tgMembers(gid)) await requestClosePane(id); } finally { closingGroup = false; }
   }
 }
 
@@ -5311,9 +5314,14 @@ function submitToPty(id, text, stillWaiting, opts) {
        never meet a modal, because there is no hand there to answer it.
    It asks; it does not capture. Wrapping the session up first is what the RUNNING row's
    close and kill actions already offer. */
+/** True while a whole tab group closes (tgChipMenu): requestClosePane then closes the count's notice without answering it. */
+let closingGroup = false;
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
+     hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
+  if (p.kind === 'view' && p.path === '::count' && !closingGroup) await window.glassShell.countAck().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -13864,6 +13872,56 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
+/* ── #366: the install count's notice ────────────────────────────────────────────────────────────
+   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
+   after an update. The first ping waits for the notice-ack marker, which only the operator's interaction sets: Keep counting
+   on, Turn counting off, or closing the notice tab by hand (requestClosePane). Showing it sets nothing, so a notice in a
+   hidden window, or one never looked at, lets nothing go. */
+function countDisclosure(parent, cls) {
+  const list = el('ul', cls + ' count-fields');
+  for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
+  parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
+}
+/** The disclosure, the state, and the two answers. `after` runs once the operator has answered (the notice tab closes). */
+async function countNoticeBody(parent, cls, after) {
+  countDisclosure(parent, cls);
+  const acts = el('div', 'step-acts');
+  const state = el('div', cls);
+  parent.append(state, acts);
+  const paint = (st) => {
+    acts.textContent = '';
+    state.textContent = !(st && st.on) ? t('count.isOff') : st.acked ? t('count.isOn') : t('count.askKeep');
+    if (!(st && st.on)) return;
+    if (!st.acked) {
+      const keep = el('button', 'vbtn primary', t('count.keepOn'));
+      keep.addEventListener('click', async () => { paint(await window.glassShell.countAck().catch(() => null)); if (after) after(); });
+      acts.appendChild(keep);
+    }
+    const off = el('button', 'vbtn', t('count.turnOff'));
+    off.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); });
+    acts.appendChild(off);
+  };
+  paint(await window.glassShell.countStatus().catch(() => null));
+}
+function openCountNoticeTab() {
+  openToolTab('::count', t('count.tab'), async (body) => {
+    const wrap = el('div', 'tool home');
+    body.appendChild(wrap);
+    wrap.appendChild(el('div', 'tbig', t('count.title')));
+    wrap.appendChild(el('div', 'tsub', t('count.lead')));
+    const box = el('section', 'ns-sect');
+    wrap.appendChild(box);
+    await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
+  });
+}
+/** After updating into counting: an install that already had a profile, counting on, no notice-ack marker yet. A first-ever
+ *  launch is told on Next steps instead, at the end of setup. Until the operator answers, it opens again at the next launch. */
+async function maybeShowCountNotice() {
+  if (PROFILE_WAS_EMPTY) return;
+  const st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.on && !st.acked) openCountNoticeTab();
+}
+
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
    Opens on its own the moment the setup stepper reaches done, and from the done screen after.
    It answers the question every newcomer asks right then ("…and now what?") in four plain
@@ -13949,6 +14007,11 @@ function openNextStepsTab() {
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
 
+    /* #366: the install count is on by default, and a new install is told here, at the end of setup: what is sent, and one
+       click to turn it off. Until this (or the notice after an update) has been shown, no ping goes. */
+    const count = section('', t('nextSteps.countTitle'), t('nextSteps.countBody'));
+    countNoticeBody(count, 'ns-b');
+
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
     const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
     const cActs = el('div', 'step-acts');
@@ -13976,6 +14039,7 @@ const TOOL_TAB_ICONS = {
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
+  '::count': 'chart',
   '::plugins': 'plug',
   '::designer': 'design',
 };
@@ -14745,8 +14809,8 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. Off by default, Settings only; the disclosure names every field before the switch is on,
-       written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    /* #366: the install count. On by default; the disclosure names every field, written from the count's privacy contract
+       (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
@@ -14756,9 +14820,8 @@ function openSettingsTab() {
       toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
-    const cnList = el('ul', 'thint count-fields');
-    for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) cnList.appendChild(el('li', '', t('settings.' + k)));
-    cnRow.querySelector('.tlabel')?.append(cnList, el('div', 'thint', t('settings.countNot')), el('div', 'thint', t('settings.countSecret')));
+    const cnLabel = cnRow.querySelector('.tlabel');
+    if (cnLabel) { countDisclosure(cnLabel, 'thint'); cnLabel.appendChild(el('div', 'thint', t('settings.countDnt'))); }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
@@ -17119,7 +17182,7 @@ void initLocale().then(async () => {
     /* Logged, not swallowed. The first build caught this silently, so a failure here would have
        looked exactly like "nothing was saved" — two different bugs with one symptom. */
     try { await offerRestore(); } catch (e) { console.error('[restore] launch offer failed', e); }
-    void maybeShowWhatsNew();
+    void (async () => { try { await maybeShowWhatsNew(); } finally { await maybeShowCountNotice(); } })();   // #366: the count's notice after What's New, so it is the tab in front
   } catch { /* if we cannot even ask, the Setup tab is still reachable by hand */ }
 });
 

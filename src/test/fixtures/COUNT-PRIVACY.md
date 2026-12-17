@@ -6,13 +6,22 @@ This file is the contract for the count service (#8). It names everything the Ap
 
 ## In one paragraph
 
-Counting is off by default. An operator who turns it on in the App, or separately in Glass, gets a random install secret, made on their machine and never sent anywhere. Once a week, that surface sends one ping: a week id made from the secret and the week, which surface it is (App or Glass) and its version, the framework release and the week. The week id changes every week, and nobody without the secret can link one week's id to another's, so nothing in the ping links weeks. There is no account, no sign-in and no token. Nothing from the vault is sent: no note, path, name, email or model usage. As a second line of defence, the server turns the week id into a code with a key that exists only for the current week and only in memory, and stores the code with the surface and versions. When the week closes, the key is destroyed and the week's rows are folded into totals and deleted, so nothing stored links one week to the next, or any row to a person. The server sees the IP address of each request, because that is how networks work, and never writes it down. The maintainer can see weekly totals over an SSH connection to the server, never from the public internet.
+Counting is on by default. At first-run setup, and in Settings, a clear notice says what is sent, with one click to turn it off. The App and Glass each have their own switch, and each gets a random install secret, made on the operator's machine and never sent anywhere. Once a week, that surface sends one ping: a week id made from the secret and the week, which surface it is (App or Glass) and its version, the framework release and the week. The week id changes every week, and nobody without the secret can link one week's id to another's, so nothing in the ping links weeks. There is no account, no sign-in and no token. Nothing from the vault is sent: no note, path, name, email or model usage. As a second line of defence, the server turns the week id into a code with a key that exists only for the current week and only in memory, and stores the code with the surface and versions. When the week closes, the key is destroyed and the week's rows are folded into totals and deleted, so nothing stored links one week to the next, or any row to a person. The server sees the IP address of each request, because that is how networks work, and never writes it down. The maintainer can see weekly totals over an SSH connection to the server, never from the public internet.
 
 ## 1. What the App and Glass send
 
+### On by default, with a notice and one-click off
+
+- Counting is on by default, in the App and, separately, in Glass, unless the operator has already declined telemetry:
+  - `DO_NOT_TRACK=1` in the environment makes the default off, in the App and in Glass.
+  - In Glass, the default is off while VS Code's telemetry is off (`vscode.env.isTelemetryEnabled` is false). Glass follows that setting as it changes (`onDidChangeTelemetryEnabled`): while it is off, Glass counts only if the operator turned counting on in Glass.
+- Each surface's first-run setup shows a clear notice of what is sent (the fields in this section), with one click to turn counting off. Settings shows the same notice and switch at any time.
+- **No ping is sent until the notice has been shown on that machine.** *Shown* means an operator interaction with the notice: dismissing it, choosing to keep counting on, or turning it off. The surface records that interaction as a notice-ack marker, and no ping is sent before that marker exists. A notice that was never seen does not count as shown: one in a hidden window, or collapsed or silenced by the system or the editor. A new install shows it during first-run setup. An existing install that updates into counting has it on, with the same notice shown once after the update.
+- Turning it off deletes the install secret, as below. The surface keeps only a plain "off" marker, with no secret and no id in it. An install where the operator turned counting off stays off across updates: the default never turns it back on, and only the operator does.
+
 ### The install secret, which never leaves the machine
 
-- Made on the operator's machine when counting is turned on: 32 random bytes from the operating system's secure random source.
+- Made on the operator's machine when counting is on, from first-run setup, or when it is turned back on: 32 random bytes from the operating system's secure random source.
 - Never sent, logged or shown. The surface keeps it in its own settings, never in the vault.
 - The App and Glass each have their own switch and their own secret. An operator who runs both is counted as two installs, one per surface.
 - The secret exists only while counting is on. Turning counting off deletes it on the machine. Turning it on again makes a new random secret, which nothing can link to the old one.
@@ -156,5 +165,8 @@ These tests come with the code and run in CI:
 - The totals view's socket refuses a non-root user, the view refuses a `Host` other than `localhost` or `127.0.0.1`, and none of its routes returns a code or a row.
 - The surfaces' retry delay after a `429`, a `5xx` or a network failure is between 1 and 6 hours and differs between attempts.
 - The surfaces drop the week's ping, without retrying, on any `3xx` (never following it) and on any `4xx` other than `429`.
+- The surfaces send no ping before the notice-ack marker exists, and write no marker without an operator interaction with the notice.
+- An install with the "off" marker stays off across an update: no default or migration changes the marker, and an update into counting never creates a secret on that install.
+- With `DO_NOT_TRACK=1`, the default is off in the App and in Glass. In Glass, the default is off while VS Code's telemetry is off, and follows the setting when it changes.
 - A flake check fails if the box's Caddy configuration sets any log level below `INFO`, globally or on any logger.
 - The unit's hardening is checked with `systemd-analyze security`, and a connect attempt from the service to any IP address fails.

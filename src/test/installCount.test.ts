@@ -1,5 +1,5 @@
 /**
- * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main e74e8dc,
+ * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main e8b16ea,
  * byte for byte, pinned by sha256: a new contract fails here until the code, the disclosure and the pin follow.
  */
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   COUNT_CONTRACT_SHA256, COUNT_URL, COUNT_USER_AGENT, RETRY_MAX_MS, RETRY_MIN_MS,
-  afterPing, countVersion, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
+  OFF_RECORD, afterPing, countVersion, doNotTrack, ensureCountDefault, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
 } from '../core/installCount';
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -31,6 +31,18 @@ function contractFields(): string[] {
 
 test('the fixture is the contract, byte for byte, as pinned', () => {
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(CONTRACT)).digest('hex'), COUNT_CONTRACT_SHA256);
+});
+
+test('the contract states the rules the App follows: on by default, the notice-ack gate, DO_NOT_TRACK, off stays off', () => {
+  const c = contract();
+  for (const line of [
+    'Counting is on by default, in the App and, separately, in Glass, unless the operator has already declined telemetry:',
+    '`DO_NOT_TRACK=1` in the environment makes the default off, in the App and in Glass.',
+    '**No ping is sent until the notice has been shown on that machine.** *Shown* means an operator interaction with the notice: dismissing it, choosing to keep counting on, or turning it off.',
+    'The surface records that interaction as a notice-ack marker, and no ping is sent before that marker exists.',
+    'The surface keeps only a plain "off" marker, with no secret and no id in it.',
+    'the default never turns it back on, and only the operator does.',
+  ]) assert.ok(c.includes(line), line);
 });
 
 test('the ping sends exactly the contract\'s fields, in its order, to its endpoint, with its User-Agent and week id', () => {
@@ -175,24 +187,68 @@ test('a retry waits a random 1 to 6 hours, different between attempts, and never
   assert.deepEqual(afterPing({ secret: SECRET, retryWeek: '2026-W51', retryAt: 1 }, '2026-W51', 204, wed), { secret: SECRET, settled: '2026-W51' });
 });
 
-test('when to send: off sends nothing; once a week; a waiting retry waits; an old week is never sent', () => {
+test('when to send: off sends nothing; nothing before the notice-ack marker; once a week; a waiting retry waits; an old week is never sent', () => {
   const wed = Date.parse('2026-12-16T12:00:00Z');
+  const S = { secret: SECRET, noticeAck: true };
   assert.deepEqual(nextStep(null, wed), { act: 'none' });
-  assert.deepEqual(nextStep({ secret: 'bad' }, wed), { act: 'none' });
-  assert.deepEqual(nextStep({ secret: SECRET }, wed), { act: 'send', week: '2026-W51' });
-  assert.deepEqual(nextStep({ secret: SECRET, settled: '2026-W51' }, wed), { act: 'none' });
-  assert.deepEqual(nextStep({ secret: SECRET, retryWeek: '2026-W51', retryAt: wed + 1000 }, wed), { act: 'wait', until: wed + 1000, week: '2026-W51' });
-  assert.deepEqual(nextStep({ secret: SECRET, retryWeek: '2026-W51', retryAt: wed - 1 }, wed), { act: 'send', week: '2026-W51' });
+  assert.deepEqual(nextStep({ secret: 'bad', noticeAck: true }, wed), { act: 'none' });
+  assert.deepEqual(nextStep({ secret: SECRET }, wed), { act: 'none' }, 'on by default, but the operator has not answered the notice');
+  assert.deepEqual(nextStep({ secret: SECRET, noticeAck: false }, wed), { act: 'none' });
+  assert.deepEqual(nextStep(S, wed), { act: 'send', week: '2026-W51' });
+  assert.deepEqual(nextStep({ ...S, settled: '2026-W51' }, wed), { act: 'none' });
+  assert.deepEqual(nextStep({ ...S, retryWeek: '2026-W51', retryAt: wed + 1000 }, wed), { act: 'wait', until: wed + 1000, week: '2026-W51' });
+  assert.deepEqual(nextStep({ ...S, retryWeek: '2026-W51', retryAt: wed - 1 }, wed), { act: 'send', week: '2026-W51' });
   const nextMon = Date.parse('2026-12-21T09:00:00Z');
-  assert.deepEqual(nextStep({ secret: SECRET, settled: '2026-W51' }, nextMon), { act: 'send', week: '2026-W52' });
-  assert.deepEqual(nextStep({ secret: SECRET, retryWeek: '2026-W51', retryAt: nextMon + 5000 }, nextMon), { act: 'send', week: '2026-W52' });
+  assert.deepEqual(nextStep({ ...S, settled: '2026-W51' }, nextMon), { act: 'send', week: '2026-W52' });
+  assert.deepEqual(nextStep({ ...S, retryWeek: '2026-W51', retryAt: nextMon + 5000 }, nextMon), { act: 'send', week: '2026-W52' });
+  assert.deepEqual(afterPing(S, '2026-W51', 204, wed), { secret: SECRET, settled: '2026-W51', noticeAck: true }, 'a ping keeps the marker');
+});
+
+test('on by default: no record makes a new secret without the marker; an off record stays off and holds no secret; unreadable reads as off', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-'));
+  try {
+    const file = path.join(dir, 'install-count.json');
+    assert.deepEqual(readCountFile(file), { kind: 'unset' });
+    const f = ensureCountDefault(file, {}, (n) => Buffer.alloc(n, 9));
+    assert.deepEqual(f, { kind: 'on', state: { secret: '09'.repeat(32) } });
+    assert.equal(readCountState(file)!.noticeAck, undefined, 'nothing is sent before the operator answers the notice');
+    assert.deepEqual(ensureCountDefault(file, {}, () => Buffer.alloc(32, 1)), f, 'an existing secret is kept');
+    writeCountState(OFF_RECORD, file);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}', 'the off record holds no secret');
+    assert.deepEqual(ensureCountDefault(file, {}), { kind: 'off' }, 'the default never turns an off install back on');
+    assert.equal(readCountState(file), null);
+    fs.writeFileSync(file, '{not json');
+    assert.deepEqual(ensureCountDefault(file, {}), { kind: 'off' }, 'present but unreadable is not unset');
+    assert.equal(fs.readFileSync(file, 'utf8'), '{not json', 'and is not overwritten by the default');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DO_NOT_TRACK=1 makes the default off: no secret is made and nothing is written', () => {
+  assert.equal(doNotTrack({ DO_NOT_TRACK: '1' }), true);
+  assert.equal(doNotTrack({ DO_NOT_TRACK: ' 1 ' }), true);
+  for (const v of [undefined, '', '0', 'true', 'yes']) assert.equal(doNotTrack(v === undefined ? {} : { DO_NOT_TRACK: v }), false, String(v));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-'));
+  try {
+    const file = path.join(dir, 'install-count.json');
+    let asked = 0;
+    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }, (n) => { asked++; return Buffer.alloc(n, 3); }), { kind: 'unset' });
+    assert.equal(asked, 0, 'no secret made');
+    assert.ok(!fs.existsSync(file), 'nothing written');
+    assert.equal(readCountState(file), null, 'and it reads as off');
+    assert.equal(ensureCountDefault(file, {}).kind, 'on', 'with DO_NOT_TRACK unset, the default applies again');
+    assert.equal(readCountState(file)!.noticeAck, undefined, 'on by default, not yet answered');
+    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }), { kind: 'unset' }, 'DO_NOT_TRACK set later withdraws an unanswered default');
+    assert.ok(!fs.existsSync(file), 'secret and all');
+    writeCountState({ secret: SECRET, noticeAck: true }, file);
+    assert.deepEqual(ensureCountDefault(file, { DO_NOT_TRACK: '1' }), { kind: 'on', state: { secret: SECRET, noticeAck: true } }, 'an operator who answered is not overruled');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the disclosure, in every locale, names every field the contract sends, the endpoint, the User-Agent and the twice-in-a-week cost', () => {
   const fields = contractFields();
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
-    const text = ['count', 'countHint', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret']
+    const text = ['count', 'countHint', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret', 'countDnt']
       .map((k) => { assert.ok(d['settings.' + k], `${loc} settings.${k}`); return d['settings.' + k]; }).join('\n');
     for (const f of fields) assert.match(text, new RegExp('(^|[^a-z_])' + f + '([^a-z_]|$)'), `${loc} names ${f}`);
     assert.ok(text.includes('count.the-aios.com'), `${loc} names the endpoint`);
@@ -200,27 +256,53 @@ test('the disclosure, in every locale, names every field the contract sends, the
   }
   const en = JSON.parse(read('src/i18n/locales/en.json')) as Record<string, string>;
   assert.match(en['settings.countSecret'], /twice that week/);
-  assert.match(en['settings.countHint'], /^Off by default\./);
+  assert.match(en['settings.countHint'], /^On by default\./);
+  assert.match(en['settings.countSecret'], /keeps counting off/);
+  assert.match(en['settings.countDnt'], /^DO_NOT_TRACK=1 makes counting off by default\. The App reads its own environment, so set it where the App is launched from/);
   assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });
 
-test('the switch lives in Settings only; main holds the secret; off deletes it; nothing turns it on by itself', () => {
+test('the switch is in Settings; the notice is on Next steps and once after an update; off is one click and stays off', () => {
   const app = read('renderer/app.js');
   const main = read('src/main/main.ts');
   const svc = read('src/main/installCount.ts');
   const pre = read('src/preload/preload.ts');
-  assert.equal([...app.matchAll(/glassShell\.countSet\(/g)].length, 1, 'one switch');
   const settings = /function openSettingsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.ok(settings.includes('window.glassShell.countSet(cnToggle.checked)'), 'the switch is in the Settings tab');
-  assert.ok(!/function openNextStepsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0].includes('count'), 'Next steps says nothing about counting');
+  assert.ok(settings.includes('countDisclosure(cnLabel'), 'Settings shows the disclosure');
+  assert.ok(settings.includes("cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')))"), 'Settings says where DO_NOT_TRACK is read');
+  const next = /function openNextStepsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(next, /const count = section\('', t\('nextSteps\.countTitle'\), t\('nextSteps\.countBody'\)\);\n\s+countNoticeBody\(count, 'ns-b'\);/);
+  const body = /async function countNoticeBody\(parent, cls, after\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(body, /countDisclosure\(parent, cls\);/, 'the notice says what is sent');
+  assert.match(body, /keep\.addEventListener\('click', async \(\) => \{ paint\(await window\.glassShell\.countAck\(\)/, 'Keep counting on sets the marker');
+  assert.match(body, /off\.addEventListener\('click', async \(\) => \{ paint\(await window\.glassShell\.countSet\(false\)/, 'one click turns it off');
+  assert.ok(!body.includes('countSet(true)'), 'the notice never turns counting on');
+  // the marker comes only from a click or a hand close, never from showing the notice
+  assert.equal([...app.matchAll(/countAck\(/g)].length, 2, 'Keep counting on, and the hand close');
+  const close = /async function requestClosePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(close, /if \(p\.kind === 'view' && p\.path === '::count' && !closingGroup\) await window\.glassShell\.countAck\(\)/, 'closing the notice by hand dismisses it');
+  assert.ok(!/function closePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0].includes('countAck'), 'a programmatic close sets nothing');
+  assert.match(app, /closingGroup = true;\n\s+try \{ for \(const id of tgMembers\(gid\)\) await requestClosePane\(id\); \} finally \{ closingGroup = false; \}/, 'closing a whole group is not an answer');
+  // every other loop that closes several tabs at once goes through closePane, which never answers the notice
+  assert.deepEqual([...app.matchAll(/for \(const [^\n]*\) await requestClosePane\(/g)].map((m) => m[0]), ['for (const id of tgMembers(gid)) await requestClosePane('], 'the group close is the only bulk hand close');
+  assert.ok(!/function openCountNoticeTab\(\) \{[\s\S]*?\n\}/.exec(app)![0].includes('countAck'), 'opening the notice sets nothing');
+  const maybe = /async function maybeShowCountNotice\(\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(maybe, /if \(PROFILE_WAS_EMPTY\) return;/, 'a first-ever launch is told on Next steps, not here');
+  assert.match(maybe, /if \(st && st\.on && !st\.acked\) openCountNoticeTab\(\);/, 'until the operator answers it');
+  assert.match(app, /try \{ await maybeShowWhatsNew\(\); \} finally \{ await maybeShowCountNotice\(\); \}/, 'after What\'s New');
+  assert.equal([...app.matchAll(/countSet\(/g)].length, 2, 'the Settings switch and the one-click off; nothing else sets it');
   assert.match(main, /ipcMain\.handle\('count:set', \(_e, on: unknown\) => installCount\.setEnabled\(on === true\)\);/);
   assert.match(main, /ipcMain\.handle\('count:status', \(\) => installCount\.status\(\)\);/);
-  assert.match(pre, /countSet: \(on: boolean\): Promise<\{ on: boolean \}> => ipcRenderer\.invoke\('count:set', on === true\)/);
-  // the secret is made in one place, the switch's on branch, and the state is written only by the switch and the check
-  assert.equal([...svc.matchAll(/newInstallSecret\(/g)].length, 1);
-  assert.match(svc, /if \(on\) \{\n\s+if \(!readState\(\)\) writeState\(\{ secret: newInstallSecret\(\) \}\);/);
-  assert.match(svc, /fs\.rmSync\(stateFile\(\), \{ force: true \}\)/);
-  assert.equal([...svc.matchAll(/writeState\(/g)].length - 1, 2, 'two writers: on, and the check after a ping');   // minus the definition
+  assert.match(main, /ipcMain\.handle\('count:ack', \(\) => installCount\.noticeAck\(\)\);/);
+  assert.match(pre, /countSet: \(on: boolean\): Promise<\{ on: boolean; acked: boolean \}> => ipcRenderer\.invoke\('count:set', on === true\)/);
+  // main: the default runs at start; off writes the off record; the marker is set only by the switch or an answer to the notice
+  assert.match(svc, /try \{ ensureDefault\(\); \}/);
+  assert.match(svc, /try \{ writeCountState\(OFF_RECORD, stateFile\(\)\); \}/);
+  assert.match(svc, /if \(on\) \{\n\s+if \(!readState\(\)\) writeState\(\{ secret: newInstallSecret\(\), noticeAck: true \}\);/);
+  assert.match(svc, /if \(st && st\.noticeAck !== true\) \{ writeState\(\{ \.\.\.st, noticeAck: true \}\); void checkNow\(\); \}/);
+  assert.equal([...svc.matchAll(/noticeAck: true/g)].length, 2, 'the marker is written by the switch and by an answer to the notice, nowhere else');
+  assert.match(svc, /export function ensureDefault\(file: string = stateFile\(\)\): void \{ ensureCountDefault\(file\); \}/, 'the default reads process.env, DO_NOT_TRACK included');
   // the state lives in userData, never the vault
   assert.match(svc, /path\.join\(app\.getPath\('userData'\), 'install-count\.json'\)/);
   // nothing else in the App sends to the endpoint

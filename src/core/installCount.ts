@@ -1,12 +1,14 @@
 /**
  * The install count (#366), written from the count service's privacy contract, The-AIOS/forum
- * COUNT-PRIVACY.md (forum main e74e8dc). No file and no clock of its own, so every rule below is tested as it is
+ * COUNT-PRIVACY.md (forum main e8b16ea). No file and no clock of its own, so every rule below is tested as it is
  * written; the one network call, sendPing, takes its URL, so the tests read its exact bytes from a local stand-in.
  * The files and the timer are main's (src/main/installCount.ts).
  *
  * What the contract fixes, and this file follows:
- *   - Off by default. Turning it on makes an install secret, 32 random bytes, kept only on this machine and never sent.
- *     Turning it off deletes it; on again makes a new one, unrelated to the old.
+ *   - On by default: with no record on this machine, the App makes an install secret, 32 random bytes, kept only here and
+ *     never sent, unless DO_NOT_TRACK=1. No ping goes until the operator has interacted with the notice here (the
+ *     notice-ack marker). Turning it off deletes the secret
+ *     and leaves an off record, so the default never turns it back on; on again makes a new secret, unrelated to the old.
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
  *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
@@ -22,9 +24,9 @@ import * as https from 'https';
 export const COUNT_URL = 'https://count.the-aios.com/v1/ping';
 /** The one User-Agent the ping carries: no platform, version or machine detail. */
 export const COUNT_USER_AGENT = 'aios-count/1';
-/** The contract this code is written from: COUNT-PRIVACY.md at forum main e74e8dc, by sha256. The test pins the
+/** The contract this code is written from: COUNT-PRIVACY.md at forum main e8b16ea, by sha256. The test pins the
  *  fixture copy to it, and the disclosure to the fixture's fields, so a new contract fails here until both follow. */
-export const COUNT_CONTRACT_SHA256 = '57e3aa4685da9adc61ff2172629e2f3999f11836753cd2c2e5cf95d7644dba41';
+export const COUNT_CONTRACT_SHA256 = 'e455e7b5cb58fa45c68fc146e1cb5026c3ac8394308fd163e21fc07441c3245c';
 
 export const RETRY_MIN_MS = 60 * 60 * 1000;
 export const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
@@ -106,21 +108,41 @@ export interface CountState {
   /** A retry waiting: the week it is for and when it may go. */
   retryWeek?: string;
   retryAt?: number;
+  /** The notice-ack marker: the operator interacted with the notice on this machine (kept counting on, dismissed the notice,
+   *  or used the switch). A notice merely displayed, in a hidden window or anywhere, does not set it. No ping goes before it. */
+  noticeAck?: boolean;
 }
 
-/** The state file, or null when counting is off (no file, or no valid secret in it). */
-export function readCountState(file: string): CountState | null {
+/** What the file says: never decided (no file), turned off by the operator (an off record: no secret, no id), or on. */
+export type CountFile = { kind: 'unset' } | { kind: 'off' } | { kind: 'on'; state: CountState };
+
+/** The off record: the operator's choice, kept so the default never turns counting back on. It holds no secret. */
+export const OFF_RECORD = { off: true } as const;
+
+export function readCountFile(file: string): CountFile {
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return { kind: 'unset' }; }
   try {
-    const s = JSON.parse(fs.readFileSync(file, 'utf8')) as CountState;
-    return s && isInstallSecret(s.secret) ? s : null;
-  } catch { return null; }
+    const s = JSON.parse(raw) as CountState & { off?: unknown };
+    if (s && s.off === true) return { kind: 'off' };
+    if (s && isInstallSecret(s.secret)) return { kind: 'on', state: s };
+  } catch { /* unreadable */ }
+  /* Present but unreadable is NOT unset: reading it as unset would make a new secret, which could turn counting on over a
+     file that was an off record. It reads as off, and the operator's switch writes a valid one. */
+  return { kind: 'off' };
+}
+
+/** The state while counting is on, or null (unset, or off). */
+export function readCountState(file: string): CountState | null {
+  const f = readCountFile(file);
+  return f.kind === 'on' ? f.state : null;
 }
 
 /**
  * Write the state owner-only, atomically. A `mode` on write applies only when the file is CREATED, so a temp file left by
  * an earlier crash would keep its own mode: it is removed first, and the mode is set again after the write (review).
  */
-export function writeCountState(s: CountState, file: string): void {
+export function writeCountState(s: CountState | typeof OFF_RECORD, file: string): void {
   const tmp = file + '.tmp';
   fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
@@ -128,12 +150,33 @@ export function writeCountState(s: CountState, file: string): void {
   fs.renameSync(tmp, file);
 }
 
+/** `DO_NOT_TRACK=1` in the environment: the operator has already declined telemetry, so the default is off. */
+export function doNotTrack(env: NodeJS.ProcessEnv): boolean {
+  return String(env.DO_NOT_TRACK ?? '').trim() === '1';
+}
+
 /**
- * What to do now. `null` state = counting is off: nothing. A week already settled: nothing. A retry for this week whose time
+ * On by default: with no record (a new install, or one updating to the version that counts), a new secret, without the
+ * notice-ack marker. With DO_NOT_TRACK=1 the default is off: no secret is made and nothing is written, so the default
+ * applies again only if that is unset; a default-on record the operator has not answered yet is withdrawn. An off record, or anything present but unreadable, is left as it is. Returns what the
+ * file now says.
+ */
+export function ensureCountDefault(file: string, env: NodeJS.ProcessEnv = process.env, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
+  const f = readCountFile(file);
+  if (f.kind === 'unset' && !doNotTrack(env)) writeCountState({ secret: newInstallSecret(rand) }, file);
+  /* DO_NOT_TRACK=1 seen after the default turned counting on, before the operator answered the notice (review): the default
+     is withdrawn, secret and all, back to unset. An operator's own answer (the marker) is never overruled. */
+  if (f.kind === 'on' && f.state.noticeAck !== true && doNotTrack(env)) fs.rmSync(file, { force: true });
+  return readCountFile(file);
+}
+
+/**
+ * What to do now. `null` state = counting is off: nothing. Before the notice-ack marker exists on this machine: nothing. A week
+ * already settled: nothing. A retry for this week whose time
  * has not come: wait until then. A retry left from a week that has ended is dropped, never sent.
  */
 export function nextStep(state: CountState | null, now: number): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
-  if (!state || !isInstallSecret(state.secret)) return { act: 'none' };
+  if (!state || !isInstallSecret(state.secret) || state.noticeAck !== true) return { act: 'none' };
   const week = isoWeekUTC(new Date(now));
   if (state.settled === week) return { act: 'none' };
   if (state.retryWeek === week && typeof state.retryAt === 'number' && state.retryAt > now) return { act: 'wait', until: state.retryAt, week };
@@ -143,7 +186,7 @@ export function nextStep(state: CountState | null, now: number): { act: 'none' }
 /** The state after a ping for `week` was answered. A retry that would land after the week ends is a drop. */
 export function afterPing(state: CountState, week: string, status: number, now: number, rand: () => number = Math.random): CountState {
   const outcome = pingOutcome(status);
-  const base: CountState = { secret: state.secret, settled: state.settled };
+  const base: CountState = { secret: state.secret, settled: state.settled, ...(state.noticeAck === true ? { noticeAck: true } : {}) };
   if (outcome !== 'retry') return { ...base, settled: week };
   const at = now + retryDelayMs(rand);
   if (at >= weekEndsAt(new Date(now))) return { ...base, settled: week };
