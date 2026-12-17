@@ -14,6 +14,7 @@
  *     week; dropped when the week ends.
  */
 import * as crypto from 'crypto';
+import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
 
@@ -89,7 +90,7 @@ export function pingHeaders(host: string, body: string): Array<[string, string]>
 export function pingOutcome(status: number): 'done' | 'drop' | 'retry' {
   if (status >= 200 && status < 300) return 'done';
   if (status === 0 || status === 429 || status >= 500) return 'retry';
-  return 'drop';   // 400 and 413 by the contract; any other refusal is not hammered either
+  return 'drop';   // 400 and 413 by the contract; any other refusal, and any 3xx (never followed), is not retried either
 }
 
 /** A retry delay, uniformly random in [1 h, 6 h]. */
@@ -105,6 +106,26 @@ export interface CountState {
   /** A retry waiting: the week it is for and when it may go. */
   retryWeek?: string;
   retryAt?: number;
+}
+
+/** The state file, or null when counting is off (no file, or no valid secret in it). */
+export function readCountState(file: string): CountState | null {
+  try {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8')) as CountState;
+    return s && isInstallSecret(s.secret) ? s : null;
+  } catch { return null; }
+}
+
+/**
+ * Write the state owner-only, atomically. A `mode` on write applies only when the file is CREATED, so a temp file left by
+ * an earlier crash would keep its own mode: it is removed first, and the mode is set again after the write (review).
+ */
+export function writeCountState(s: CountState, file: string): void {
+  const tmp = file + '.tmp';
+  fs.rmSync(tmp, { force: true });
+  fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
 }
 
 /**

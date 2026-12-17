@@ -7,10 +7,11 @@ import * as assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   COUNT_CONTRACT_SHA256, COUNT_URL, COUNT_USER_AGENT, RETRY_MAX_MS, RETRY_MIN_MS,
-  afterPing, countVersion, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
+  afterPing, countVersion, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
 } from '../core/installCount';
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -112,6 +113,38 @@ test('LIVE: the exact bytes on the wire, and the secret is not among them', asyn
   }
 });
 
+test('LIVE: a 3xx is dropped, never followed: one request reaches the server and nothing goes to the Location', async () => {
+  let hits = 0;
+  const server = net.createServer((sock) => {
+    hits++;
+    sock.on('data', () => sock.end('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  try {
+    const port = (server.address() as net.AddressInfo).port;
+    const status = await sendPing('{}', `http://127.0.0.1:${port}/v1/ping`, 5000);
+    assert.equal(status, 302);
+    assert.equal(pingOutcome(status), 'drop');
+    assert.equal(hits, 1);
+  } finally { server.close(); }
+});
+
+test('the state file is owner-only, even over a leftover temp file with a wider mode', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-'));
+  try {
+    const file = path.join(dir, 'install-count.json');
+    fs.writeFileSync(file + '.tmp', 'stale', { mode: 0o644 });
+    fs.chmodSync(file + '.tmp', 0o644);
+    writeCountState({ secret: SECRET }, file);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.ok(!fs.existsSync(file + '.tmp'));
+    assert.deepEqual(readCountState(file), { secret: SECRET });
+    fs.writeFileSync(file, '{"secret":"short"}');
+    assert.equal(readCountState(file), null, 'no valid secret reads as off');
+    assert.equal(readCountState(path.join(dir, 'missing.json')), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('LIVE: a network failure answers 0, so it is retried', async () => {
   const server = net.createServer(); await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as net.AddressInfo).port;
@@ -121,7 +154,7 @@ test('LIVE: a network failure answers 0, so it is retried', async () => {
 
 test('the answers: 2xx done; 400 and 413 dropped; network, 429 and 5xx retried', () => {
   assert.equal(pingOutcome(204), 'done');
-  for (const s of [400, 413, 404, 403]) assert.equal(pingOutcome(s), 'drop', String(s));
+  for (const s of [400, 413, 404, 403, 301, 302, 307, 308]) assert.equal(pingOutcome(s), 'drop', String(s));
   for (const s of [0, 429, 500, 502, 503]) assert.equal(pingOutcome(s), 'retry', String(s));
 });
 

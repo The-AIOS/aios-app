@@ -11,7 +11,7 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { afterPing, isInstallSecret, newInstallSecret, nextStep, pingFields, sendPing, type CountState } from '../core/installCount';
+import { afterPing, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
 import { installedFramework } from './frameworkPair';
 
 const CHECK_EVERY_MS = 60 * 60 * 1000;
@@ -19,18 +19,9 @@ const FIRST_CHECK_MS = 30 * 1000;
 
 function stateFile(): string { return path.join(app.getPath('userData'), 'install-count.json'); }
 
-export function readState(file: string = stateFile()): CountState | null {
-  try {
-    const s = JSON.parse(fs.readFileSync(file, 'utf8')) as CountState;
-    return s && isInstallSecret(s.secret) ? s : null;
-  } catch { return null; }
-}
+export function readState(file: string = stateFile()): CountState | null { return readCountState(file); }
 
-export function writeState(s: CountState, file: string = stateFile()): void {
-  const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
+export function writeState(s: CountState, file: string = stateFile()): void { writeCountState(s, file); }
 
 let timer: NodeJS.Timeout | undefined;
 let waitTimer: NodeJS.Timeout | undefined;
