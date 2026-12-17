@@ -2453,9 +2453,9 @@ ipcMain.handle('aios:removeFrequent', (_e, id: string) => {
 // AIOS's own auto-update preference (USER.md), deliberately NOT on the claude:* channel
 ipcMain.handle('shell:setAutoUpdates', (_e, on: boolean) => { aios.setAutoUpdates(!!on); return aios.claudeConfig().autoUpdates; });
 /* #366: the install count's switch. Only a boolean crosses; the secret never leaves main. */
-ipcMain.handle('count:status', () => installCount.statusSettled());
-ipcMain.handle('count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true));
-ipcMain.handle('count:ack', () => installCount.noticeAckSettled());
+ipcMain.handle('count:status', () => installCount.status());
+ipcMain.handle('count:set', (_e, on: unknown) => installCount.setEnabled(on === true));
+ipcMain.handle('count:ack', () => installCount.noticeAck());
 /* Is a command running in a pane's shell? The renderer asks before it closes a tab a finished session
    left behind: an idle shell is closed, a shell with something running in it is not. Answer by pane
    handle: `{ shell, child }`, where `child` is a process running under the shell (0 when idle); or

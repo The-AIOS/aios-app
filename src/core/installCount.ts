@@ -155,21 +155,6 @@ export function doNotTrack(env: NodeJS.ProcessEnv): boolean {
   return String(env.DO_NOT_TRACK ?? '').trim() === '1';
 }
 
-/** The snippet the login-shell probe runs: the variable between markers, so whatever the operator's profile prints around it
- *  (a banner, a greeting) cannot be read as its value. */
-export const DNT_PROBE = `printf '\\n@@DNT=%s@@\\n' "\${DO_NOT_TRACK-}"`;
-
-/** DO_NOT_TRACK as the operator's login shells set it: true when any probe's marked value is 1. Unreadable output is false. */
-export function shellDoNotTrack(outputs: Array<string | null>): boolean {
-  return outputs.some((o) => [...String(o ?? '').matchAll(/@@DNT=([^@\n]*)@@/g)].some((m) => m[1].trim() === '1'));
-}
-
-/** The environment the default reads: the App's own, with DO_NOT_TRACK=1 when the operator's shell exports it. A Dock or
- *  Finder launch does not inherit a shell export, so the shell is asked too. */
-export function countEnv(env: NodeJS.ProcessEnv, shellDnt: boolean): NodeJS.ProcessEnv {
-  return shellDnt && !doNotTrack(env) ? { ...env, DO_NOT_TRACK: '1' } : env;
-}
-
 /**
  * On by default: with no record (a new install, or one updating to the version that counts), a new secret, without the
  * notice-ack marker. With DO_NOT_TRACK=1 the default is off: no secret is made and nothing is written, so the default
