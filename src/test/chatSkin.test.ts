@@ -4118,7 +4118,7 @@ test('a message sent during a turn shows at once as queued, and leaves when the 
   assert.match(send, /if \(!text\.startsWith\('\/'\)\) \{ if \(chatSkinWorking\(p\) \|\| awaiting\) chatSkinQueueAdd\(cs, text\); cs\.lastMsgAt = Date\.now\(\); \}\s*chatSkinSubmit\(/, 'queued while a turn runs or the last message is unanswered, before it is typed; never a slash command');
   assert.match(send, /const awaiting = !!cs\.lastMsgAt && cs\.lastMsgAt > \(cs\.lastReplyAt \|\| 0\) && Date\.now\(\) - cs\.lastMsgAt < 120000;/, 'unanswered: sent after the last reply, within two minutes');
   assert.match(app, /if \(rec\.role !== 'user' && animate\) cs\.lastReplyAt = Date\.now\(\);/, 'news from Claude answers it; loading history does not');
-  assert.match(app, /chatSkinBusLabel\(rec, text\); if \(cs\.queued && cs\.queued\.length\) chatSkinQueueSettle\(cs, text\);/, 'every user row from the transcript settles the queue');
+  assert.match(app, /chatSkinBusLabel\(rec, text, item\.ts\); if \(cs\.queued && cs\.queued\.length\) chatSkinQueueSettle\(cs, text\);/, 'every user row from the transcript settles the queue');
   for (const l of ['en', 'es', 'pt-br', 'el']) assert.ok(read(`src/i18n/locales/${l}.json`).includes('"chat.queued"'), l);
 });
 

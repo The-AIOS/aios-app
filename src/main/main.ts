@@ -17,6 +17,7 @@ import { mergeStatus, parseStatuslinePayload, scopeStatusToSession } from '../co
 import { builtinCommands, slashSuggestions, type SlashCommand } from '../core/slashCommands';
 import { mentionAt, rankMentions } from '../core/fileMention';
 import { busFingerprint } from '@the-aios/surface-core/busLog';
+import { busLabelFor, type BusSentEntry } from '../core/busLabel';
 import { busLogPath } from './busSent';
 import { listSlashCommands } from './slashCommandsIo';
 import { resolvedTheme, WINDOW_BG } from '../core/theme';
@@ -737,25 +738,26 @@ ipcMain.handle('chat:mention', async (_e, sessionId: unknown, before: unknown) =
 });
 /* Who delivered a user message, when the bus typed it: the App and Glass record every text they type for the bus in
    bus-sent.jsonl, by fingerprint, with the sender's name when the request carried one. The chat labels such a
-   message "from <name>" instead of "You". A claim, never an identity (contract 4): it is a label, nothing acts on it. */
-let busSentCache: { mtime: number; byFp: Map<string, { from?: string; at: number }> } | null = null;
-ipcMain.handle('chat:busFrom', (_e, text: unknown) => {
+   message "from <name>" instead of "You", only when the bus typed that text within 14 days before the message (core/busLabel).
+   A claim, never an identity (contract 4): it is a label, nothing acts on it. */
+let busSentCache: { mtime: number; byFp: Map<string, BusSentEntry[]> } | null = null;
+ipcMain.handle('chat:busFrom', (_e, text: unknown, ts: unknown) => {
   if (typeof text !== 'string' || !text.trim() || text.length > 200_000) return null;
   const p = busLogPath();
   let st: fs.Stats;
   try { st = fs.statSync(p); } catch { return null; }
   if (!busSentCache || busSentCache.mtime !== st.mtimeMs) {
-    const byFp = new Map<string, { from?: string; at: number }>();
+    const byFp = new Map<string, BusSentEntry[]>();
     try {
       const raw = fs.readFileSync(p, 'utf8');
       for (const line of raw.slice(-2_000_000).split('\n')) {
-        try { const e = JSON.parse(line) as { fp?: string; from?: string; at?: number }; if (e.fp) byFp.set(e.fp, { from: typeof e.from === 'string' ? e.from.slice(0, 80) : undefined, at: e.at ?? 0 }); } catch { /* a torn line */ }
+        try { const e = JSON.parse(line) as { fp?: string; from?: string; at?: number }; if (e.fp) { const list = byFp.get(e.fp) ?? []; list.push({ from: typeof e.from === 'string' ? e.from.slice(0, 80) : undefined, at: e.at ?? 0 }); byFp.set(e.fp, list); } } catch { /* a torn line */ }
       }
     } catch { /* unreadable: no labels */ }
     busSentCache = { mtime: st.mtimeMs, byFp };
   }
-  const hit = busSentCache.byFp.get(busFingerprint(text));
-  return hit ? { from: hit.from ?? '' } : null;
+  /* Text alone is not enough: the same words typed by the operator weeks after the bus typed them are theirs (busLabel.ts). */
+  return busLabelFor(busSentCache.byFp.get(busFingerprint(text)), typeof ts === 'string' ? ts : undefined, Date.now());
 });
 /* Issue 87: busCwd needs to know where the AIOS folder is (the only folder a bus session starts in). */
 setBusRoots(() => ({ framework: aios.frameworkRoot() }));
