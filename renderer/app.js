@@ -5239,8 +5239,16 @@ const BUS_COMPOSE_STALE_MS = 3 * 60 * 1000;
 /* Terminal-generated replies arrive through the same onData as keys: focus in/out, cursor-position and
    device-attribute reports, mode reports, OSC answers, mouse reports. None of them is the operator writing. */
 const TERM_REPLY = /\x1b\[[IO]|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}/g;
+/* Keys that move the caret in a prompt without typing (#386): arrows (plain, modified, application mode), Home and End in every
+   form xterm sends, Ctrl-A/B/E/F, and Alt/Option-B/F (a word left or right). */
+const CARET_MOVE = /\x1b\[(?:\d+(?:;\d+)?)?[ABCDHF]|\x1bO[ABCDHF]|\x1b\[[1478]~|\x1b[bf]|[\x01\x02\x05\x06]/g;
+/* A left-button press reported by the terminal (SGR or legacy form): a click that can move the caret, in a program that asks for
+   clicks. Claude Code 2.1.351 asks for none (it turns on bracketed paste only), so today a click cannot move its caret. */
+const CARET_CLICK = /\x1b\[<0;\d+;\d+M|\x1b\[M /;
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
+  const click = CARET_CLICK.test(d);
+  if (click) p.caretMoved = true;
   d = d.replace(TERM_REPLY, '');
   if (!d) return;                                    // only the terminal answering: the draft is unchanged
   p.lastKeyAt = Date.now();
@@ -5251,6 +5259,14 @@ function noteOperatorKeys(p, d) {
     if (!p.inPaste) rest += d[k];
     k++;
   }
+  /* #386: a caret moved since the last Enter or Ctrl-C means a draft in the terminal may hold its caret at the start, where it
+     reads like Claude Code's suggestion (chatSkinCaretAtStart). Noted until the next Enter or Ctrl-C, however long ago. */
+  const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
+  let moved = -1;
+  for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
+  if (click || moved > ended) p.caretMoved = true;
+  else if (ended >= 0) p.caretMoved = false;
   const was = !!p.composing;
   if (p.inPaste) p.composing = true;
   else {
@@ -9150,7 +9166,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'inbox'], [2, 'file'], [3, 'layout'], [4, 'stack']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.20.0: nothing lost on the bus, a session shows a file, the window comes back, one set of rules with Glass)
+    for (const [n, glyph] of [[1, 'chat'], [2, 'inbox'], [3, 'file'], [4, 'layout'], [5, 'stack']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.20.1: Chat view sends again, then 0.20.0's four, since most operators reach 0.20.0 through this update: nothing lost on the bus, a session shows a file, the window comes back, one set of rules with Glass)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9243,7 +9259,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -11461,7 +11477,24 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
     if (String(chatSkinAgentCursor(p)) === before && chatSkinFooterFocus(p) && ++still >= 2) break;   // nothing moved twice: stop, never keep pressing blind (review)
   }
 }
-/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells) does not count. */
+/* Whether the text in Claude Code's prompt box sits AFTER its caret, with the caret at the box's very start (`top` is the ❯ row).
+   Claude Code parks the terminal's own cursor on its caret once a frame is drawn (measured on 2.1.351 in a pty: an empty box
+   with its suggestion or placeholder leaves the cursor at column 2 of the ❯ row; typed text, and a message put back after an
+   Esc, leave it after the text). So text with the caret still in front of it was not typed: it is Claude Code's suggestion or
+   placeholder, whatever it is coloured. Dim is only how it USUALLY arrives: on Windows, and on a Mac with Claude Code 2.1.351,
+   it can arrive undimmed, and read as typed text it refused every send (#382). Trusted only between frames (mid-frame the
+   cursor is wherever the painting is) and only while the operator holds no draft of their own in the terminal (they may
+   have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
+   last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
+   it sits, #386). */
+function chatSkinCaretAtStart(p, b, top) {
+  if (p.chatSkin && p.chatSkin.framing) return false;
+  if (p.caretMoved) return false;
+  if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
+  return b.baseY + b.cursorY === top && b.cursorX === 2;
+}
+/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells, or any text with the caret still in
+   front of it: chatSkinCaretAtStart) does not count. */
 function chatSkinPromptEmpty(p) {
   /* Only the LIVE prompt box: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last
      ❯ anywhere could be a stale row above a dialog, read as an empty prompt). No box on screen → not empty. */
@@ -11475,6 +11508,7 @@ function chatSkinPromptEmpty(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return false;
+    if (chatSkinCaretAtStart(p, b, top)) return true;   // #382: a suggestion, however it is coloured
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
       for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return false; }
@@ -11495,6 +11529,7 @@ function chatSkinPromptDraft(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return '';
+    if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
@@ -12546,11 +12581,12 @@ function chatSkinMakeItem(role, cs) {
   return { node, body: node, role: 'system' };
 }
 /* A message the bus typed (another session, a routine) is labelled with its sender instead of passing as the operator's own.
-   Main matches the text against the provenance log the surfaces keep. */
-function chatSkinBusLabel(rec, text) {
+   Main matches the text against the provenance log the surfaces keep, near the message's time (`ts`): the same words typed by
+   the operator long after the bus typed them are the operator's (0.20.1 hand test, A4). */
+function chatSkinBusLabel(rec, text, ts) {
   const gs = typeof window !== 'undefined' ? window.glassShell : null;
   if (!text.trim() || !gs || typeof gs.chatBusFrom !== 'function') return;
-  Promise.resolve(gs.chatBusFrom(text)).then((r) => {
+  Promise.resolve(gs.chatBusFrom(text, typeof ts === 'string' ? ts : undefined)).then((r) => {
     if (!r || rec.text !== text || !rec.node.isConnected) return;
     rec.node.classList.add('from-bus');
     let tag = rec.node.querySelector('.chat-from');
@@ -12925,7 +12961,7 @@ function chatSkinUpsert(cs, item, animate, before) {
     }
     rec.node.hidden = !text.trim();   // a tool-only message leaves no empty bubble
   } else if (rec.role === 'user') {
-    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
+    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
     rec.node.hidden = !text.trim() || CS_HIDDEN_CMD.test(text.trim());
   } else if (rec.role === 'tool') {
     rec.info = chatToolInfo(item);
@@ -13503,6 +13539,7 @@ const CS_PASTE_DRAFT = /^\[Pasted text #\d+/;   // how Claude Code's box shows a
 function chatSkinSubmit(id, p, text) {
   const cs = p.chatSkin;
   cs.lastSubmitAt = Date.now();
+  p.caretMoved = false;   // #386: the send's Enter submits the box, as the operator's own Enter does
   cs.suggest = ''; cs.suggestGoneAt = 0;   // a send ends the suggestion now: it is never held into the next turn
   cs.staleSpinner = '';   // a new turn: any spinner from here on is live
   cs.turnStartAt = Date.now();   // the working line's own clock (chatSkinWorkMeta)

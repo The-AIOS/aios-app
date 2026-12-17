@@ -12,7 +12,7 @@ import { operatorComposing, COMPOSE_QUIET_MS, COMPOSE_STALE_MS } from '@the-aios
 
 const app = fs.readFileSync('renderer/app.js', 'utf8');
 const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
-const fn = (/const TERM_REPLY = [^\n]+/.exec(app)?.[0] ?? '') + '\n' + (/function noteOperatorKeys\(p, d\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '');
+const fn = (/const TERM_REPLY = [^\n]+/.exec(app)?.[0] ?? '') + '\n' + (/const CARET_MOVE = [^\n]+/.exec(app)?.[0] ?? '') + '\n' + (/const CARET_CLICK = [^\n]+/.exec(app)?.[0] ?? '') + '\n' + (/function noteOperatorKeys\(p, d\) \{[\s\S]*?\n\}/.exec(app)?.[0] ?? '');
 
 function keys() {
   const sent: Array<[string, boolean]> = [];
