@@ -111,8 +111,8 @@ Environments → `release` → Environment secrets), never as repository secrets
 **Why an environment.** Anyone with write access can push a branch, and a workflow on
 that branch can read every repository secret. An environment secret is handed only to
 a job that names the environment, and the `release` environment admits a job only when
-it runs from `main` or a `v*` tag, after the owner approves it. The four jobs that name
-it: `release.yml`, `release-linux.yml`, `release-windows.yml` and `canary.yml`.
+it runs from `main` or a `v*` tag, after the owner approves it. The five workflows that name
+it: `release.yml`, `release-linux.yml`, `release-windows.yml`, `release-publish.yml` and `canary.yml`.
 
 **Who can release.** Only the owner can create a `v*` tag (a tag ruleset), and only the
 owner can approve the `release` environment. Cut a release by pushing the annotated tag
@@ -133,7 +133,23 @@ lanes take a `ref` input that builds any commit.
 A secret missing from the environment never ships a worse build: macOS stops at its
 credentials preflight and Windows at its unsigned check, both before anything is
 attached, so the release stays a draft, which no updater reads. Enter the secret and
-re-run that lane for the tag.
+re-run that lane for the tag. **A re-run asks for approval again**: it waits in *Waiting*
+until the owner approves it, the same way as the first run.
+
+### Approvals, in order (the release sheet's tag step copies this)
+
+Every run in the `release` environment waits for the owner, and only the owner can approve
+one. A run left unapproved sits in *Waiting*; nothing else points at it.
+
+1. **The three tag runs** (macOS, Linux, Windows): right after the tag is pushed, all three
+   together. Linux and Windows wait 30 minutes for the macOS manifest, so a macOS run approved
+   late makes them time out.
+2. **Any re-run of a lane**, after a runner outage, a network failure or a missing secret,
+   waits for a new approval before it builds. A re-run after the hand check replaces files on
+   the draft and changes the pin, so record the new pin before the hand check that follows it.
+3. **Publish release**: after the hand check passes, with the tag and the pin.
+
+A canary run (`canary.yml`, from `main`) asks for the same approval.
 
 `.github/workflows/release.yml` then, on `macos-14`:
 **build → Apple codesign + notarize → `verify-signing.mjs` → assert
