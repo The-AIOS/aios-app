@@ -1758,5 +1758,12 @@
   "viewer.snapshotTooOld": "Esta copia es demasiado vieja para volver a chequearla. Abrí el archivo vos si querés editarlo.",
   "run.refusedControl": "No se ejecutó: contiene un carácter de control, que nunca se escribe en una terminal.",
   "setup.refusedVault": "{dir} no está vacía y no es un framework AIOS, así que la configuración no se instalará encima. Elige una carpeta vacía en Ajustes → Bóveda, o mueve primero lo que contiene.",
-  "setup.refusedNotFolder": "{dir} existe pero no es una carpeta, así que la configuración no puede usarla. Elige una carpeta en Ajustes → Bóveda."
+  "setup.refusedNotFolder": "{dir} existe pero no es una carpeta, así que la configuración no puede usarla. Elige una carpeta en Ajustes → Bóveda.",
+  "limit.kindFiveHour": "de 5 horas",
+  "limit.kindWeekly": "semanal",
+  "limit.switchedResumed": "Se cambió a la siguiente cuenta después de que una sesión llegó a su límite {kind}; se reanudaron {n} sesiones.",
+  "limit.changedResumed": "La cuenta cambió; se reanudaron {n} sesiones que se habían detenido en el límite de uso.",
+  "limit.noAccount": "Una sesión llegó a su límite {kind} (se restablece {resets}). No hay otra cuenta disponible, así que no se cambió nada.",
+  "limit.noAccountNoReset": "Una sesión llegó a su límite {kind}. No hay otra cuenta disponible, así que no se cambió nada.",
+  "limit.switchFailed": "Una sesión llegó a su límite {kind} y no se pudo cambiar a la siguiente cuenta. Cámbiala a mano desde el menú de cuentas."
 }

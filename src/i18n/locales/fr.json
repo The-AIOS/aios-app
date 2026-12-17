@@ -1758,5 +1758,12 @@
   "viewer.snapshotTooOld": "Cette copie est trop ancienne pour être vérifiée à nouveau. Ouvrez le fichier vous-même pour le modifier.",
   "run.refusedControl": "Non exécuté : il contient un caractère de contrôle, qui n’est jamais saisi dans un terminal.",
   "setup.refusedVault": "{dir} n’est pas vide et n’est pas un framework AIOS, donc la configuration ne s’installera pas par-dessus. Choisissez un dossier vide dans Réglages → Vault, ou déplacez d’abord son contenu.",
-  "setup.refusedNotFolder": "{dir} existe mais n’est pas un dossier, donc la configuration ne peut pas l’utiliser. Choisissez un dossier dans Réglages → Vault."
+  "setup.refusedNotFolder": "{dir} existe mais n’est pas un dossier, donc la configuration ne peut pas l’utiliser. Choisissez un dossier dans Réglages → Vault.",
+  "limit.kindFiveHour": "de 5 heures",
+  "limit.kindWeekly": "hebdomadaire",
+  "limit.switchedResumed": "Passage au compte suivant après qu’une session a atteint sa limite {kind} ; {n} sessions reprises.",
+  "limit.changedResumed": "Le compte a changé ; {n} sessions arrêtées sur la limite d’utilisation ont repris.",
+  "limit.noAccount": "Une session a atteint sa limite {kind} (réinitialisée {resets}). Aucun autre compte n’est disponible, rien n’a donc été changé.",
+  "limit.noAccountNoReset": "Une session a atteint sa limite {kind}. Aucun autre compte n’est disponible, rien n’a donc été changé.",
+  "limit.switchFailed": "Une session a atteint sa limite {kind} et le passage au compte suivant a échoué. Changez à la main depuis le menu des comptes."
 }

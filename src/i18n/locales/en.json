@@ -1758,5 +1758,12 @@
   "viewer.snapshotTooOld": "This copy is too old to check again. Open the file yourself if you want to edit it.",
   "run.refusedControl": "Not run: it holds a control character, which is never typed into a terminal.",
   "setup.refusedVault": "{dir} is not empty and is not an AIOS framework, so Setup will not set up over it. Choose an empty folder in Settings → Vault, or move what is in it first.",
-  "setup.refusedNotFolder": "{dir} exists but is not a folder, so Setup cannot use it. Choose a folder in Settings → Vault."
+  "setup.refusedNotFolder": "{dir} exists but is not a folder, so Setup cannot use it. Choose a folder in Settings → Vault.",
+  "limit.kindFiveHour": "5-hour",
+  "limit.kindWeekly": "weekly",
+  "limit.switchedResumed": "Switched to the next account after a session hit its {kind} limit; resumed {n} sessions.",
+  "limit.changedResumed": "The account changed; resumed {n} sessions that had stopped on the usage limit.",
+  "limit.noAccount": "A session hit its {kind} limit (resets {resets}). No other account is available, so nothing was switched.",
+  "limit.noAccountNoReset": "A session hit its {kind} limit. No other account is available, so nothing was switched.",
+  "limit.switchFailed": "A session hit its {kind} limit, and switching to the next account failed. Switch by hand from the account menu."
 }

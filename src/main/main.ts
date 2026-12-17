@@ -72,6 +72,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
+import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
 /**
@@ -2926,6 +2927,8 @@ app.whenReady().then(() => {
   const win = createWindow();
   mainWin = win;
   installCount.start();   // #366: off by default; with no switch on, each check reads one missing file and stops
+  /* #357: a session that stops on the usage limit switches the account by the watcher's rule and is resumed. */
+  limitRotate.start((text) => { const w = mainWin; if (w && !w.isDestroyed()) w.webContents.send('shell:intent', { text, kind: 'toast' }); });
   if (E2E_HIDDEN) lockWindowHidden(win);
   /* macOS: THE RED BUTTON HIDES, IT DOES NOT QUIT. The Mac convention, and here it protects work:
      the terminals live in this window and the App answers the spawn-inbox, so a reflexive close
