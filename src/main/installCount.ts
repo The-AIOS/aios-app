@@ -11,8 +11,10 @@
  */
 import { app } from 'electron';
 import * as path from 'path';
-import { OFF_RECORD, afterPing, ensureCountDefault, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
+import { execFile } from 'child_process';
+import { DNT_PROBE, OFF_RECORD, afterPing, countEnv, ensureCountDefault, needsDntProbe, readCountFile, shellDoNotTrack, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
 import { installedFramework } from './frameworkPair';
+import { probeShell } from './aios';
 
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 const FIRST_CHECK_MS = 30 * 1000;
@@ -30,6 +32,7 @@ let inFlight = false;
 /** One pass: ask the rules, send if it is time, record the answer. */
 export async function checkNow(now: () => number = Date.now, send: (body: string) => Promise<number> = sendPing): Promise<void> {
   if (inFlight) return;
+  await settle();
   const state = readState();
   const step = nextStep(state, now());
   if (step.act === 'none' || !state) return;
@@ -53,6 +56,10 @@ export async function checkNow(now: () => number = Date.now, send: (body: string
   } catch { /* the next check tries again */ } finally { inFlight = false; }
   if (armRetry) void checkNow(now, send);   // the retry's wait, armed once the pass is over
 }
+
+export async function statusSettled(): Promise<{ on: boolean; acked: boolean }> { await settle(); return status(); }
+export async function setEnabledSettled(on: boolean): Promise<{ on: boolean; acked: boolean }> { await settle(); return setEnabled(on); }
+export async function noticeAckSettled(): Promise<{ on: boolean; acked: boolean }> { await settle(); return noticeAck(); }
 
 export function status(): { on: boolean; acked: boolean } {
   const st = readState();
@@ -83,12 +90,42 @@ export function noticeAck(): { on: boolean; acked: boolean } {
 /** On by default: with no record on this machine (a new install, or one updating to this version), counting starts on,
  *  with a new secret and no ping until the notice-ack marker exists. DO_NOT_TRACK=1 makes the default off. An off record
  *  stays off. */
-export function ensureDefault(file: string = stateFile()): void { ensureCountDefault(file); }
+export function ensureDefault(env: NodeJS.ProcessEnv = process.env, file: string = stateFile()): void { ensureCountDefault(file, env); }
+
+/**
+ * DO_NOT_TRACK from the operator's login shells, the way their terminal sets it: a Dock or Finder launch does not inherit a
+ * variable exported in ~/.zshrc or ~/.bash_profile, so each shell is asked once, login and interactive, with the value
+ * between markers. Windows apps inherit the user's environment, so there it is process.env alone.
+ */
+function probeShellDnt(): Promise<boolean> {
+  if (process.platform === 'win32') return Promise.resolve(false);
+  if (!needsDntProbe(readCountFile(stateFile()), process.env)) return Promise.resolve(false);   // nothing it could change (review)
+  const shells = [...new Set([probeShell(), process.env.SHELL].filter((s): s is string => !!s && /\/(bash|zsh)$/.test(s)))];
+  return Promise.all(shells.map((sh) => new Promise<string | null>((res) => {
+    /* SIGKILL at the timeout: an interactive zsh ignores SIGTERM, Node's default, so a profile that blocks would outlive it
+       (measured: a .zshrc reading stdin, still running 30 s on). And stdin is closed at once, so a profile that reads it gets
+       end-of-file and goes on (review; measured 12 ms). */
+    const cp = execFile(sh, ['-ilc', DNT_PROBE], { timeout: 8000, killSignal: 'SIGKILL', windowsHide: true }, (err, out) => res(err ? null : String(out)));
+    cp.stdin?.end();
+  }))).then(shellDoNotTrack, () => false);
+}
+
+/* The default is settled once per launch, after the shell probe answers (at most a few seconds). The switch, the notice and
+   status wait for it, so nothing reads a record the default has not decided yet. */
+let settled: Promise<void> | null = null;
+function settle(): Promise<void> {
+  if (!settled) {
+    settled = probeShellDnt().catch(() => false).then((dnt) => {
+      try { ensureDefault(countEnv(process.env, dnt)); } catch { /* not written: counting stays unset this launch, and nothing is sent */ }
+    });
+  }
+  return settled;
+}
 
 /** Started once the App is ready. Off, or before the notice was shown, every check reads one file and stops. */
 export function start(): void {
   if (timer) return;
-  try { ensureDefault(); } catch { /* not written: counting stays unset this launch, and nothing is sent */ }
+  void settle();
   const first = setTimeout(() => void checkNow(), FIRST_CHECK_MS);
   first.unref?.();
   timer = setInterval(() => void checkNow(), CHECK_EVERY_MS);
