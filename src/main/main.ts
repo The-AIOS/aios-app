@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
 import { typedLine } from './typedLine';
+import { PtyOwners } from '../core/ptyOwner';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
@@ -174,6 +175,14 @@ if (CHAT_SHOT) {
   }
 }
 const ptys = new Map<number, pty.IPty>();
+/* #163, step 1: each terminal belongs to the window that opened it (core/ptyOwner). The actions that act on one are
+   refused, and logged, for an id main never made or another window owns. */
+const ptyOwners = new PtyOwners();
+function ownsPty(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, id: unknown, action: string): boolean {
+  if (ptyOwners.owns(id, e.sender.id) && ptys.has(id as number)) return true;
+  if (ptyOwners.shouldLog(action, id, Date.now())) console.warn(`[pty] refused ${action} for terminal ${String(id)}: not one this window opened`);
+  return false;
+}
 /* The last few KB of every pty's raw output. The chat skin's dialog detector only learns about a
    dialog from output it SEES, and a dialog is drawn once: a chat view opened (or a session that
    is still unidentified, like a folder-trust prompt before any transcript exists) after it was
@@ -416,6 +425,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   });
   const id = nextId++;
   ptys.set(id, p);
+  ptyOwners.claim(id, e.sender.id);
   ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
   const modes = new ModeTracker();
   ptyModes.set(id, modes);
@@ -449,7 +459,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
     const sk = skins.get(id);
     if (sk && !sk.screenFed) sk.monitor.push(data);   // chat skin only: is the TUI waiting on a dialog? Until the renderer sends real screens, the raw stream is the best guess
   });
-  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
+  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyOwners.release(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
   /* THE COMMAND IS NOT WRITTEN HERE ANY MORE — see `pty:run`.
      It used to run right at spawn, while the pty was still at the hardcoded 80×24 the renderer
      passes before it has measured anything. A shell prompt survives that (it reflows), but a
@@ -461,7 +471,8 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
 /* Run a pane's opening command AFTER the renderer has fitted the terminal and pushed the real
    geometry. Stays in main because spillLongCommand needs userData + fs (the 1024-byte MAX_CANON
    spill), and that protection must not be bypassable from the renderer. */
-ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
+ipcMain.handle('pty:run', (e, { id, cmd }: { id: number; cmd: string }) => {
+  if (!ownsPty(e, id, 'run')) return false;
   const p = ptys.get(id);
   if (!p || !cmd) return false;
   /* Nothing typed into a pane carries a control character (typedLine): a name or command read from a
@@ -471,8 +482,9 @@ ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
   p.write(line + '\r');
   return true;
 });
-ipcMain.on('pty:write', (_e, { id, data }: { id: number; data: string }) => ptys.get(id)?.write(data));
-ipcMain.on('pty:resize', (_e, { id, cols, rows }: { id: number; cols: number; rows: number }) => {
+ipcMain.on('pty:write', (e, { id, data }: { id: number; data: string }) => { if (ownsPty(e, id, 'write')) ptys.get(id)?.write(data); });
+ipcMain.on('pty:resize', (e, { id, cols, rows }: { id: number; cols: number; rows: number }) => {
+  if (!ownsPty(e, id, 'resize')) return;
   ptys.get(id)?.resize(cols, rows);
   if (recordings.has(id)) recordWrite(id, resizeLine(Date.now() - recordings.get(id)!.t0, cols, rows));
 });
@@ -507,6 +519,7 @@ function recordWrite(id: number, line: string): void {
   endRecording(id, 'size');
 }
 ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on: boolean; name?: string; cols?: number; rows?: number }) => {
+  if (!ownsPty(e, id, 'record')) return { file: '' };
   if (!on) return { file: stopRecording(id) };
   if (!ptys.has(id)) return { file: '' };
   if (recordings.has(id)) return { file: recordings.get(id)!.file };
@@ -522,12 +535,12 @@ ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on:
     return { file };
   } catch { return { file: '' }; }
 });
-ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
+ipcMain.on('pty:kill', (e, { id }: { id: number }) => { if (!ownsPty(e, id, 'kill')) return; ptys.get(id)?.kill(); ptys.delete(id); ptyOwners.release(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
 /* The terminals still running, for a page that starts while main holds some: one that came back after its process died
    (main/viewRecovery.ts). Each with what it was opened as, the last output it printed, so the new tab shows something
    before the program repaints, and its size, so the new tab starts at it. Empty at a normal launch and after a Reload,
    which ends the terminals first. */
-ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '', cols: p.cols, rows: p.rows })));
+ipcMain.handle('pty:live', (e) => [...ptys].filter(([id]) => ptyOwners.owns(id, e.sender.id)).map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '', cols: p.cols, rows: p.rows })));
 
 /* ── CHAT SKIN ───────────────────────────────────────────────────────────────────────────────────
    The chat view is a SKIN over a terminal pane, not a second session. The pty and the `claude`
