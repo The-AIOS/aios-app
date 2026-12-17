@@ -10,6 +10,8 @@ a terminal.
 > **Glass, not engine.** The app runs the real `claude` CLI in real terminals against your real
 > vault. It surfaces and triggers; it never reimplements. Every command it runs, you can read.
 
+**🐜 Join the community:** ask, share what you built, meet other operators → [discord.gg/f3rdxBTDMG](https://discord.gg/f3rdxBTDMG)
+
 ## Download
 
 | | |

@@ -257,6 +257,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   fsIndex: (): Promise<{ name: string; path: string; root: string }[]> => ipcRenderer.invoke('fs:index'),
   aiosPlugins: (): Promise<{ catalog: unknown[]; installed: unknown[]; marketplaces: unknown[] }> => ipcRenderer.invoke('aios:plugins'),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url),
+  openCommunity: (): Promise<boolean> => ipcRenderer.invoke('shell:openCommunity'),   // #367
   sessionSignal: (pid: number, sig: string): Promise<boolean> => ipcRenderer.invoke('session:signal', { pid, sig }),
   notesGet: (name: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:get', name),
   notesCounts: (): Promise<Record<string, number>> => ipcRenderer.invoke('notes:counts'),
