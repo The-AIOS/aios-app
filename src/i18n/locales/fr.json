@@ -458,7 +458,7 @@
   "settings.countFieldWeekName": "week : la semaine, écrite comme 2026-W51.",
   "settings.countNot": "Rien de votre coffre n’est envoyé : aucune note, aucun chemin, nom, e-mail ni usage de modèle. Pas de compte, de connexion ni de cookie, et la requête ne se décrit que comme aios-count/1. Le serveur voit votre adresse IP, comme pour toute connexion, et ne la conserve pas.",
   "settings.countSecret": "Le secret reste sur cet ordinateur et n’est jamais envoyé. Désactiver ceci le supprime, n’envoie rien et laisse le comptage désactivé ; réactiver en crée un nouveau, donc désactiver puis réactiver dans la même semaine peut compter cette installation deux fois cette semaine-là. Glass a son propre interrupteur et est compté à part.",
-  "settings.countDnt": "DO_NOT_TRACK=1 désactive le comptage par défaut. L’App lit son propre environnement : définissez-le là où l’App est lancée (sur Mac, launchctl setenv DO_NOT_TRACK 1 pour une App ouverte depuis le Dock), pas seulement dans le profil du shell.",
+  "settings.countDnt": "DO_NOT_TRACK=1 est respecté : s’il est défini, le comptage est désactivé par défaut.",
   "settings.countOn": "Comptage activé : un ping anonyme par semaine",
   "settings.countOff": "Comptage désactivé : le secret est supprimé",
   "count.tab": "Comptage anonyme",

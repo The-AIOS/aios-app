@@ -458,7 +458,7 @@
   "settings.countFieldWeekName": "week: a semana, escrita como 2026-W51.",
   "settings.countNot": "Nada do seu cofre é enviado: nenhuma nota, caminho, nome, e-mail ou uso de modelos. Sem conta, login ou cookie, e a requisição se identifica só como aios-count/1. O servidor vê seu endereço IP, como em qualquer conexão, e não o guarda.",
   "settings.countSecret": "O segredo fica neste computador e nunca é enviado. Desligar isto o apaga, não envia nada e mantém a contagem desligada; ligar de novo cria um novo, então desligar e ligar na mesma semana pode contar esta instalação duas vezes naquela semana. O Glass tem seu próprio botão e é contado à parte.",
-  "settings.countDnt": "DO_NOT_TRACK=1 deixa a contagem desligada por padrão. O App lê o próprio ambiente, então defina-o onde o App é aberto (num Mac, launchctl setenv DO_NOT_TRACK 1 para um App aberto pelo Dock), não só no perfil do shell.",
+  "settings.countDnt": "DO_NOT_TRACK=1 é respeitado: com ele definido, a contagem fica desligada por padrão.",
   "settings.countOn": "Contagem ligada: um ping anônimo por semana",
   "settings.countOff": "Contagem desligada: o segredo foi apagado",
   "count.tab": "Contagem anônima",
