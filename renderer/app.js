@@ -14816,7 +14816,7 @@ function openSettingsTab() {
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
     const cnLabel = cnRow.querySelector('.tlabel');
-    if (cnLabel) countDisclosure(cnLabel, 'thint');
+    if (cnLabel) { countDisclosure(cnLabel, 'thint'); cnLabel.appendChild(el('div', 'thint', t('settings.countDnt'))); }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {

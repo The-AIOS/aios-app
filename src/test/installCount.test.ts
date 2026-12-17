@@ -245,7 +245,7 @@ test('the disclosure, in every locale, names every field the contract sends, the
   const fields = contractFields();
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
-    const text = ['count', 'countHint', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret']
+    const text = ['count', 'countHint', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret', 'countDnt']
       .map((k) => { assert.ok(d['settings.' + k], `${loc} settings.${k}`); return d['settings.' + k]; }).join('\n');
     for (const f of fields) assert.match(text, new RegExp('(^|[^a-z_])' + f + '([^a-z_]|$)'), `${loc} names ${f}`);
     assert.ok(text.includes('count.the-aios.com'), `${loc} names the endpoint`);
@@ -255,6 +255,7 @@ test('the disclosure, in every locale, names every field the contract sends, the
   assert.match(en['settings.countSecret'], /twice that week/);
   assert.match(en['settings.countHint'], /^On by default\./);
   assert.match(en['settings.countSecret'], /keeps counting off/);
+  assert.match(en['settings.countDnt'], /^DO_NOT_TRACK=1 makes counting off by default\. The App reads its own environment, so set it where the App is launched from/);
   assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });
 
@@ -266,6 +267,7 @@ test('the switch is in Settings; the notice is on Next steps and once after an u
   const settings = /function openSettingsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.ok(settings.includes('window.glassShell.countSet(cnToggle.checked)'), 'the switch is in the Settings tab');
   assert.ok(settings.includes('countDisclosure(cnLabel'), 'Settings shows the disclosure');
+  assert.ok(settings.includes("cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')))"), 'Settings says where DO_NOT_TRACK is read');
   const next = /function openNextStepsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.match(next, /const count = section\('', t\('nextSteps\.countTitle'\), t\('nextSteps\.countBody'\)\);\n\s+countNoticeBody\(count, 'ns-b'\);/);
   const body = /async function countNoticeBody\(parent, cls, after\) \{[\s\S]*?\n\}/.exec(app)![0];
