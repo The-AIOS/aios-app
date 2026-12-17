@@ -70,6 +70,7 @@ import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
 import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
+import { COMMUNITY_URL } from '../core/community';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
 /**
@@ -2069,6 +2070,8 @@ ipcMain.handle('shell:openExternal', (_e, url: string) => {
   if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   return true;
 });
+/* #367: Next steps' Join the community button. The renderer names no URL: main opens the one constant the Help menu uses. */
+ipcMain.handle('shell:openCommunity', () => { void shell.openExternal(COMMUNITY_URL); return true; });
 /* "Reveal in browser" — hand a LOCAL file to the desktop, outside the app.
    Deliberately NOT routed through shell:openExternal above, and the reason is worth stating:
    that handler accepts http(s) ONLY and silently drops everything else **while returning true**,

@@ -13948,6 +13948,12 @@ function openNextStepsTab() {
     const pActs = el('div', 'step-acts');
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
+
+    /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
+    const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
+    const cActs = el('div', 'step-acts');
+    btn(cActs, t('nextSteps.communityGo'), () => void window.glassShell.openCommunity());
+    community.appendChild(cActs);
   }, { rebuild: true });
 }
 
