@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Jusqu’à la fin de la mise à jour, cela assouplit :",
   "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine.",
   "defenses.lowerMore": "…et {n} de plus.",
-  "defenses.busy": "Réessayez dans un instant."
+  "defenses.busy": "Réessayez dans un instant.",
+  "defenses.raisedFor": "En Renforcé, les commandes des sessions n’atteignent aucun hôte d’internet sauf celui de la vérification des mises à jour. Pour développer un logiciel dans une session, abaissez à Standard ici et renforcez ensuite."
 }

@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Hasta que termine la actualización, esto afloja:",
   "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
   "defenses.lowerMore": "…y {n} más.",
-  "defenses.busy": "Inténtalo de nuevo en un momento."
+  "defenses.busy": "Inténtalo de nuevo en un momento.",
+  "defenses.raisedFor": "En Reforzado, los comandos de las sesiones no llegan a ningún host de internet salvo el de la comprobación de actualizaciones. Para crear software en una sesión, bájalo a Estándar aquí y refuérzalo después."
 }

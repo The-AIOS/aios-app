@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Até a atualização terminar, isto afrouxa:",
   "defenses.loweredUpdateDone": "Reduzido para a atualização. O Reforçado volta quando ela terminar.",
   "defenses.lowerMore": "…e mais {n}.",
-  "defenses.busy": "Tente de novo em um instante."
+  "defenses.busy": "Tente de novo em um instante.",
+  "defenses.raisedFor": "No Reforçado, os comandos das sessões não alcançam nenhum host da internet além do da verificação de atualizações. Para criar software numa sessão, reduza para Padrão aqui e reforce depois."
 }

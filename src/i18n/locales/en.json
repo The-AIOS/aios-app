@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Until the update ends, this loosens:",
   "defenses.loweredUpdateDone": "Lowered for the update. Raised comes back when it ends.",
   "defenses.lowerMore": "…and {n} more.",
-  "defenses.busy": "Try again in a moment."
+  "defenses.busy": "Try again in a moment.",
+  "defenses.raisedFor": "Under Raised, session commands reach no internet host except the update check's. To build software in a session, lower to Standard here and raise it after."
 }

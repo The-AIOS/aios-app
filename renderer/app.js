@@ -1150,6 +1150,9 @@ async function refreshDefenses() {
   const dot = c.level === 'raised' ? 'st-ok' : c.level === 'standard' ? 'st-mute' : 'st-warn';
   const lev = row(dot, t('defenses.level.' + c.level), '');
   C.appendChild(el('div', 'psubempty', c.level === 'lowered' ? t('defenses.about.lowered', { since: c.since || '?' }) : t('defenses.about.' + c.level)));
+  /* Raised keeps session commands off the network (the update check aside): say what it is for, and the way out, before it
+     surprises anyone in the middle of a build. */
+  if (c.level === 'raised') C.appendChild(el('div', 'psubempty', t('defenses.raisedFor')));
   if (c.level === 'custom' || c.level === 'lowered') for (const m of c.missing.slice(0, 12)) C.appendChild(el('div', 'psubempty', '· ' + m));
   for (const h of c.holes) C.appendChild(el('div', 'psubempty', t('defenses.hole', { cmd: h })));
   if (c.pendingPushes) C.appendChild(el('div', 'psubempty', t('defenses.pushes', { n: c.pendingPushes })));
