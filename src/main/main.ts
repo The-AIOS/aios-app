@@ -70,6 +70,7 @@ import * as starAsk from './starAsk';
 import { redactSecrets } from './redact';
 import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
 import * as connectors from './connectors';
+import * as defenses from './defenses';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
@@ -1336,6 +1337,7 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
 }
 
 let host: PanelHost | undefined;
+let stopDefensesWatch: (() => void) | undefined;   // #199: the settings folders the defense switch reads
 
 /* THE MENU-BAR ICON (macOS; docs/rfcs/menu-bar.md). Created after the window, fed by the panel's own
    2 s pulse, never under a smoke/shot/eval run. `syncMenuBar` is the one place that decides whether it
@@ -2149,6 +2151,12 @@ ipcMain.handle('shell:setPrimaryIdentity', (_e, name: string) => { const r = aio
 ipcMain.handle('accounts:list', () => aios.anthropicAccounts());
 ipcMain.handle('accounts:swap', (_e, email: string) => aios.swapAccount(String(email)));
 ipcMain.handle('rotation:get', () => aios.rotationSetting());
+/* #199: the defense level, only through the framework's switch (main/defenses.ts). A lowering needs the token of the list
+   the operator was just shown (defenses:lowerPlan); nothing else the renderer sends is handed on. */
+ipcMain.handle('defenses:check', () => defenses.defensesCheck());
+ipcMain.handle('defenses:raise', () => defenses.defensesRaise());
+ipcMain.handle('defenses:lowerPlan', () => defenses.defensesLowerPlan());
+ipcMain.handle('defenses:lower', (_e, token: unknown) => defenses.defensesLower(typeof token === 'string' ? token : ''));
 /* #313: the renderer says whether the self-update session main asked for opened; the run is marked only then, and only for
    this App's own version. */
 ipcMain.on('pair:opened', (_e, v: { appVersion?: unknown; opened?: unknown }) => {
@@ -2959,6 +2967,7 @@ app.whenReady().then(() => {
   applyQuickBar();
   app.on('will-quit', () => quickBar?.dispose());
   host = new PanelHost(win.webContents);
+  if (!stopDefensesWatch) stopDefensesWatch = defenses.watchDefenses(() => host?.postDefensesChanged());   // #199
   host.onRunning = (running) => menuBar?.update(running);
   host.start();
   syncMenuBar();

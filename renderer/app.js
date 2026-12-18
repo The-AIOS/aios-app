@@ -779,6 +779,7 @@ const CARD_ICONS = {
   pReports: 'chart',
   pHealth: 'check',
   pConnectors: 'plug',
+  pDefenses: 'shield',   // #199: how guarded this AIOS is
 };
 /* A board's card wears the icon its board.json names (#146), when the App has one by that name; otherwise the board glyph.
    Only a name from ICONS is drawn, so a board can never bring its own markup into the panel. */
@@ -993,6 +994,7 @@ function renderPulse(msg) {
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
+  else if (msg.type === 'defensesChanged') void refreshDefenses();   // #199: the settings the switch reads changed
 }
 
 function renderPulseState(m) {
@@ -1107,6 +1109,90 @@ window.addEventListener('focus', refreshSalutes);
    Focus is the right trigger because every path that changes a connector leaves this window: a
    guided session in a pane, a terminal, a browser consent screen. Coming back IS the signal. */
 window.addEventListener('focus', () => void refreshConnectors());
+window.addEventListener('focus', () => void refreshDefenses());   // #199: a settings change made in a terminal shows when the window comes back
+
+/* ── #199: Defenses ── how guarded this AIOS is, as the framework's switch says (hooks/install/defenses.py, The-AIOS/aios#346).
+   The App writes no rule: it shows the switch's answer and asks it to change the level. Raising is one click. Lowering shows
+   the switch's own list of what it loosens and asks first; main refuses a lowering without the token that list came with.
+   While the level is lowered for an update, no control is offered: the update brings Raised back itself. */
+let defensesBusy = false;
+async function refreshDefenses() {
+  const C = document.getElementById('pDefenses');
+  if (!C || defensesBusy) return;
+  defensesBusy = true;
+  let v = null;
+  try { v = await window.glassShell.defensesCheck(); } catch { v = null; } finally { defensesBusy = false; }
+  C.replaceChildren();
+  const title = pulseTitle(C, 'pDefenses', t('pulse.defenses'));
+  const mv = title.querySelector('.pmove');
+  if (mv) {
+    const re = el('button', '', '↻'); re.title = t('health.recheck');
+    re.addEventListener('click', (e) => { e.stopPropagation(); void refreshDefenses(); });
+    mv.prepend(re);
+  }
+  C.appendChild(title);
+  const row = (dot, label, msg) => {
+    const r = el('div', 'phrow');
+    r.appendChild(el('span', 'phdot ' + dot));
+    r.appendChild(el('span', 'phlab', label));
+    r.appendChild(el('span', 'phmsg', msg || ''));
+    C.appendChild(r);
+    return r;
+  };
+  if (!v || v.state !== 'ok') {
+    const why = !v || v.state === 'unreadable' ? t('defenses.unreadable')
+      : v.reason === 'no-switch' ? t('defenses.noSwitch') : v.reason === 'no-python' ? t('defenses.noPython') : t('defenses.noFramework');
+    row('st-mute', t('defenses.unknown'), why);
+    return;
+  }
+  const c = v.check;
+  const dot = c.level === 'raised' ? 'st-ok' : c.level === 'standard' ? 'st-mute' : 'st-warn';
+  const lev = row(dot, t('defenses.level.' + c.level), '');
+  C.appendChild(el('div', 'psubempty', c.level === 'lowered' ? t('defenses.about.lowered', { since: c.since || '?' }) : t('defenses.about.' + c.level)));
+  if (c.level === 'custom' || c.level === 'lowered') for (const m of c.missing.slice(0, 12)) C.appendChild(el('div', 'psubempty', '· ' + m));
+  for (const h of c.holes) C.appendChild(el('div', 'psubempty', t('defenses.hole', { cmd: h })));
+  if (c.pendingPushes) C.appendChild(el('div', 'psubempty', t('defenses.pushes', { n: c.pendingPushes })));
+  if (c.level !== 'lowered') {
+    const act = el('button', 'phfix', c.level === 'raised' ? t('defenses.lower') : t('defenses.raise'));
+    act.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      act.disabled = true;
+      await (c.level === 'raised' ? defensesLowerFlow() : defensesRaiseFlow());
+      void refreshDefenses();
+    });
+    lev.appendChild(act);
+    if (c.level === 'custom') {   // custom: some of Raised is in force, so both ways are open
+      const low = el('button', 'phfix', t('defenses.lower'));
+      low.addEventListener('click', async (e) => { e.stopPropagation(); low.disabled = true; await defensesLowerFlow(); void refreshDefenses(); });
+      lev.appendChild(low);
+    }
+  }
+  if (c.notes.length) {
+    const d = el('details', 'pdnotes');
+    d.appendChild(el('summary', '', t('defenses.notes')));
+    for (const n of c.notes) d.appendChild(el('div', 'psubempty', n));
+    C.appendChild(d);
+  }
+}
+async function defensesRaiseFlow() {
+  const r = await window.glassShell.defensesRaise().catch(() => null);
+  if (r && r.ok) toast(t('defenses.raisedDone') + ' ' + t('defenses.restart'));
+  else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+}
+async function defensesLowerFlow() {
+  const plan = await window.glassShell.defensesLowerPlan().catch(() => null);
+  if (!plan || !plan.ok) { toast(t('defenses.failed', { msg: (plan && plan.message) || '?' })); return; }
+  const body = t('defenses.lowerIntro') + '\n' + (plan.plan.length ? plan.plan.map((l) => '· ' + l).join('\n') : t('defenses.lowerNothing'));
+  const asked = confirmModal(t('defenses.lowerTitle'), body, t('defenses.lowerConfirm'));
+  /* The dialog is in the page as soon as it is asked for: show its body as a list, one item per line. */
+  const shown = document.querySelectorAll('.modal-wrap .modal.confirm .mbody');
+  if (shown.length) shown[shown.length - 1].classList.add('mlist');
+  const yes = await asked;
+  if (!yes) return;
+  const r = await window.glassShell.defensesLower(plan.token).catch(() => null);
+  if (r && r.ok) toast(t('defenses.loweredDone') + ' ' + t('defenses.restart'));
+  else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+}
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
   const b = el('button', 'pbtn' + (accent ? ' accent' : ''));
@@ -14785,7 +14871,7 @@ function openSettingsTab() {
     const CARDS = [
       ['pDaily', 'pulse.daily'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
-      ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
+      ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'], ['pDefenses', 'pulse.defenses'],
     ];
     const hiddenNow = new Set(cfg.hiddenCards || []);
     const cardsBtn = document.createElement('button');
@@ -17206,6 +17292,7 @@ function relocalize(loc) {
   if (pulse.lastMonth) paintCalendar();
   void refreshHealth(); // re-render the Health card with the new locale's labels
   void refreshConnectors(); // same — its state words are localised too
+  void refreshDefenses();   // #199
   // re-open any synthetic tool tabs (Settings/Setup/Plugins/Home) so their labels refresh
   for (const [id, pane] of [...panes]) {
     if (pane.kind !== 'view' || !String(pane.path).startsWith('::')) continue;
@@ -17239,6 +17326,7 @@ void initLocale().then(async () => {
      No prompt, no toast: the card just reflects whatever the machine currently has. */
   void refreshConnectors();
   setInterval(() => void refreshConnectors(), 5 * 60 * 1000);
+  void refreshDefenses();   // #199: then on focus, and when the settings folders change (main watches them)
   /* #91 — boards: a readdir and two stats per board, so it can poll; a frame reloads only when its
      index.html's mtime changed. */
   void refreshBoards();
