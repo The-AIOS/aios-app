@@ -18,6 +18,9 @@ export interface DefenseCheck {
   missing: string[];
   /** Commands that run outside the sandbox (`sandbox.excludedCommands`): each one is a hole. */
   holes: string[];
+  /** Internet hosts session commands may reach beyond Raised's own (`extra_hosts`): each one is a hole too. `github` marks a
+   *  host that also lets a session push to every repo the git credentials reach (the switch's own rule). */
+  extraHosts: { host: string; github: boolean }[];
   connectorsAsking: string[];
   pendingPushes: number;
   notes: string[];
@@ -26,6 +29,9 @@ export interface DefenseCheck {
 
 const strings = (v: unknown, max = 50): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, max).map((x) => x.slice(0, 400)) : [];
+
+/** A host that is GitHub itself (not its raw-file host): allowing it lets a session push wherever the git credentials reach. */
+export const isGithubHost = (h: string): boolean => /github\.com/i.test(h) && !/githubusercontent/i.test(h);
 
 /** Read `--check --json`. Undefined when it is not JSON, or its level is not one the switch defines. */
 export function parseDefenseCheck(out: string): DefenseCheck | undefined {
@@ -41,6 +47,7 @@ export function parseDefenseCheck(out: string): DefenseCheck | undefined {
     ...(lv === 'lowered' && typeof o.since === 'string' && o.since.trim() ? { since: o.since.trim().slice(0, 40) } : {}),
     missing: lv === 'custom' || lv === 'lowered' ? strings(o.missing) : [],
     holes: strings(o.excluded_commands),
+    extraHosts: strings(o.extra_hosts).map((host) => ({ host, github: isGithubHost(host) })),
     connectorsAsking: strings(o.connectors_asking),
     pendingPushes: Number.isInteger(o.pending_pushes) && (o.pending_pushes as number) > 0 ? (o.pending_pushes as number) : 0,
     notes: strings(o.notes, 20),

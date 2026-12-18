@@ -1801,5 +1801,7 @@
   "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
   "defenses.lowerMore": "…y {n} más.",
   "defenses.busy": "Inténtalo de nuevo en un momento.",
-  "defenses.raisedFor": "En Reforzado, los comandos de las sesiones no llegan a ningún host de internet salvo el de la comprobación de actualizaciones. Para crear software en una sesión, bájalo a Estándar aquí y refuérzalo después."
+  "defenses.raisedFor": "En Reforzado, los comandos de las sesiones no llegan a ningún host de internet salvo el de la comprobación de actualizaciones. Para crear software en una sesión, bájalo a Estándar aquí y refuérzalo después.",
+  "defenses.hostHole": "Los comandos de las sesiones pueden llegar a {host}",
+  "defenses.githubHole": "Los comandos de las sesiones pueden llegar a {host} y hacer push a todos los repos a los que llegan tus credenciales de git"
 }
