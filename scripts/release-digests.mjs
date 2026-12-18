@@ -4,7 +4,8 @@
  *
  * Run by hand after the lanes attach their files (on the draft, before Publish release) and again after the publish. For
  * each file on the release it prints GitHub's sha256 for it, the sha256 of the same-named file in every run artifact CI
- * kept for the tag, and the verdict. The judgement is src/core/releaseDigests.ts, under test; this file is only IO.
+ * kept for the tag, and the verdict. Only artifacts from this repository's own runs of the lane's release workflow for the
+ * tag are compared; any other run's artifact of that name is listed as ignored. The judgement is src/core/releaseDigests.ts, under test; this file is only IO.
  *
  *   node scripts/release-digests.mjs --tag v0.21.0 [--repo The-AIOS/aios-app]
  *
@@ -32,7 +33,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail(`not a repository: ${repo}`);
 
 const mod = path.resolve('out/core/releaseDigests.js');
 if (!fs.existsSync(mod)) fail('out/core/releaseDigests.js not found — run `npm run compile` first');
-const { compareReleaseDigests, digestReportLines, ARTIFACT_NAMES } = await import(`file://${mod}`);
+const { compareReleaseDigests, digestReportLines, ARTIFACT_NAMES, untrustedRunReason } = await import(`file://${mod}`);
 
 const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const ghJson = (args) => JSON.parse(gh(args));
@@ -47,10 +48,19 @@ try {
 if (!release) fail(`${repo} has no release ${tag}`);
 const assets = release.assets.map((a) => ({ name: a.name, digest: a.digest || undefined }));
 
+/* What an artifact's run must match: this repository, and the commit the tag points at. */
+let repoId; let tagSha;
+try {
+  repoId = ghJson(['api', `repos/${repo}`]).id;
+  tagSha = ghJson(['api', `repos/${repo}/commits/${encodeURIComponent(tag)}`]).sha;
+} catch (e) { fail(`could not read ${repo} or the commit of ${tag}: ${e.message}`); }
+if (!Number.isInteger(repoId) || !/^[0-9a-f]{40}$/i.test(String(tagSha))) fail(`could not read ${repo}'s id or ${tag}'s commit`);
+
 /* Every run artifact CI kept for the tag, per lane that keeps one. Found by name, so a tag-push run and a dispatch for the
    tag are both found. Expired ones hold nothing. */
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'release-digests-'));
 const artifacts = [];
+const ignored = [];
 try {
   for (const [platform, nameOf] of Object.entries(ARTIFACT_NAMES)) {
     const name = nameOf(tag);
@@ -59,6 +69,16 @@ try {
     catch (e) { fail(`could not list the artifacts named ${name}: ${e.message}`); }
     for (const a of list) {
       if (a.expired || !a.workflow_run || !Number.isInteger(a.workflow_run.id)) continue;
+      /* The name is the uploader's choice (a fork's pull request can use it): only this repository's own release runs for
+         the tag count (core/releaseDigests untrustedRunReason). */
+      let run;
+      try { run = ghJson(['api', `repos/${repo}/actions/runs/${a.workflow_run.id}`]); }
+      catch (e) { fail(`could not read run ${a.workflow_run.id}: ${e.message}`); }
+      const why = untrustedRunReason({
+        id: run.id, event: String(run.event || ''), path: String(run.path || ''), headSha: String(run.head_sha || ''),
+        headBranch: String(run.head_branch || ''), repositoryId: run.repository?.id, headRepositoryId: run.head_repository?.id,
+      }, platform, repoId, tag, tagSha);
+      if (why) { ignored.push(`ignored artifact ${name} from run ${a.workflow_run.id}: ${why}`); continue; }
       const dir = path.join(work, String(a.id));
       try { gh(['run', 'download', String(a.workflow_run.id), '--repo', repo, '--name', name, '--dir', dir]); }
       catch (e) { fail(`could not download ${name} from run ${a.workflow_run.id}: ${e.message}`); }
@@ -70,5 +90,6 @@ try {
 } finally { fs.rmSync(work, { recursive: true, force: true }); }
 
 const report = compareReleaseDigests(assets, artifacts);
+for (const l of ignored) console.log(l);
 for (const l of digestReportLines(report, tag)) console.log(l);
 process.exit(report.status === 'pass' ? 0 : report.status === 'incomplete' ? 2 : 1);

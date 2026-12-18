@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { compareReleaseDigests, digestReportLines, platformOfAsset, ARTIFACT_NAMES, type RunArtifact } from '../core/releaseDigests';
+import { compareReleaseDigests, digestReportLines, platformOfAsset, untrustedRunReason, ARTIFACT_NAMES, ARTIFACT_WORKFLOWS, type RunArtifact, type ArtifactRun } from '../core/releaseDigests';
 
 const hex = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
 const EXE = hex('the signed installer');
@@ -66,15 +66,39 @@ test('#320: a file built twice matches either run; a release file with no readab
   assert.equal(compareReleaseDigests([{ name: 'AIOS-x64.exe', digest: EXE.toUpperCase() }], [win(7, { 'AIOS-x64.exe': EXE })]).status, 'pass', 'a bare hex, any case');
 });
 
-test('#320 script: against a fake gh, a tampered release file exits 1 naming both digests; the true one exits 0', { skip: process.platform === 'win32' }, () => {
+test('#320: only this repository\'s own release runs for the tag can vouch for a file', () => {
+  const REPO = 1266795001; const SHA = 'a'.repeat(40);
+  const base: ArtifactRun = { id: 1, event: 'push', path: ARTIFACT_WORKFLOWS.win32!, headSha: SHA, headBranch: 'v1.0.0', repositoryId: REPO, headRepositoryId: REPO };
+  const why = (o: Partial<ArtifactRun>) => untrustedRunReason({ ...base, ...o }, 'win32', REPO, 'v1.0.0', SHA);
+  assert.equal(why({}), '', 'a push of the tag at its commit, by the release workflow');
+  assert.equal(why({ headSha: SHA.toUpperCase() }), '');
+  assert.equal(why({ event: 'workflow_dispatch', headSha: 'b'.repeat(40), headBranch: 'main' }), '', 'a dispatch of the release workflow (write access, the release environment)');
+  assert.match(why({ headRepositoryId: 999, event: 'pull_request' }), /another repository/, 'a fork\'s pull request, whatever it named its artifact');
+  assert.match(why({ repositoryId: 999 }), /another repository/);
+  assert.match(why({ event: 'pull_request' }), /a pull_request run/, 'a pull request in this repository');
+  assert.match(why({ path: '.github/workflows/ci.yml' }), /not the release workflow/);
+  assert.match(why({ path: '.github/workflows/ci.yml', event: 'workflow_dispatch' }), /not the release workflow/, 'a dispatch of another workflow');
+  assert.match(why({ headSha: 'c'.repeat(40) }), /not a push of v1\.0\.0 at its commit/);
+  assert.match(why({ headBranch: 'v1.0.1' }), /not a push of v1\.0\.0 at its commit/);
+  assert.match(why({ event: 'schedule' }), /a schedule run/);
+});
+
+test('#320 script: against a fake gh, a tampered release file exits 1 naming both digests, even with a fork run holding a matching copy; the true one exits 2 with the feed not compared', { skip: process.platform === 'win32' }, () => {
   const run = (releaseExe: string): { code: number | null; out: string } => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-320-'));
     const bin = path.join(tmp, 'bin');
     fs.mkdirSync(bin);
     const fixture = {
       releases: [{ tag_name: 'v9.9.9', assets: [{ name: 'AIOS-x64.exe', digest: `sha256:${hex(releaseExe)}` }, { name: 'latest.yml', digest: `sha256:${hex('yml')}` }] }],
-      artifacts: [{ id: 1, expired: false, workflow_run: { id: 4242 } }, { id: 2, expired: true, workflow_run: { id: 4243 } }],
+      artifacts: [{ id: 1, expired: false, workflow_run: { id: 4242 } }, { id: 2, expired: true, workflow_run: { id: 4243 } },
+        { id: 3, expired: false, workflow_run: { id: 5050 } }],
+      runs: {
+        4242: { id: 4242, event: 'push', path: '.github/workflows/release-windows.yml', head_sha: 'a'.repeat(40), head_branch: 'v9.9.9', repository: { id: 77 }, head_repository: { id: 77 } },
+        /* A fork's pull request that named its artifact the same, holding a copy of the TAMPERED file. */
+        5050: { id: 5050, event: 'pull_request', path: '.github/workflows/ci.yml', head_sha: 'f'.repeat(40), head_branch: 'v9.9.9', repository: { id: 77 }, head_repository: { id: 666 } },
+      },
       exe: 'the signed installer',
+      forkExe: 'a tampered installer',
     };
     fs.writeFileSync(path.join(tmp, 'fixture.json'), JSON.stringify(fixture));
     /* The fake answers only what the script asks, and writes only under the --dir it is given, inside tmp. */
@@ -83,11 +107,19 @@ const fs = require('fs'), path = require('path');
 const f = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(tmp, 'fixture.json'))}, 'utf8'));
 const a = process.argv.slice(2);
 if (a[0] === 'api' && /\\/releases\\?/.test(a[1])) { process.stdout.write(JSON.stringify(f.releases)); process.exit(0); }
+if (a[0] === 'api' && a[1] === 'repos/example/app') { process.stdout.write(JSON.stringify({ id: 77 })); process.exit(0); }
+if (a[0] === 'api' && a[1] === 'repos/example/app/commits/v9.9.9') { process.stdout.write(JSON.stringify({ sha: 'a'.repeat(40) })); process.exit(0); }
+const rm = /^repos\\/example\\/app\\/actions\\/runs\\/(\\d+)$/.exec(a[1] || '');
+if (a[0] === 'api' && rm && f.runs[rm[1]]) { process.stdout.write(JSON.stringify(f.runs[rm[1]])); process.exit(0); }
 if (a[0] === 'api' && /\\/actions\\/artifacts\\?name=AIOS-windows-x64-v9\\.9\\.9&/.test(a[1])) { process.stdout.write(JSON.stringify({ artifacts: f.artifacts })); process.exit(0); }
 if (a[0] === 'run' && a[1] === 'download' && a[2] === '4242') {
   const dir = a[a.indexOf('--dir') + 1];
   if (!path.resolve(dir).startsWith(${JSON.stringify(os.tmpdir())})) process.exit(9);
   fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'AIOS-x64.exe'), f.exe); process.exit(0);
+}
+if (a[0] === 'run' && a[1] === 'download' && a[2] === '5050') {
+  const dir = a[a.indexOf('--dir') + 1];
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'AIOS-x64.exe'), f.forkExe); process.exit(0);
 }
 process.stderr.write('fake gh: unexpected ' + a.join(' ')); process.exit(3);
 `, { mode: 0o755 });
@@ -101,6 +133,8 @@ process.stderr.write('fake gh: unexpected ' + a.join(' ')); process.exit(3);
   assert.equal(bad.code, 1, bad.out);
   assert.match(bad.out, new RegExp(`AIOS-x64\\.exe  release ${hex('a tampered installer')}  ci ${EXE} \\(run 4242\\)  MISMATCH`));
   assert.match(bad.out, /release-digests v9\.9\.9: FAIL/);
+  assert.match(bad.out, /ignored artifact AIOS-windows-x64-v9\.9\.9 from run 5050: a run from another repository/, 'the fork\'s matching copy is ignored, and said');
+  assert.doesNotMatch(bad.out, /MATCH \(run 5050\)/, 'it never vouches for the tampered file');
   const good = run('the signed installer');
   assert.equal(good.code, 2, good.out);
   assert.match(good.out, /AIOS-x64\.exe .* MATCH \(run 4242\)/);

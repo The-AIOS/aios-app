@@ -3,6 +3,8 @@
  * run artifacts CI kept for that tag. The judgement lives here, under test; scripts/release-digests.mjs only asks GitHub and
  * hashes files.
  *
+ * Only artifacts from this repository's own runs of the lane's release workflow for the tag are compared (untrustedRunReason).
+ *
  * Today only the Windows lane keeps a run artifact (`AIOS-windows-x64-<tag>`, the installer). A file no artifact holds is
  * reported "not compared", which is never a pass: the run as a whole then reads INCOMPLETE, not PASS. The macOS and Linux
  * lanes gain their artifacts later; each one named in ARTIFACT_NAMES is then compared with no change here.
@@ -15,6 +17,37 @@ export const ARTIFACT_NAMES: Partial<Record<Platform, (tag: string) => string>> 
   win32: (tag) => `AIOS-windows-x64-${tag}`,
 };
 
+/** The workflow that builds each lane's artifact. Only its runs count (untrustedRunReason). */
+export const ARTIFACT_WORKFLOWS: Partial<Record<Platform, string>> = {
+  win32: '.github/workflows/release-windows.yml',
+};
+
+/** What the Actions API says about the run that uploaded an artifact. */
+export interface ArtifactRun {
+  id: number;
+  event: string;
+  path: string;
+  headSha: string;
+  headBranch: string;
+  repositoryId: number;
+  headRepositoryId: number;
+}
+
+/**
+ * Why an artifact's run cannot vouch for a release file, or '' when it can. An artifact's NAME is chosen by whatever run uploads
+ * it, a pull request from a fork included, so the name alone proves nothing. Only this repository's own runs of the lane's
+ * release workflow count: a push of this tag at the tag's commit, or a manual dispatch (which needs write access to the
+ * repository and the release environment's approval, and may build another ref for the tag on purpose: the workflow says so).
+ */
+export function untrustedRunReason(run: ArtifactRun, platform: Platform, repoId: number, tag: string, tagSha: string): string {
+  if (run.repositoryId !== repoId || run.headRepositoryId !== repoId) return 'a run from another repository';
+  if (run.path !== ARTIFACT_WORKFLOWS[platform]) return `not the release workflow (${run.path || 'unknown'})`;
+  if (run.event === 'workflow_dispatch') return '';
+  if (run.event !== 'push') return `a ${run.event || 'unknown'} run`;
+  if (run.headBranch !== tag || run.headSha.toLowerCase() !== tagSha.toLowerCase()) return `not a push of ${tag} at its commit`;
+  return '';
+}
+
 /** Which platform's lane puts a release file there, by its name. */
 export function platformOfAsset(name: string): Platform | undefined {
   if (/\.(dmg|zip)(\.blockmap)?$/i.test(name) || name === 'latest-mac.yml') return 'darwin';
@@ -25,7 +58,7 @@ export function platformOfAsset(name: string): Platform | undefined {
 
 /** A file on the release and its digest as GitHub reports it (`sha256:<hex>`), or a hex the caller computed. */
 export interface ReleaseAsset { name: string; digest?: string }
-/** One run's artifact: what it holds, file name → sha256 hex. */
+/** One run's artifact: what it holds, file name → sha256 hex. Only artifacts whose run passed untrustedRunReason. */
 export interface RunArtifact { platform: Platform; runId: number; files: Record<string, string> }
 
 export type Verdict = 'match' | 'mismatch' | 'not-compared' | 'no-release-digest';

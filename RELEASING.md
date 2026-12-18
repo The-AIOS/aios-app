@@ -188,7 +188,9 @@ npm run compile && node scripts/release-digests.mjs --tag vX.Y.Z
 
 For each file on the release it prints GitHub's `sha256` for it, the `sha256` of the same-named file in every run
 artifact CI kept for the tag (a re-run or a dispatch counts; any one matching is enough, and the line names that run),
-and the verdict. It reads only; no lane runs it.
+and the verdict. Only artifacts from this repository's own runs of the lane's release workflow for the tag are compared
+(a push of the tag at its commit, or a manual dispatch); an artifact of the same name from any other run is listed as
+ignored. It reads only; no lane runs it.
 
 - **Exit 0, PASS:** every file matched.
 - **Exit 2, INCOMPLETE:** nothing failed, but some file was not compared because no CI artifact holds it. Today only the
