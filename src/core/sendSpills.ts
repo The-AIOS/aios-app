@@ -29,3 +29,13 @@ export function writeUniquePayload(dir: string, name: string, prompt: string, no
   }
   return '';
 }
+
+/**
+ * #361: where a fulfiller writes its bus payloads: `bus-payloads` beside the inbox it serves. For the installed App that is
+ * `~/.aios/bus-payloads`, beside `~/.aios/spawn-inbox`, as always. A dev run serves its own inbox under its own user data,
+ * so its payloads land beside that one and never among the operator's real ones. NOT inside the inbox: that folder is
+ * watched for `*.json` requests.
+ */
+export function payloadDirFor(inbox: string): string {
+  return path.join(path.dirname(inbox), 'bus-payloads');
+}
