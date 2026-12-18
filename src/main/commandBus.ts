@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { unusedSpills, writeUniquePayload, type SendSpills } from '../core/sendSpills';
+import { payloadDirFor } from '../core/sendSpills';   // #361
 import { findHook, hookCandidates } from '../core/hookPaths';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -544,9 +545,11 @@ async function awaitSendVerdict(name: string, since: number): Promise<{ ok: bool
 /* Payload store for spilled prompts. NOT inside the inbox: that directory is watched for
    `*.json` requests and a stray file there is a request-shaped question nobody wants to
    answer. Files are aged out on every write — they hold arbitrary prompt text, which can be
-   anything the operator has been discussing, so they must not accumulate forever. */
+   anything the operator has been discussing, so they must not accumulate forever.
+   #361: beside the inbox this App serves (core/sendSpills payloadDirFor): ~/.aios/bus-payloads for the installed App, and a
+   dev run's own folder under its user data, never the operator's real one. */
 function payloadDir(): string {
-  return path.join(os.homedir(), '.aios', 'bus-payloads');
+  return payloadDirFor(inboxDir());
 }
 function sweepPayloads(): void {
   const dir = payloadDir();
