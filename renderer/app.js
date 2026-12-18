@@ -5149,7 +5149,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
      the drag over the tab for a moment switches to it, so the operator can drop into its pane instead (0.17). */
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
-  term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
+  term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5267,6 +5267,9 @@ function noteOperatorKeys(p, d) {
   const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
   let moved = -1;
   for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  /* #389: in vim normal mode (noteVimMode) a key moves or edits around the caret instead of typing, whichever key it is (h, 0,
+     b, I, x…): the chunk counts as a move at its last key. An Enter or Ctrl-C there still ends the draft (`ended`, below). */
+  if (p.vimNormal && keys) moved = keys.length - 1;
   const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
   if (click || moved > ended) p.caretMoved = true;
   else if (ended >= 0) p.caretMoved = false;
@@ -11495,6 +11498,32 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
    have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
    last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
    it sits, #386). */
+/* #389: Claude Code's vim mode draws "-- INSERT --" (or "-- VISUAL --") just below its prompt box, and nothing there in normal
+   mode. A pane that has shown the indicator is in vim mode; while its box is on screen without the indicator, it is in normal
+   mode. Read before each key the terminal sends (noteOperatorKeys uses p.vimNormal). A setting can hide the indicator: then
+   no vim mode is ever seen, and keys are read as they always were. */
+const VIM_MODE_LINE = /-- (?:INSERT|VISUAL) --/;
+function noteVimMode(p) {
+  try {
+    const b = p.term.buffer.active;
+    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+    let bottom = -1;
+    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+    if (bottom < 1) { p.vimNormal = false; return; }
+    let shown = false;
+    for (let y = bottom + 1; y < Math.min(b.length, bottom + 4); y++) if (VIM_MODE_LINE.test(text(y))) shown = true;
+    if (shown) p.vimSeen = true;
+    p.vimNormal = !!p.vimSeen && !shown;
+  } catch { p.vimNormal = false; }
+}
+/* #389: Esc or Ctrl-U after a caret move can empty the prompt box with no Enter. The box is read shortly after the key, and the
+   note clears only when the box reads empty. While the note is set, chatSkinPromptEmpty reads by the dim rule alone (the
+   caret rule is off), so an undimmed suggestion left in the box keeps the note: the safe side. */
+const CARET_CLEAR_READ_MS = 300;
+function watchCaretClear(p, d) {
+  if (!p || !p.caretMoved || typeof d !== 'string' || (d !== '\x1b' && !d.includes('\x15'))) return;
+  setTimeout(() => { if (p.caretMoved && !p.exited && chatSkinPromptEmpty(p)) p.caretMoved = false; }, CARET_CLEAR_READ_MS);
+}
 function chatSkinCaretAtStart(p, b, top) {
   if (p.chatSkin && p.chatSkin.framing) return false;
   if (p.caretMoved) return false;
