@@ -6,9 +6,10 @@
  * request for many minutes. Two things follow, and the registry answers both:
  *
  * - Before it is typed: a target that shows a `bridgeSessionId` again already has Remote Control
- *   (another request or the operator reconnected it). Typing the command into it would open the
+ *   (another request or the operator reconnected it). Typing the bare command into it would open the
  *   Remote Control panel and leave the session waiting on "Continue", so the request is done
- *   without typing.
+ *   without typing. Only the bare command: from Claude Code 2.1.347, text after it is a message to
+ *   Claude, so a command with text is typed like any send.
  * - After it is typed: from Claude Code 2.1.347 the command writes no `local_command` record into
  *   the transcript, so a transcript count never moves and the send ended as a false dead letter
  *   30 min later. A `bridgeSessionId` in the registry after the typing is the proof it worked.
@@ -20,6 +21,9 @@
 /** Whether a prompt is Claude Code's `/remote-control` command (or `/rc`), with or without an argument. */
 export const isRemoteControlSend = (prompt: string): boolean => /^\s*\/(?:remote-control|rc)(?:\s|$)/.test(prompt);
 
+/** The bare command, with nothing after it: the only form that is done untyped when Remote Control is attached. */
+export const isBareRemoteControl = (prompt: string): boolean => /^\s*\/(?:remote-control|rc)\s*$/.test(prompt);
+
 /** What the registry settles for one send: nothing, done before typing, or delivered after it. */
 export type RemoteControlSettle = 'none' | 'satisfied' | 'delivered';
 
@@ -29,5 +33,6 @@ export type RemoteControlSettle = 'none' | 'satisfied' | 'delivered';
  */
 export function remoteControlSettle(prompt: string, typed: boolean, bridged: boolean | undefined): RemoteControlSettle {
   if (!isRemoteControlSend(prompt) || bridged !== true) return 'none';
-  return typed ? 'delivered' : 'satisfied';
+  if (typed) return 'delivered';
+  return isBareRemoteControl(prompt) ? 'satisfied' : 'none';
 }

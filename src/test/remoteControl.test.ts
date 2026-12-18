@@ -37,6 +37,16 @@ test('#288: the registry settles only a /remote-control send, and only when Remo
   assert.equal(remoteControlSettle('/compact', true, true), 'none');
 });
 
+test('#288: done untyped only for the bare command; with text after it, it is typed like any send', () => {
+  for (const p of ['/remote-control', '/rc', '  /remote-control  ', '/rc\n']) {
+    assert.equal(remoteControlSettle(p, false, true), 'satisfied', `bare ${JSON.stringify(p)}, attached, not typed`);
+  }
+  for (const p of ['/remote-control heron', '/rc please look at the build', '/remote-control  x']) {
+    assert.equal(remoteControlSettle(p, false, true), 'none', `with text ${JSON.stringify(p)}, attached, not typed: typed, never dropped`);
+    assert.equal(remoteControlSettle(p, true, true), 'delivered', `with text ${JSON.stringify(p)}, attached after typing: delivered`);
+  }
+});
+
 test('#288: the registry reader keeps only that Remote Control is attached, never the id', { skip: process.platform === 'win32' }, async () => {
   const aios = await import('../main/aios');
   const heron = () => aios.listRunningAgents().find((a) => a.name === 'heron');
