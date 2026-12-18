@@ -57,6 +57,15 @@ jobs:
     steps:
       - name: Announce what is being built, and against what
         run: |
+          # The two inputs are free text, and the two lines below are what scripts/release-digests.mjs reads to know what a
+          # dispatch built. A tag that is not a release tag, or a ref with anything but letters, digits and . _ / -, is
+          # refused before anything is printed or built. The value is never echoed.
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::the tag is not a release tag (vX.Y.Z or vX.Y.Z-suffix); nothing was built"; exit 1
+          fi
+          if [ -n "$BUILD_REF" ] && ! [[ "$BUILD_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::the ref may hold only letters, digits and . _ / -; nothing was built"; exit 1
+          fi
           echo "attaching to tag : $RELEASE_TAG"
           echo "building ref     : ${BUILD_REF:-$RELEASE_TAG (the tag itself)}"
           if [ -n "$BUILD_REF" ]; then
