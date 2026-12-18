@@ -892,6 +892,7 @@ body.light .modal-wrap { background: rgba(0,0,0,.25); }
 /* confirm dialog — narrow, with the destructive action visually distinct from cancel */
 .modal.confirm { max-width: 420px; }
 .modal.confirm .mbody { color: var(--subtle); font-size: 12.5px; line-height: 1.5; padding: 4px 0 14px; }
+.pdnotes summary { cursor: pointer; font-size: 11.5px; color: var(--subtle); padding: 4px 6px; }
 .modal.confirm .macts { display: flex; gap: 8px; justify-content: flex-end; }
 .modal.confirm .vbtn.danger { color: var(--st-error-ink); border-color: color-mix(in srgb, var(--st-error) 40%, transparent); }
 .modal.confirm .vbtn.danger:hover { background: color-mix(in srgb, var(--st-error) 16%, transparent); }
