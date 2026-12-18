@@ -159,8 +159,15 @@ const dispatchLog = (tag: string, built: string, after = ''): string => [
 test('#320: what a dispatch built, read from its own log; only the tag itself or a ref at its commit vouches', () => {
   assert.deepEqual(dispatchBuildFromLog(dispatchLog('v0.18.2', 'v0.18.2 (the tag itself)')), { tag: 'v0.18.2', ref: null });
   assert.deepEqual(dispatchBuildFromLog(dispatchLog('v0.18.2', 'c32d94d')), { tag: 'v0.18.2', ref: 'c32d94d' });
-  assert.deepEqual(dispatchBuildFromLog(dispatchLog('v1.0.0', 'feature/x', '2026-12-07T22:09:00.0000000Z building ref     : v1.0.0 (the tag itself)')),
-    { tag: 'v1.0.0', ref: 'feature/x' }, 'the first line counts: printed before anything is built');
+  assert.equal(dispatchBuildFromLog(dispatchLog('v1.0.0', 'feature/x', '2026-12-07T22:09:00.0000000Z building ref     : v1.0.0 (the tag itself)')),
+    undefined, 'a second building line, anywhere: ambiguous');
+  /* A ref with a line break in it, planting a "tag itself" line AHEAD of the real one: it shows in the step's env listing and
+     in the echo, and the real line still prints after it. Two lines: never read as the tag itself. */
+  const planted = ['2026-12-07T22:08:10.9650000Z   BUILD_REF: evil', 'building ref     : v1.0.0 (the tag itself)'].join('\n');
+  assert.equal(dispatchBuildFromLog(planted + '\n' + dispatchLog('v1.0.0', 'evil\nbuilding ref     : v1.0.0 (the tag itself)')), undefined,
+    'a ref with a planted line does not vouch');
+  assert.equal(dispatchBuildFromLog(dispatchLog('v1.0.0', 'evil\nbuilding ref     : v1.0.0 (the tag itself)')), undefined, 'even with the plant only in the echo');
+  assert.equal(dispatchBuildFromLog(dispatchLog('v1.0.0', 'v1.0.0 (the tag itself)') + '\nattaching to tag : v1.0.0'), undefined, 'a second tag line, too');
   assert.equal(dispatchBuildFromLog(''), undefined, 'no log');
   assert.equal(dispatchBuildFromLog(dispatchLog('v1.0.0', 'x').split('\n').slice(0, 4).join('\n')), undefined, 'no building line');
   assert.equal(dispatchBuildFromLog('\x1b[36;1mecho "building ref     : x"\x1b[0m\n\x1b[36;1mecho "attaching to tag : v1.0.0"\x1b[0m'), undefined,
@@ -170,7 +177,7 @@ test('#320: what a dispatch built, read from its own log; only the tag itself or
   assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'abc123' }, 'v1.0.0', SHA, SHA), { vouches: true }, 'a ref at the tag\'s commit');
   assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'main' }, 'v1.0.0', SHA, 'b'.repeat(40)), { vouches: false, builtRef: 'main' });
   assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'nope' }, 'v1.0.0', SHA, undefined), { vouches: false, builtRef: 'nope' }, 'a ref that does not resolve');
-  assert.match((dispatchVerdict(undefined, 'v1.0.0', SHA) as { ignored: string }).ignored, /log could not be read/);
+  assert.match((dispatchVerdict(undefined, 'v1.0.0', SHA) as { ignored: string }).ignored, /does not say, once and plainly, what it built/);
   assert.match((dispatchVerdict({ tag: 'v0.9.9', ref: null }, 'v1.0.0', SHA) as { ignored: string }).ignored, /attached to v0\.9\.9/);
 });
 
@@ -224,7 +231,7 @@ process.stderr.write('fake gh: unexpected ' + a.join(' ')); process.exit(3);
   });
   fs.rmSync(tmp, { recursive: true, force: true });
   const outText = r.stdout + r.stderr;
-  assert.match(outText, /ignored artifact AIOS-windows-x64-v9\.9\.9 from run 6002 \(dispatch\): its log could not be read/, 'no log: it does not vouch');
+  assert.match(outText, /ignored artifact AIOS-windows-x64-v9\.9\.9 from run 6002 \(dispatch\): its log does not say, once and plainly, what it built/, 'no log: it does not vouch');
   assert.doesNotMatch(outText, /MATCH \(run 6001\)/, 'a build of another ref never vouches, though its bytes match');
   assert.match(outText, /AIOS-x64\.exe .* MISMATCH/, 'the dispatch that built the tag decides: its copy differs');
   assert.equal(r.status, 1, outText);

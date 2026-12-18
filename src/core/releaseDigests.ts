@@ -55,18 +55,22 @@ export interface DispatchBuild { tag: string; ref: string | null }
 /**
  * Read the release workflow's own announce step from a job log: its first two output lines are `attaching to tag : <tag>` and
  * `building ref     : <ref>` (`<tag> (the tag itself)` when no ref was given). Each log line starts with its timestamp; the
- * step's command echo starts with a colour code and `echo`, so only the output can match. The first of each is taken: it
- * is printed before anything is built. Undefined when either is missing.
+ * step's command echo starts with a colour code and `echo`, so only the output can match. Each line must appear exactly once:
+ * the `ref` input is free text, and a ref with line breaks in it could print a line of either kind ahead of the real one, but
+ * the real echo still prints, so a planted line always makes two. More than one of either, or none, is undefined: the run
+ * then does not vouch.
  */
 export function dispatchBuildFromLog(log: string): DispatchBuild | undefined {
-  let tag: string | undefined; let built: string | undefined;
+  const tags: string[] = []; const builts: string[] = [];
   for (const raw of String(log || '').split(/\r?\n/)) {
     const line = raw.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, '');
-    if (tag === undefined) { const m = /^attaching to tag : (\S+)\s*$/.exec(line); if (m) { tag = m[1]; continue; } }
-    if (built === undefined) { const m = /^building ref {5}: (\S.*?)\s*$/.exec(line); if (m) built = m[1]; }
-    if (tag !== undefined && built !== undefined) break;
+    let m = /^attaching to tag : (\S+)\s*$/.exec(line);
+    if (m) { tags.push(m[1]); continue; }
+    m = /^building ref {5}: (\S.*?)\s*$/.exec(line);
+    if (m) builts.push(m[1]);
   }
-  if (tag === undefined || built === undefined) return undefined;
+  if (tags.length !== 1 || builts.length !== 1) return undefined;
+  const [tag] = tags; const [built] = builts;
   return { tag, ref: built === `${tag} (the tag itself)` ? null : built };
 }
 
@@ -77,7 +81,7 @@ export function dispatchBuildFromLog(log: string): DispatchBuild | undefined {
  */
 export function dispatchVerdict(build: DispatchBuild | undefined, tag: string, tagSha: string, refSha?: string):
   { vouches: true } | { vouches: false; builtRef: string } | { ignored: string } {
-  if (!build) return { ignored: 'its log could not be read, so what it built is unknown' };
+  if (!build) return { ignored: 'its log does not say, once and plainly, what it built' };
   if (build.tag !== tag) return { ignored: `it attached to ${build.tag}` };
   if (build.ref === null) return { vouches: true };
   if (refSha && refSha.toLowerCase() === tagSha.toLowerCase()) return { vouches: true };
