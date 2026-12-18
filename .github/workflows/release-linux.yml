@@ -1,4 +1,6 @@
 name: Release (Linux)
+# The run's title names what it attaches to and what it builds, so the runs API says what a dispatch built.
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Release (Linux) {0} from {1}', inputs.tag, inputs.ref || inputs.tag) || format('Release (Linux) {0}', github.ref_name) }}"
 
 # Builds AppImage + deb on a real x64 Linux runner and ATTACHES them to an existing Release.
 #

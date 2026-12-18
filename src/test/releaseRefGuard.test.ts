@@ -50,3 +50,11 @@ for (const file of ['.github/workflows/release-windows.yml', '.github/workflows/
     assert.ok(wf.indexOf('Announce what is being built') < wf.indexOf('uses: actions/checkout'), 'refused before the checkout');
   });
 }
+
+test('both lanes name each run with what it attaches to and what it builds', () => {
+  for (const [file, label] of [['.github/workflows/release-windows.yml', 'Windows'], ['.github/workflows/release-linux.yml', 'Linux']]) {
+    const wf = fs.readFileSync(file, 'utf8');
+    assert.ok(wf.includes(`\nrun-name: "\${{ github.event_name == 'workflow_dispatch' && format('Release (${label}) {0} from {1}', inputs.tag, inputs.ref || inputs.tag) || format('Release (${label}) {0}', github.ref_name) }}"\n`),
+      `${file}: a dispatch reads "Release (${label}) <tag> from <ref or tag>", a tag push "Release (${label}) <tag>"`);
+  }
+});

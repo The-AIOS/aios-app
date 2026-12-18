@@ -1,4 +1,6 @@
 name: Release (Windows)
+# The run's title names what it attaches to and what it builds, so the runs API says what a dispatch built.
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Release (Windows) {0} from {1}', inputs.tag, inputs.ref || inputs.tag) || format('Release (Windows) {0}', github.ref_name) }}"
 
 # Builds the nsis installer on a real x64 Windows runner and ATTACHES it to an existing Release.
 #
