@@ -4086,13 +4086,19 @@ test('a pasted picture is found in files, in items, or on the system clipboard; 
   for (const l of ['en', 'es', 'pt-br', 'el']) assert.ok(read(`src/i18n/locales/${l}.json`).includes('"chat.send.draftShown"'), l);
 });
 
+/* #392: what the queue's key is built from, as the app defines it: the image mark, the entry key, and the image split. */
+const queueImageSrc = (): string => {
+  const line = (start: string): string => { const at = app.indexOf(start); return app.slice(at, app.indexOf('\n', at) + 1); };
+  const fn = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
+  return line('const CHAT_IMAGE_MARK') + line('const CHAT_IMAGE_EXT') + fn('chatQueueEntryKey') + fn('chatSkinImageParts');
+};
 test('a message sent during a turn shows at once as queued, and leaves when the transcript takes it in (operator-reported)', () => {
   const fnSrc = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
   const keyLine = app.slice(app.indexOf('const chatQueueKey'), app.indexOf('\n', app.indexOf('const chatQueueKey')) + 1);
   type N = { kids: N[]; text?: string; removed?: boolean; remove: () => void; append: (...k: N[]) => void; appendChild: (k: N) => void; hidden?: boolean };
   const node = (text?: string): N => { const n: N = { kids: [], text, remove() { n.removed = true; }, append(...k) { n.kids.push(...k); }, appendChild(k) { n.kids.push(k); } }; return n; };
   let working = true;
-  const api = new Function('el', 't', 'chatSkinWorking', keyLine + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle') + fnSrc('chatSkinQueueSweep')
+  const api = new Function('el', 't', 'chatSkinWorking', keyLine + queueImageSrc() + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle') + fnSrc('chatSkinQueueSweep')
     + 'return { add: chatSkinQueueAdd, settle: chatSkinQueueSettle, sweep: chatSkinQueueSweep };')(
     (_tag: string, _cls: string, text?: string) => node(text), (k: string) => k, () => working);
   const cs = { queueEl: node(), queued: [] as { node: N }[], queueIdleSince: 0 };
@@ -4120,6 +4126,59 @@ test('a message sent during a turn shows at once as queued, and leaves when the 
   assert.match(app, /if \(rec\.role !== 'user' && animate\) cs\.lastReplyAt = Date\.now\(\);/, 'news from Claude answers it; loading history does not');
   assert.match(app, /chatSkinBusLabel\(rec, text, item\.ts\); if \(cs\.queued && cs\.queued\.length\) chatSkinQueueSettle\(cs, text\);/, 'every user row from the transcript settles the queue');
   for (const l of ['en', 'es', 'pt-br', 'el']) assert.ok(read(`src/i18n/locales/${l}.json`).includes('"chat.queued"'), l);
+});
+
+test('#392: a queued message with a pasted image leaves when the transcript shows it as [Image #N]', () => {
+  const fnSrc = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
+  const keyLine = app.slice(app.indexOf('const chatQueueKey'), app.indexOf('\n', app.indexOf('const chatQueueKey')) + 1);
+  type N = { kids: N[]; text?: string; removed?: boolean; remove: () => void; append: (...k: N[]) => void; appendChild: (k: N) => void; hidden?: boolean };
+  const node = (text?: string): N => { const n: N = { kids: [], text, remove() { n.removed = true; }, append(...k) { n.kids.push(...k); }, appendChild(k) { n.kids.push(k); } }; return n; };
+  const api = new Function('el', 't', 'chatSkinWorking', keyLine + queueImageSrc() + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle')
+    + 'return { add: chatSkinQueueAdd, settle: chatSkinQueueSettle };')(
+    (_tag: string, _cls: string, text?: string) => node(text), (k: string) => k, () => true);
+  const fresh = () => { const cs = { queueEl: node(), queued: [] as { node: N; key: string; images: number; raw?: string }[], queueIdleSince: 0 }; cs.queueEl.hidden = true; return cs; };
+  /* The card shows the message as sent, path and all; the transcript writes it as Claude Code does (measured, 2.1.351). */
+  let cs = fresh();
+  api.add(cs, '"/Users/me/Library/Caches/shot 1.png" What is in this screenshot?');
+  assert.equal(cs.queueEl.kids[0].kids[1].text, '"/Users/me/Library/Caches/shot 1.png" What is in this screenshot?', 'the card still shows what was sent');
+  api.settle(cs, 'What is in this screenshot?');
+  assert.equal(cs.queued.length, 1, 'control: the same words with no image do not settle an image message');
+  api.settle(cs, '[Image #1] What is in this screenshot?');
+  assert.equal(cs.queued.length, 0, 'the transcript shows it as [Image #1] <text>: it leaves at once');
+  assert.equal(cs.queueEl.hidden, true);
+  cs = fresh();   // Windows: a drive path, bare
+  api.add(cs, 'C:\\Users\\me\\AppData\\Local\\Temp\\shot.png describe it');
+  api.settle(cs, '[Image #1] describe it');
+  assert.equal(cs.queued.length, 0, 'a Windows path settles the same way');
+  cs = fresh();   // an image on its own
+  api.add(cs, '"/tmp/a.png"');
+  api.settle(cs, 'hello');
+  assert.equal(cs.queued.length, 1, 'control: a message with no image does not settle an image-only card');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 0, 'an image-only message settles on an image mark');
+  cs = fresh();   // two image-only cards, one arrives: only the oldest leaves
+  api.add(cs, '"/tmp/a.png"'); api.add(cs, '"/tmp/b.png"');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 1, 'one mark settles one image-only card, the oldest');
+  assert.equal(cs.queueEl.kids[0].removed, true);
+  api.settle(cs, '[Image #2]');
+  assert.equal(cs.queued.length, 0);
+  cs = fresh();   // a joined arrival: text card + image card
+  api.add(cs, 'first'); api.add(cs, '"/tmp/a.png" second');
+  api.settle(cs, 'first\n[Image #1] second');
+  assert.equal(cs.queued.length, 0, 'two queued messages joined into one arrival settle both');
+  cs = fresh();   // a path Claude Code did not attach arrives as written: still settles
+  api.add(cs, '"/tmp/a.png" look');
+  api.settle(cs, '"/tmp/a.png" look');
+  assert.equal(cs.queued.length, 0, 'no image mark: the whole text, path included, still settles it, as before');
+  cs = fresh();   // plain messages behave as before
+  api.add(cs, 'plain words');
+  api.settle(cs, '[Image #1] plain words');
+  assert.equal(cs.queued.length, 0, 'a text card settles on its words even when the arrival also carries an image');
+  cs = fresh();   // the marks are not words: a card that reads like one is not settled by an image arriving
+  api.add(cs, 'Image #1');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 1, 'an image-only arrival settles no text card');
 });
 
 test('an image path in a chat message is PASTED, so Claude Code attaches it as [Image #N]; the text around it is pasted too (#155)', () => {
