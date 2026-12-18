@@ -1,0 +1,96 @@
+/**
+ * #320: are the files on a release the ones CI built? Each release file's SHA-256 is compared with the same-named file in the
+ * run artifacts CI kept for that tag. The judgement lives here, under test; scripts/release-digests.mjs only asks GitHub and
+ * hashes files.
+ *
+ * Today only the Windows lane keeps a run artifact (`AIOS-windows-x64-<tag>`, the installer). A file no artifact holds is
+ * reported "not compared", which is never a pass: the run as a whole then reads INCOMPLETE, not PASS. The macOS and Linux
+ * lanes gain their artifacts later; each one named in ARTIFACT_NAMES is then compared with no change here.
+ */
+
+export type Platform = 'darwin' | 'linux' | 'win32';
+
+/** The run artifact each lane keeps for a tag, by platform. A platform not listed keeps none (yet). */
+export const ARTIFACT_NAMES: Partial<Record<Platform, (tag: string) => string>> = {
+  win32: (tag) => `AIOS-windows-x64-${tag}`,
+};
+
+/** Which platform's lane puts a release file there, by its name. */
+export function platformOfAsset(name: string): Platform | undefined {
+  if (/\.(dmg|zip)(\.blockmap)?$/i.test(name) || name === 'latest-mac.yml') return 'darwin';
+  if (/\.(AppImage|deb)(\.blockmap)?$/i.test(name) || name === 'latest-linux.yml') return 'linux';
+  if (/\.exe(\.blockmap)?$/i.test(name) || name === 'latest.yml') return 'win32';
+  return undefined;
+}
+
+/** A file on the release and its digest as GitHub reports it (`sha256:<hex>`), or a hex the caller computed. */
+export interface ReleaseAsset { name: string; digest?: string }
+/** One run's artifact: what it holds, file name → sha256 hex. */
+export interface RunArtifact { platform: Platform; runId: number; files: Record<string, string> }
+
+export type Verdict = 'match' | 'mismatch' | 'not-compared' | 'no-release-digest';
+export interface DigestRow {
+  name: string;
+  platform?: Platform;
+  verdict: Verdict;
+  release?: string;
+  /** Every CI copy of this file, one per run that holds it. */
+  ci: { runId: number; digest: string }[];
+  /** The run whose copy matched. */
+  matchedRun?: number;
+}
+export interface DigestReport {
+  rows: DigestRow[];
+  /** Platforms whose lane keeps an artifact, for which none was found for this tag. */
+  missingArtifacts: Platform[];
+  status: 'pass' | 'incomplete' | 'fail';
+}
+
+const hexOf = (d: string | undefined): string | undefined => {
+  const m = /^(?:sha256:)?([0-9a-f]{64})$/i.exec(String(d || '').trim());
+  return m ? m[1].toLowerCase() : undefined;
+};
+
+/**
+ * Compare. A file matches when ANY run's copy has its digest (a tag can be built more than once: a re-run, or a dispatch whose
+ * upload was refused), and the row names that run. Fail: a mismatch, a release file with no readable digest, or a lane that
+ * keeps an artifact with none found. Incomplete: nothing failed, but some file was not compared. Pass: every file matched.
+ */
+export function compareReleaseDigests(assets: readonly ReleaseAsset[], artifacts: readonly RunArtifact[]): DigestReport {
+  const missingArtifacts = (Object.keys(ARTIFACT_NAMES) as Platform[]).filter((p) => !artifacts.some((a) => a.platform === p));
+  const rows: DigestRow[] = [...assets].sort((a, b) => a.name.localeCompare(b.name)).map((asset) => {
+    const platform = platformOfAsset(asset.name);
+    const ci = artifacts.flatMap((a) => {
+      const d = hexOf(a.files[asset.name]);
+      return d ? [{ runId: a.runId, digest: d }] : [];
+    });
+    const release = hexOf(asset.digest);
+    if (!ci.length) return { name: asset.name, platform, verdict: 'not-compared' as const, release, ci };
+    if (!release) return { name: asset.name, platform, verdict: 'no-release-digest' as const, ci };
+    const hit = ci.find((c) => c.digest === release);
+    return hit
+      ? { name: asset.name, platform, verdict: 'match' as const, release, ci, matchedRun: hit.runId }
+      : { name: asset.name, platform, verdict: 'mismatch' as const, release, ci };
+  });
+  const failed = missingArtifacts.length > 0 || rows.some((r) => r.verdict === 'mismatch' || r.verdict === 'no-release-digest');
+  const status = failed ? 'fail' : rows.length && rows.every((r) => r.verdict === 'match') ? 'pass' : 'incomplete';
+  return { rows, missingArtifacts, status };
+}
+
+/** The report as lines: one per file, both digests named, then the verdict. */
+export function digestReportLines(r: DigestReport, tag: string): string[] {
+  const out: string[] = [];
+  for (const row of r.rows) {
+    const ci = row.ci.length ? row.ci.map((c) => `${c.digest} (run ${c.runId})`).join(', ') : '-';
+    const what = row.verdict === 'match' ? `MATCH (run ${row.matchedRun})`
+      : row.verdict === 'mismatch' ? 'MISMATCH'
+        : row.verdict === 'no-release-digest' ? 'NO RELEASE DIGEST'
+          : 'not compared (no CI artifact holds it)';
+    out.push(`${row.name}  release ${row.release ?? '-'}  ci ${ci}  ${what}`);
+  }
+  for (const p of r.missingArtifacts) out.push(`MISSING ARTIFACT: no run artifact ${ARTIFACT_NAMES[p]!(tag)} was found for ${p}`);
+  const n = (v: Verdict) => r.rows.filter((x) => x.verdict === v).length;
+  out.push(`release-digests ${tag}: ${r.status.toUpperCase()} — ${n('match')} matched, ${n('mismatch')} mismatched, `
+    + `${n('no-release-digest')} without a release digest, ${n('not-compared')} not compared, ${r.missingArtifacts.length} artifact(s) missing`);
+  return out;
+}
