@@ -92,8 +92,11 @@ test('#199 main: the card shows each level the switch reports, and runs it with 
   assert.equal((await d.defensesCheck()).state, 'unreadable', 'an answer it cannot read is not a level');
 });
 
+let clock = 1_000_000;
+const tick = () => { clock += 11_000; };   // past the cooldown after a no
 test('#199 main: raising is one call; a lowering needs main\'s own yes, which the window cannot give', { skip: process.platform === 'win32' }, async () => {
   const d = await import('../main/defenses');
+  d.setDefensesClock(() => clock);
   fs.rmSync(path.join(sw, 'calls'), { force: true });
   setState('raised');
   assert.equal((await d.defensesRaise()).ok, true);
@@ -105,6 +108,7 @@ test('#199 main: raising is one call; a lowering needs main\'s own yes, which th
   assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard'], 'the list was asked for; no --yes was run');
 
   /* The dialog says no (Cancel, Escape, closed): nothing is lowered. */
+  tick();
   const shown: { kind: string; plan: string[] }[] = [];
   d.setLowerConfirm(async (kind, plan) => { shown.push({ kind, plan }); return false; });
   fs.rmSync(path.join(sw, 'calls'), { force: true });
@@ -113,10 +117,12 @@ test('#199 main: raising is one call; a lowering needs main\'s own yes, which th
   assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard']);
 
   /* A dialog that throws is a no. */
+  tick();
   d.setLowerConfirm(async () => { throw new Error('no window'); });
   assert.equal((await d.defensesLower('standard')).message, 'cancelled');
 
   /* Yes: exactly the kind asked for, once each. */
+  tick();
   d.setLowerConfirm(async () => true);
   fs.rmSync(path.join(sw, 'calls'), { force: true });
   assert.equal((await d.defensesLower('standard')).ok, true);
@@ -125,8 +131,10 @@ test('#199 main: raising is one call; a lowering needs main\'s own yes, which th
   d.setLowerConfirm(async () => false);
 });
 
-test('#199 main: one lowering at a time; another is refused while its dialog is open', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
+test('#199 main: one lowering at a time; another is refused while its dialog is open, and for 10 s after a no', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
   const d = await import('../main/defenses');
+  d.setDefensesClock(() => clock);
+  tick();
   setState('raised');
   let release: (v: boolean) => void = () => {};
   let opened = 0;
@@ -138,8 +146,20 @@ test('#199 main: one lowering at a time; another is refused while its dialog is 
   assert.equal(opened, 1, 'only one dialog was ever opened');
   release(false);
   assert.equal((await first).message, 'cancelled');
+  /* Straight after a no: refused, no dialog. */
+  d.setLowerConfirm(async () => { opened++; return false; });
+  clock += d.LOWER_AFTER_NO_MS - 1;
+  assert.equal((await d.defensesLower('standard')).message, 'busy', 'reopened within 10 s of a no');
+  assert.equal(opened, 1);
+  clock += 2;
+  assert.equal((await d.defensesLower('standard')).message, 'cancelled', 'after 10 s it is asked again');
+  assert.equal(opened, 2);
+  /* A yes leaves no cooldown. */
+  tick();
+  d.setLowerConfirm(async () => true);
+  assert.equal((await d.defensesLower('standard')).ok, true);
+  assert.equal((await d.defensesLower('update')).ok, true, 'a yes does not hold the next one');
   d.setLowerConfirm(async () => false);
-  assert.equal((await d.defensesLower('standard')).message, 'cancelled', 'after it closes, the next one is asked again');
 });
 
 test('#199 main: without the switch, or without a framework, the card says so and runs nothing', { skip: process.platform === 'win32' }, async () => {
