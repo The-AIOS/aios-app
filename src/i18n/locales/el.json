@@ -1799,5 +1799,6 @@
   "defenses.lowerUpdateTitle": "Χαμήλωμα για αυτή την ενημέρωση;",
   "defenses.lowerUpdateIntro": "Μέχρι να τελειώσει η ενημέρωση, αυτό χαλαρώνει:",
   "defenses.loweredUpdateDone": "Χαμηλωμένο για την ενημέρωση. Το Αυξημένο επιστρέφει όταν τελειώσει.",
-  "defenses.lowerMore": "…και {n} ακόμη."
+  "defenses.lowerMore": "…και {n} ακόμη.",
+  "defenses.busy": "Δοκίμασε ξανά σε λίγο."
 }

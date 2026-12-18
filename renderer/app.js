@@ -1116,6 +1116,7 @@ window.addEventListener('focus', () => void refreshDefenses());   // #199: a set
    the switch's own list of what it loosens and asks first; main refuses a lowering without the token that list came with.
    While the level is lowered for an update, no control is offered: the update brings Raised back itself. */
 let defensesBusy = false;
+const DEFENSES_BUSY = 'busy';   // main's answer when a lowering is refused for now (another open, or a no just given)
 async function refreshDefenses() {
   const C = document.getElementById('pDefenses');
   if (!C || defensesBusy) return;
@@ -1190,7 +1191,8 @@ async function defensesLowerFlow(kind = 'standard') {
   const upd = kind === 'update';
   const r = await window.glassShell.defensesLower(upd ? 'update' : 'standard').catch(() => null);
   if (r && r.ok) toast(upd ? t('defenses.loweredUpdateDone') : t('defenses.loweredDone') + ' ' + t('defenses.restart'));
-  else if (!r || (r.message !== 'cancelled' && r.message !== 'busy')) toast(t('defenses.failed', { msg: (r && r.message) || '?' }));   // busy: its dialog is already open
+  else if (r && r.message === DEFENSES_BUSY) toast(t('defenses.busy'));   // another dialog is open, or a no was just given: a click never goes dead
+  else if (!r || r.message !== 'cancelled') toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {

@@ -1799,5 +1799,6 @@
   "defenses.lowerUpdateTitle": "Abaisser pour cette mise à jour ?",
   "defenses.lowerUpdateIntro": "Jusqu’à la fin de la mise à jour, cela assouplit :",
   "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine.",
-  "defenses.lowerMore": "…et {n} de plus."
+  "defenses.lowerMore": "…et {n} de plus.",
+  "defenses.busy": "Réessayez dans un instant."
 }

@@ -198,6 +198,8 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   const flow = app.slice(app.indexOf('async function defensesLowerFlow('), app.indexOf('\n}\n', app.indexOf('async function defensesLowerFlow(')));
   assert.ok(flow.length > 100, 'found the lowering flow');
   assert.doesNotMatch(flow, /confirmModal\(/, 'the page does not ask: main does');
+  assert.match(flow, /else if \(r && r\.message === DEFENSES_BUSY\) toast\(t\('defenses\.busy'\)\);/, 'a refused click says so: it never goes dead');
+  assert.match(app, /const DEFENSES_BUSY = 'busy';/, 'the word main answers with');
   assert.match(flow, /window\.glassShell\.defensesLower\(upd \? 'update' : 'standard'\)/);
   const card = app.slice(app.indexOf('async function refreshDefenses()'), app.indexOf('async function defensesRaiseFlow()'));
   assert.match(card, /if \(c\.level !== 'lowered'\) \{/, 'no control while an update holds it lowered');
@@ -209,7 +211,7 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   assert.match(watch, /fs\.watch\(d,/, 'the folders are watched, never the files (an atomic replace ends a file watch)');
   for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
-    for (const k of ['pulse.defenses', 'defenses.level.standard', 'defenses.level.raised', 'defenses.level.custom', 'defenses.level.lowered', 'defenses.lowerTitle', 'defenses.restart']) {
+    for (const k of ['pulse.defenses', 'defenses.level.standard', 'defenses.level.raised', 'defenses.level.custom', 'defenses.level.lowered', 'defenses.lowerTitle', 'defenses.restart', 'defenses.busy']) {
       assert.ok(j[k], `${l}: ${k}`);
     }
   }

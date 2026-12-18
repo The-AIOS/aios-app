@@ -1799,5 +1799,6 @@
   "defenses.lowerUpdateTitle": "¿Bajar para esta actualización?",
   "defenses.lowerUpdateIntro": "Hasta que termine la actualización, esto afloja:",
   "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
-  "defenses.lowerMore": "…y {n} más."
+  "defenses.lowerMore": "…y {n} más.",
+  "defenses.busy": "Inténtalo de nuevo en un momento."
 }
