@@ -5,7 +5,9 @@
  * Run by hand after the lanes attach their files (on the draft, before Publish release) and again after the publish. For
  * each file on the release it prints GitHub's sha256 for it, the sha256 of the same-named file in every run artifact CI
  * kept for the tag, and the verdict. Only artifacts from this repository's own runs of the lane's release workflow for the
- * tag are compared; any other run's artifact of that name is listed as ignored. The judgement is src/core/releaseDigests.ts, under test; this file is only IO.
+ * tag are compared: a push of the tag at its commit, or a dispatch whose log says it built the tag (or a ref at the tag's
+ * commit). A dispatch that built another ref gets 'built <ref>, not the tag', never a pass; any other run's artifact of
+ * that name is listed as ignored. The judgement is src/core/releaseDigests.ts, under test; this file is only IO.
  *
  *   node scripts/release-digests.mjs --tag v0.21.0 [--repo The-AIOS/aios-app]
  *
@@ -33,7 +35,7 @@ if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail(`not a repository: ${repo}`);
 
 const mod = path.resolve('out/core/releaseDigests.js');
 if (!fs.existsSync(mod)) fail('out/core/releaseDigests.js not found — run `npm run compile` first');
-const { compareReleaseDigests, digestReportLines, ARTIFACT_NAMES, untrustedRunReason } = await import(`file://${mod}`);
+const { compareReleaseDigests, digestReportLines, ARTIFACT_NAMES, untrustedRunReason, dispatchBuildFromLog, dispatchVerdict } = await import(`file://${mod}`);
 
 const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const ghJson = (args) => JSON.parse(gh(args));
@@ -79,12 +81,29 @@ try {
         headBranch: String(run.head_branch || ''), repositoryId: run.repository?.id, headRepositoryId: run.head_repository?.id,
       }, platform, repoId, tag, tagSha);
       if (why) { ignored.push(`ignored artifact ${name} from run ${a.workflow_run.id}: ${why}`); continue; }
+      /* A dispatch's head is where it was started from, not what it built: its own log says what it built (its announce
+         step). Only the tag itself, or a ref at the tag's commit, vouches; another ref never passes; no log, no vouching. */
+      let builtRef;
+      if (run.event === 'workflow_dispatch') {
+        let log = '';
+        try {
+          for (const job of ghJson(['api', `repos/${repo}/actions/runs/${run.id}/jobs`]).jobs || []) log += gh(['api', `repos/${repo}/actions/jobs/${job.id}/logs`]) + '\n';
+        } catch { log = ''; }
+        const build = dispatchBuildFromLog(log);
+        let refSha;
+        if (build && build.ref !== null) {
+          try { refSha = ghJson(['api', `repos/${repo}/commits/${encodeURIComponent(build.ref)}`]).sha; } catch { refSha = undefined; }
+        }
+        const v = dispatchVerdict(build, tag, tagSha, refSha);
+        if ('ignored' in v) { ignored.push(`ignored artifact ${name} from run ${run.id} (dispatch): ${v.ignored}`); continue; }
+        if (!v.vouches) builtRef = v.builtRef;
+      }
       const dir = path.join(work, String(a.id));
       try { gh(['run', 'download', String(a.workflow_run.id), '--repo', repo, '--name', name, '--dir', dir]); }
       catch (e) { fail(`could not download ${name} from run ${a.workflow_run.id}: ${e.message}`); }
       const files = {};
       for (const f of fs.readdirSync(dir)) if (fs.statSync(path.join(dir, f)).isFile()) files[f] = sha256(path.join(dir, f));
-      artifacts.push({ platform, runId: a.workflow_run.id, files });
+      artifacts.push({ platform, runId: a.workflow_run.id, files, ...(builtRef ? { builtRef } : {}) });
     }
   }
 } finally { fs.rmSync(work, { recursive: true, force: true }); }

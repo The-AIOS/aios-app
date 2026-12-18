@@ -10,7 +10,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { compareReleaseDigests, digestReportLines, platformOfAsset, untrustedRunReason, ARTIFACT_NAMES, ARTIFACT_WORKFLOWS, type RunArtifact, type ArtifactRun } from '../core/releaseDigests';
+import {
+  compareReleaseDigests, digestReportLines, platformOfAsset, untrustedRunReason, dispatchBuildFromLog, dispatchVerdict, ARTIFACT_NAMES, ARTIFACT_WORKFLOWS,
+  type RunArtifact, type ArtifactRun,
+} from '../core/releaseDigests';
 
 const hex = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
 const EXE = hex('the signed installer');
@@ -42,7 +45,7 @@ test('#320: a file no CI artifact holds is "not compared", and that is never a p
     [win(7, { 'AIOS-x64.exe': EXE })]);
   assert.equal(r.status, 'incomplete');
   assert.deepEqual(r.rows.map((x) => [x.name, x.verdict]), [['AIOS-universal.dmg', 'not-compared'], ['AIOS-x64.exe', 'match'], ['latest.yml', 'not-compared']]);
-  assert.match(digestReportLines(r, 'v1.0.0').at(-1)!, /INCOMPLETE — 1 matched, 0 mismatched, 0 without a release digest, 2 not compared, 0 artifact\(s\) missing/);
+  assert.match(digestReportLines(r, 'v1.0.0').at(-1)!, /INCOMPLETE — 1 matched, 0 mismatched, 0 without a release digest, 0 built from another ref, 2 not compared, 0 artifact\(s\) missing/);
   assert.equal(compareReleaseDigests([], [win(7, {})]).status, 'incomplete', 'a release with no files is not a pass either');
 });
 
@@ -140,4 +143,89 @@ process.stderr.write('fake gh: unexpected ' + a.join(' ')); process.exit(3);
   assert.match(good.out, /AIOS-x64\.exe .* MATCH \(run 4242\)/);
   assert.match(good.out, /latest\.yml .* not compared/);
   assert.match(good.out, /release-digests v9\.9\.9: INCOMPLETE/, 'one file not compared: never a pass, even with the installer matching');
+});
+
+/* The announce step's lines as a real dispatch job log has them (v0.18.2's Windows dispatch, 7 Dec): the step's command echo
+   first (a colour code, then `echo`), then its output. */
+const dispatchLog = (tag: string, built: string, after = ''): string => [
+  `2026-12-07T22:08:10.9640564Z ##[group]Run echo "attaching to tag : $RELEASE_TAG"`,
+  `2026-12-07T22:08:10.9641866Z \x1b[36;1mecho "attaching to tag : $RELEASE_TAG"\x1b[0m`,
+  `2026-12-07T22:08:10.9643079Z \x1b[36;1mecho "building ref     : \${BUILD_REF:-$RELEASE_TAG (the tag itself)}"\x1b[0m`,
+  `2026-12-07T22:08:11.4861427Z attaching to tag : ${tag}`,
+  `2026-12-07T22:08:11.4862775Z building ref     : ${built}`,
+  after,
+].join('\n');
+
+test('#320: what a dispatch built, read from its own log; only the tag itself or a ref at its commit vouches', () => {
+  assert.deepEqual(dispatchBuildFromLog(dispatchLog('v0.18.2', 'v0.18.2 (the tag itself)')), { tag: 'v0.18.2', ref: null });
+  assert.deepEqual(dispatchBuildFromLog(dispatchLog('v0.18.2', 'c32d94d')), { tag: 'v0.18.2', ref: 'c32d94d' });
+  assert.deepEqual(dispatchBuildFromLog(dispatchLog('v1.0.0', 'feature/x', '2026-12-07T22:09:00.0000000Z building ref     : v1.0.0 (the tag itself)')),
+    { tag: 'v1.0.0', ref: 'feature/x' }, 'the first line counts: printed before anything is built');
+  assert.equal(dispatchBuildFromLog(''), undefined, 'no log');
+  assert.equal(dispatchBuildFromLog(dispatchLog('v1.0.0', 'x').split('\n').slice(0, 4).join('\n')), undefined, 'no building line');
+  assert.equal(dispatchBuildFromLog('\x1b[36;1mecho "building ref     : x"\x1b[0m\n\x1b[36;1mecho "attaching to tag : v1.0.0"\x1b[0m'), undefined,
+    'the command echo is never read as the output');
+  const SHA = 'a'.repeat(40);
+  assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: null }, 'v1.0.0', SHA), { vouches: true });
+  assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'abc123' }, 'v1.0.0', SHA, SHA), { vouches: true }, 'a ref at the tag\'s commit');
+  assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'main' }, 'v1.0.0', SHA, 'b'.repeat(40)), { vouches: false, builtRef: 'main' });
+  assert.deepEqual(dispatchVerdict({ tag: 'v1.0.0', ref: 'nope' }, 'v1.0.0', SHA, undefined), { vouches: false, builtRef: 'nope' }, 'a ref that does not resolve');
+  assert.match((dispatchVerdict(undefined, 'v1.0.0', SHA) as { ignored: string }).ignored, /log could not be read/);
+  assert.match((dispatchVerdict({ tag: 'v0.9.9', ref: null }, 'v1.0.0', SHA) as { ignored: string }).ignored, /attached to v0\.9\.9/);
+});
+
+test('#320: a copy built from another ref never passes; a vouching copy still decides', () => {
+  const other: RunArtifact = { platform: 'win32', runId: 6, files: { 'AIOS-x64.exe': EXE }, builtRef: 'main' };
+  const only = compareReleaseDigests([{ name: 'AIOS-x64.exe', digest: `sha256:${EXE}` }], [other]);
+  assert.equal(only.rows[0].verdict, 'built-other-ref', 'the same bytes, but not a build of the tag');
+  assert.equal(only.status, 'incomplete', 'never a pass');
+  assert.match(digestReportLines(only, 'v1.0.0')[0], /built main, not the tag \(not a pass\)/);
+  assert.equal(compareReleaseDigests([{ name: 'AIOS-x64.exe', digest: `sha256:${EXE}` }], [other, win(7, { 'AIOS-x64.exe': EXE })]).status, 'pass', 'a vouching copy matches');
+  assert.equal(compareReleaseDigests([{ name: 'AIOS-x64.exe', digest: `sha256:${hex('x')}` }], [other, win(7, { 'AIOS-x64.exe': EXE })]).status, 'fail', 'and a vouching copy that differs fails');
+});
+
+test('#320 script: dispatch runs are judged by their own logs', { skip: process.platform === 'win32' }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-320d-'));
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin);
+  const SHA = 'a'.repeat(40);
+  const run = (id: number) => ({ id, event: 'workflow_dispatch', path: '.github/workflows/release-windows.yml', head_sha: 'd'.repeat(40), head_branch: 'main', repository: { id: 77 }, head_repository: { id: 77 } });
+  const fixture = {
+    releases: [{ tag_name: 'v9.9.9', assets: [{ name: 'AIOS-x64.exe', digest: `sha256:${hex('the signed installer')}` }] }],
+    artifacts: [{ id: 1, expired: false, workflow_run: { id: 6001 } }, { id: 2, expired: false, workflow_run: { id: 6002 } }, { id: 3, expired: false, workflow_run: { id: 6003 } }],
+    runs: { 6001: run(6001), 6002: run(6002), 6003: run(6003) },
+    /* 6001 built another ref with the same bytes; 6002's log is unreadable; 6003 built the tag itself, with other bytes. */
+    logs: { 6001: dispatchLog('v9.9.9', 'feature/x'), 6003: dispatchLog('v9.9.9', 'v9.9.9 (the tag itself)') },
+    exe: { 6001: 'the signed installer', 6002: 'the signed installer', 6003: 'something else' },
+  };
+  fs.writeFileSync(path.join(tmp, 'fixture.json'), JSON.stringify(fixture));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const f = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(tmp, 'fixture.json'))}, 'utf8'));
+const a = process.argv.slice(2); const out = (o) => { process.stdout.write(typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
+let m;
+if (a[0] === 'api' && /\\/releases\\?/.test(a[1])) out(f.releases);
+if (a[0] === 'api' && a[1] === 'repos/example/app') out({ id: 77 });
+if (a[0] === 'api' && a[1] === 'repos/example/app/commits/v9.9.9') out({ sha: ${JSON.stringify(SHA)} });
+if (a[0] === 'api' && a[1] === 'repos/example/app/commits/feature%2Fx') out({ sha: 'e'.repeat(40) });
+if (a[0] === 'api' && /\\/actions\\/artifacts\\?name=AIOS-windows-x64-v9\\.9\\.9&/.test(a[1])) out({ artifacts: f.artifacts });
+if (a[0] === 'api' && (m = /^repos\\/example\\/app\\/actions\\/runs\\/(\\d+)$/.exec(a[1]))) out(f.runs[m[1]]);
+if (a[0] === 'api' && (m = /^repos\\/example\\/app\\/actions\\/runs\\/(\\d+)\\/jobs$/.exec(a[1]))) out({ jobs: [{ id: Number(m[1]) * 10 }] });
+if (a[0] === 'api' && (m = /^repos\\/example\\/app\\/actions\\/jobs\\/(\\d+)\\/logs$/.exec(a[1]))) { const l = f.logs[Number(m[1]) / 10]; if (l === undefined) process.exit(4); out(l); }
+if (a[0] === 'run' && a[1] === 'download') {
+  const dir = a[a.indexOf('--dir') + 1];
+  if (!path.resolve(dir).startsWith(${JSON.stringify(os.tmpdir())})) process.exit(9);
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'AIOS-x64.exe'), f.exe[a[2]]); process.exit(0);
+}
+process.stderr.write('fake gh: unexpected ' + a.join(' ')); process.exit(3);
+`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, ['scripts/release-digests.mjs', '--tag', 'v9.9.9', '--repo', 'example/app'], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+  });
+  fs.rmSync(tmp, { recursive: true, force: true });
+  const outText = r.stdout + r.stderr;
+  assert.match(outText, /ignored artifact AIOS-windows-x64-v9\.9\.9 from run 6002 \(dispatch\): its log could not be read/, 'no log: it does not vouch');
+  assert.doesNotMatch(outText, /MATCH \(run 6001\)/, 'a build of another ref never vouches, though its bytes match');
+  assert.match(outText, /AIOS-x64\.exe .* MISMATCH/, 'the dispatch that built the tag decides: its copy differs');
+  assert.equal(r.status, 1, outText);
 });

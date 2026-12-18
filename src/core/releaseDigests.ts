@@ -34,10 +34,11 @@ export interface ArtifactRun {
 }
 
 /**
- * Why an artifact's run cannot vouch for a release file, or '' when it can. An artifact's NAME is chosen by whatever run uploads
+ * Why an artifact's run cannot vouch for a release file, or '' when it may. An artifact's NAME is chosen by whatever run uploads
  * it, a pull request from a fork included, so the name alone proves nothing. Only this repository's own runs of the lane's
- * release workflow count: a push of this tag at the tag's commit, or a manual dispatch (which needs write access to the
- * repository and the release environment's approval, and may build another ref for the tag on purpose: the workflow says so).
+ * release workflow count: a push of this tag at the tag's commit, or a manual dispatch (write access and the release
+ * environment's approval). A dispatch's head is the commit it was started from, not what it built, so a dispatch then also
+ * needs dispatchVerdict: what its log says it built.
  */
 export function untrustedRunReason(run: ArtifactRun, platform: Platform, repoId: number, tag: string, tagSha: string): string {
   if (run.repositoryId !== repoId || run.headRepositoryId !== repoId) return 'a run from another repository';
@@ -46,6 +47,41 @@ export function untrustedRunReason(run: ArtifactRun, platform: Platform, repoId:
   if (run.event !== 'push') return `a ${run.event || 'unknown'} run`;
   if (run.headBranch !== tag || run.headSha.toLowerCase() !== tagSha.toLowerCase()) return `not a push of ${tag} at its commit`;
   return '';
+}
+
+/** What a dispatch run's log says it attached to and built: `ref` null when it built the tag itself. */
+export interface DispatchBuild { tag: string; ref: string | null }
+
+/**
+ * Read the release workflow's own announce step from a job log: its first two output lines are `attaching to tag : <tag>` and
+ * `building ref     : <ref>` (`<tag> (the tag itself)` when no ref was given). Each log line starts with its timestamp; the
+ * step's command echo starts with a colour code and `echo`, so only the output can match. The first of each is taken: it
+ * is printed before anything is built. Undefined when either is missing.
+ */
+export function dispatchBuildFromLog(log: string): DispatchBuild | undefined {
+  let tag: string | undefined; let built: string | undefined;
+  for (const raw of String(log || '').split(/\r?\n/)) {
+    const line = raw.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, '');
+    if (tag === undefined) { const m = /^attaching to tag : (\S+)\s*$/.exec(line); if (m) { tag = m[1]; continue; } }
+    if (built === undefined) { const m = /^building ref {5}: (\S.*?)\s*$/.exec(line); if (m) built = m[1]; }
+    if (tag !== undefined && built !== undefined) break;
+  }
+  if (tag === undefined || built === undefined) return undefined;
+  return { tag, ref: built === `${tag} (the tag itself)` ? null : built };
+}
+
+/**
+ * Whether a dispatch run's artifact vouches for the tag. `refSha` is the commit its ref resolves to (undefined when it could
+ * not be resolved). It vouches when it attached to this tag and built the tag itself, or a ref at the tag's commit. Built from
+ * another ref: `builtRef`, which never passes. An unreadable log, or another tag: ignored.
+ */
+export function dispatchVerdict(build: DispatchBuild | undefined, tag: string, tagSha: string, refSha?: string):
+  { vouches: true } | { vouches: false; builtRef: string } | { ignored: string } {
+  if (!build) return { ignored: 'its log could not be read, so what it built is unknown' };
+  if (build.tag !== tag) return { ignored: `it attached to ${build.tag}` };
+  if (build.ref === null) return { vouches: true };
+  if (refSha && refSha.toLowerCase() === tagSha.toLowerCase()) return { vouches: true };
+  return { vouches: false, builtRef: build.ref };
 }
 
 /** Which platform's lane puts a release file there, by its name. */
@@ -58,10 +94,11 @@ export function platformOfAsset(name: string): Platform | undefined {
 
 /** A file on the release and its digest as GitHub reports it (`sha256:<hex>`), or a hex the caller computed. */
 export interface ReleaseAsset { name: string; digest?: string }
-/** One run's artifact: what it holds, file name → sha256 hex. Only artifacts whose run passed untrustedRunReason. */
-export interface RunArtifact { platform: Platform; runId: number; files: Record<string, string> }
+/** One run's artifact: what it holds, file name → sha256 hex. Only artifacts whose run passed untrustedRunReason. `builtRef`:
+ *  a dispatch that built another ref for the tag (dispatchVerdict); its copies never vouch. */
+export interface RunArtifact { platform: Platform; runId: number; files: Record<string, string>; builtRef?: string }
 
-export type Verdict = 'match' | 'mismatch' | 'not-compared' | 'no-release-digest';
+export type Verdict = 'match' | 'mismatch' | 'not-compared' | 'no-release-digest' | 'built-other-ref';
 export interface DigestRow {
   name: string;
   platform?: Platform;
@@ -71,6 +108,8 @@ export interface DigestRow {
   ci: { runId: number; digest: string }[];
   /** The run whose copy matched. */
   matchedRun?: number;
+  /** For 'built-other-ref': what the dispatch built instead of the tag. */
+  builtRef?: string;
 }
 export interface DigestReport {
   rows: DigestRow[];
@@ -93,12 +132,18 @@ export function compareReleaseDigests(assets: readonly ReleaseAsset[], artifacts
   const missingArtifacts = (Object.keys(ARTIFACT_NAMES) as Platform[]).filter((p) => !artifacts.some((a) => a.platform === p));
   const rows: DigestRow[] = [...assets].sort((a, b) => a.name.localeCompare(b.name)).map((asset) => {
     const platform = platformOfAsset(asset.name);
-    const ci = artifacts.flatMap((a) => {
+    const copies = (from: readonly RunArtifact[]) => from.flatMap((a) => {
       const d = hexOf(a.files[asset.name]);
       return d ? [{ runId: a.runId, digest: d }] : [];
     });
+    const ci = copies(artifacts.filter((a) => !a.builtRef));
     const release = hexOf(asset.digest);
-    if (!ci.length) return { name: asset.name, platform, verdict: 'not-compared' as const, release, ci };
+    if (!ci.length) {
+      /* Held only by a dispatch that built another ref: never a pass, and said so. */
+      const other = artifacts.find((a) => a.builtRef && hexOf(a.files[asset.name]));
+      if (other) return { name: asset.name, platform, verdict: 'built-other-ref' as const, release, ci: copies([other]), builtRef: other.builtRef };
+      return { name: asset.name, platform, verdict: 'not-compared' as const, release, ci };
+    }
     if (!release) return { name: asset.name, platform, verdict: 'no-release-digest' as const, ci };
     const hit = ci.find((c) => c.digest === release);
     return hit
@@ -118,12 +163,14 @@ export function digestReportLines(r: DigestReport, tag: string): string[] {
     const what = row.verdict === 'match' ? `MATCH (run ${row.matchedRun})`
       : row.verdict === 'mismatch' ? 'MISMATCH'
         : row.verdict === 'no-release-digest' ? 'NO RELEASE DIGEST'
-          : 'not compared (no CI artifact holds it)';
+          : row.verdict === 'built-other-ref' ? `built ${row.builtRef}, not the tag (not a pass)`
+            : 'not compared (no CI artifact holds it)';
     out.push(`${row.name}  release ${row.release ?? '-'}  ci ${ci}  ${what}`);
   }
   for (const p of r.missingArtifacts) out.push(`MISSING ARTIFACT: no run artifact ${ARTIFACT_NAMES[p]!(tag)} was found for ${p}`);
   const n = (v: Verdict) => r.rows.filter((x) => x.verdict === v).length;
   out.push(`release-digests ${tag}: ${r.status.toUpperCase()} — ${n('match')} matched, ${n('mismatch')} mismatched, `
-    + `${n('no-release-digest')} without a release digest, ${n('not-compared')} not compared, ${r.missingArtifacts.length} artifact(s) missing`);
+    + `${n('no-release-digest')} without a release digest, ${n('built-other-ref')} built from another ref, ${n('not-compared')} not compared, `
+    + `${r.missingArtifacts.length} artifact(s) missing`);
   return out;
 }
