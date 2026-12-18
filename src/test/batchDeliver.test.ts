@@ -11,7 +11,7 @@ import { batchFor, queueTurn, type QueuedSend } from '@the-aios/surface-core/sen
 type Held = QueuedSend & { deliver?: string };
 const TI = 'when-turn-idle';
 const q = (key: string, queuedAt: number, deliver?: string): Held =>
-  ({ key, target: 'w', from: 'sarah', queuedAt, batchable: true, bytes: 10, ...(deliver ? { deliver } : {}) });
+  ({ key, target: 'w', from: 'worker-a', queuedAt, batchable: true, bytes: 10, ...(deliver ? { deliver } : {}) });
 
 test('#349: the batch ends at the first part whose deliver differs, in queue order', () => {
   const held = [q('a', 1), q('b', 2), q('c', 3, TI), q('d', 4)];
