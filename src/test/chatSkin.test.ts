@@ -5073,3 +5073,109 @@ test('0.17.0 hand test: an agent\'s mark is a robot on its colour, not its initi
   assert.match(body, /csIcon\('robot', size === 'big' \? 22 : 15\)/);
   assert.doesNotMatch(body, /charAt\(0\)/, 'negative control: the initial is gone');
 });
+
+test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U that empties the box clears the note', () => {
+  const line1 = (head: string): string => app.slice(app.indexOf(head), app.indexOf('\n', app.indexOf(head)) + 1);
+  const fn = (name: string): string => app.slice(app.indexOf('function ' + name + '('), app.indexOf('\n}\n', app.indexOf('function ' + name + '(')) + 2);
+  const timers: (() => void)[] = [];
+  const api = new Function('window', 'setTimeout',
+    line1('const BUS_COMPOSE_STALE_MS') + line1('const TERM_REPLY') + line1('const CARET_MOVE') + line1('const CARET_CLICK') + line1('const chatSkinLookBack')
+    + line1('const VIM_MODE_LINE') + line1('const CARET_CLEAR_READ_MS')
+    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+    + 'return { note: noteOperatorKeys, vim: noteVimMode, watch: watchCaretClear, empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft };')(
+    { glassShell: { busComposing: () => {} } }, (f: () => void, ms: number) => { assert.equal(ms, 300); timers.push(f); }) as {
+      note: (p: object, d: string) => void; vim: (p: object) => void; watch: (p: object, d: string) => void;
+      empty: (p: object) => boolean; draft: (p: object) => string;
+    };
+  /* A Mac-shaped screen as Claude Code draws it: the box, then the line under it, which in vim mode reads "-- INSERT --". */
+  const buf = (o: { prompt?: string; dim?: boolean; caretX?: number; footer?: string; box?: boolean }) => {
+    const prompt = o.prompt ?? '';
+    const screen = o.box === false ? ['⏺ ok', '', 'Do you want to proceed?'] : ['⏺ ok', '', '─'.repeat(80), '❯\u00a0' + prompt, '─'.repeat(80), o.footer ?? '  ⏵⏵ auto mode on'];
+    const top = 3;
+    const line = (s: string, y: number) => ({
+      length: s.length,
+      translateToString: (trim?: boolean) => (trim ? s.replace(/\s+$/, '') : s),
+      getCell: (x: number, c: { ch: string; dim: boolean }) => { c.ch = s[x] || ''; c.dim = !!o.dim && y === top && x >= 2 && x < 2 + prompt.length; },
+    });
+    return {
+      length: screen.length, baseY: 0, cursorY: top, cursorX: o.caretX ?? 2 + prompt.length,
+      getLine: (y: number) => (screen[y] === undefined ? undefined : line(screen[y], y)),
+      getNullCell: () => ({ ch: '', dim: false, getChars() { return this.ch; }, isDim() { return this.dim; } }),
+    };
+  };
+  type P = { term: { rows: number; buffer: { active: object } }; chatSkin: { framing: boolean }; vimSeen?: boolean; vimNormal?: boolean; caretMoved?: boolean; composing?: boolean; exited?: boolean };
+  const pane = (o: Parameters<typeof buf>[0]): P => ({ term: { rows: 24, buffer: { active: buf(o) } }, chatSkin: { framing: false } });
+  const show = (p: P, o: Parameters<typeof buf>[0]) => { p.term.buffer.active = buf(o); };
+
+  /* Reading the mode: seen once, then normal whenever the indicator is gone; never vim without it. */
+  const p = pane({ prompt: 'parked draft', footer: '  -- INSERT --' });
+  api.vim(p);
+  assert.equal(p.vimSeen, true); assert.equal(p.vimNormal, false, 'insert mode');
+  show(p, { prompt: 'parked draft' }); api.vim(p);
+  assert.equal(p.vimNormal, true, 'the indicator gone after it was seen: normal mode');
+  show(p, { prompt: 'parked draft', footer: '  -- VISUAL --' }); api.vim(p);
+  assert.equal(p.vimNormal, false, 'visual mode draws its own indicator');
+  show(p, { box: false }); api.vim(p);
+  assert.equal(p.vimNormal, false, 'no box on screen: no normal mode');
+  const plain = pane({ prompt: 'draft' }); api.vim(plain);
+  assert.equal(plain.vimNormal, false, 'control: a pane that never showed the indicator is not in vim mode');
+
+  /* The keys: in normal mode every key but Enter or Ctrl-C is a move; in insert mode and outside vim, letters are typing. */
+  const q: P = pane({ prompt: 'x' });
+  q.vimNormal = true;
+  for (const k of ['h', '0', '^', '$', 'b', 'w', 'e', 'I', 'x', 'fz']) { q.caretMoved = false; api.note(q, k); assert.equal(q.caretMoved, true, `normal mode: ${k}`); }
+  api.note(q, '\r'); assert.equal(q.caretMoved, false, 'Enter ends the draft');
+  api.note(q, 'h\r'); assert.equal(q.caretMoved, false, 'a move then Enter in one chunk: ended');
+  api.note(q, '\rh'); assert.equal(q.caretMoved, true, 'Enter then a move: noted');
+  api.note(q, '\x03'); assert.equal(q.caretMoved, false, 'Ctrl-C ends it too');
+  q.vimNormal = false;
+  for (const k of ['h', '0', 'b', 'w', 'I']) { q.caretMoved = false; api.note(q, k); assert.equal(q.caretMoved, false, `typing, not a move: ${k}`); }
+
+  /* Done when (1): a vim motion to the start of a draft keeps the draft a draft, its caret at the start or not. */
+  const d1 = pane({ prompt: 'parked draft', footer: '  -- INSERT --' });
+  api.vim(d1); api.note(d1, 'parked draft'); api.note(d1, '\x1b');   // typed in insert mode, then Esc to normal mode
+  show(d1, { prompt: 'parked draft', caretX: 2 + 'parked draft'.length - 1 }); api.vim(d1); api.note(d1, '0');   // 0: to the start
+  show(d1, { prompt: 'parked draft', caretX: 2 });
+  assert.equal(d1.caretMoved, true);
+  assert.equal(api.empty(d1), false, 'caret at the start after a vim motion: still a draft');
+  assert.equal(api.draft(d1), 'parked draft', 'and quoted');
+  const c1 = pane({ prompt: 'parked draft', caretX: 2 });
+  assert.equal(api.empty(c1), true, 'control: the same screen with no move noted reads as a suggestion (#382)');
+
+  /* Done when (2): a caret move, then Ctrl-U or Esc that empties the box, clears the note, so a later undimmed suggestion sends. */
+  for (const key of ['\x15', '\x1b']) {
+    timers.length = 0;
+    const d2 = pane({ prompt: 'parked draft', caretX: 2 });
+    api.note(d2, 'parked draft'); api.note(d2, '\x01');   // Ctrl-A: to the start
+    assert.equal(d2.caretMoved, true);
+    api.watch(d2, key);
+    assert.equal(timers.length, 1, 'the box is read once, shortly after the key');
+    show(d2, { prompt: 'Try "fix lint errors"', dim: true });   // emptied: Claude Code's dim placeholder
+    timers[0]();
+    assert.equal(d2.caretMoved, false, `${JSON.stringify(key)} emptied the box: the note clears`);
+    show(d2, { prompt: 'yes, run the tests', caretX: 2 });   // later: an UNDIMMED suggestion, the caret in front of it
+    d2.composing = false;
+    assert.equal(api.empty(d2), true, 'the caret rule reads the undimmed suggestion again: it sends');
+  }
+  /* Not emptied: the note stays. Text left in the box (Ctrl-U at the start clears nothing), or an undimmed suggestion right
+     after, read by the dim rule alone: the safe side. */
+  for (const left of [{ prompt: 'parked draft', caretX: 2 }, { prompt: 'yes, run the tests', caretX: 2 }]) {
+    timers.length = 0;
+    const d3 = pane(left);
+    d3.caretMoved = true;
+    api.watch(d3, '\x15'); timers[0]();
+    assert.equal(d3.caretMoved, true, `box still reads ${left.prompt}: the note stays`);
+  }
+  /* Only Esc (alone) and Ctrl-U, and only while a note is set. */
+  timers.length = 0;
+  const d4 = pane({ prompt: '' });
+  api.watch(d4, '\x15'); assert.equal(timers.length, 0, 'no note: nothing to read');
+  d4.caretMoved = true;
+  for (const k of ['a', '\r', '\x1b[D', '\x1b\r', '\x1bb']) api.watch(d4, k);
+  assert.equal(timers.length, 0, 'other keys, an arrow, Alt-Enter, Alt-B: nothing to read');
+  d4.exited = true; api.watch(d4, '\x1b'); timers[0]();
+  assert.equal(d4.caretMoved, true, 'a pane that exited is left alone');
+
+  /* The wiring: the mode is read before the key is noted, and the clear is watched after it, for every key the terminal sends. */
+  assert.match(app, /term\.onData\(\(d\) => \{ noteVimMode\(p\); noteOperatorKeys\(p, d\); watchCaretClear\(p, d\); window\.glassShell\.ptyWrite\(id, d\); \}\);/);
+});
