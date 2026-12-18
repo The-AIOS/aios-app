@@ -54,7 +54,7 @@ test('a spawn claimed while the page is gone is held, and goes out only once the
       const body = JSON.parse(fs.readFileSync(dead, 'utf8')) as { _undelivered?: { reason?: string } };
       const reason = String(body._undelivered?.reason || '');
       assert.match(reason, /^spawn 'e2e-vista': the App's window could not take it/);
-      assert.match(reason, /view process ended/);
+      assert.match(reason, /view process ended|the window is loading its page/);   // #353: either state the page was in when the wait ran out
       assert.match(reason, /Nothing was typed and no tab was opened/);
     }
   } finally { await app.stop(); }
