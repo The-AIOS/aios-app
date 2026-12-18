@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseDefenseCheck, parseLoweringPlan } from '../core/defenseLevel';
+import { parseDefenseCheck, parseLoweringPlan, isGithubHost } from '../core/defenseLevel';
 
 /* One --check --json answer per level, in the switch's own shape. */
 const NOTES = ['The sandbox confines Bash commands only.'];
@@ -31,6 +31,23 @@ test('#199: the four levels are read as the switch says them; anything else is u
   for (const bad of ['', 'not json', '[]', '{}', '{"level":"locked"}', '{"level":"Raised"}', '{"level":5}', 'null']) assert.equal(parseDefenseCheck(bad), undefined, bad);
   const odd = parseDefenseCheck(JSON.stringify({ level: 'custom', missing: ['a', 7, null, ''], excluded_commands: 'docker', pending_pushes: -3 }));
   assert.deepEqual(odd?.missing, ['a']); assert.deepEqual(odd?.holes, []); assert.equal(odd?.pendingPushes, 0);
+});
+
+test('#617: an internet host beyond Raised\'s own is a hole on the card, and GitHub is named as one that can push', () => {
+  const c = parseDefenseCheck(JSON.stringify({ ...FIXTURES.custom, extra_hosts: ['api.github.com', 'github.com', 'registry.npmjs.org', 7, ''] }));
+  assert.deepEqual(c?.extraHosts, [
+    { host: 'api.github.com', github: true }, { host: 'github.com', github: true }, { host: 'registry.npmjs.org', github: false },
+  ], 'strings only, GitHub marked');
+  assert.deepEqual(parseDefenseCheck(JSON.stringify(FIXTURES.raised))?.extraHosts, [], 'an older switch without the field: none');
+  assert.equal(isGithubHost('raw.githubusercontent.com'), false, 'the update check\'s host is not GitHub itself');
+  assert.equal(isGithubHost('GitHub.com'), true);
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  assert.match(app, /for \(const x of c\.extraHosts \|\| \[\]\) C\.appendChild\(el\('div', 'psubempty', t\(x\.github \? 'defenses\.githubHole' : 'defenses\.hostHole', \{ host: x\.host \}\)\)\);/,
+    'each extra host is listed, as text, beside the excluded commands');
+  for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
+    assert.ok(j['defenses.hostHole']?.includes('{host}') && j['defenses.githubHole']?.includes('{host}'), l);
+  }
 });
 
 test('#199: the lowering list is the switch\'s own, read from its exit-3 answer', () => {

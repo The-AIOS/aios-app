@@ -1155,6 +1155,7 @@ async function refreshDefenses() {
   if (c.level === 'raised') C.appendChild(el('div', 'psubempty', t('defenses.raisedFor')));
   if (c.level === 'custom' || c.level === 'lowered') for (const m of c.missing.slice(0, 12)) C.appendChild(el('div', 'psubempty', '· ' + m));
   for (const h of c.holes) C.appendChild(el('div', 'psubempty', t('defenses.hole', { cmd: h })));
+  for (const x of c.extraHosts || []) C.appendChild(el('div', 'psubempty', t(x.github ? 'defenses.githubHole' : 'defenses.hostHole', { host: x.host })));   // #617: a host beyond Raised's own is a hole
   if (c.pendingPushes) C.appendChild(el('div', 'psubempty', t('defenses.pushes', { n: c.pendingPushes })));
   if (c.level !== 'lowered') {
     const act = el('button', 'phfix', c.level === 'raised' ? t('defenses.lower') : t('defenses.raise'));
