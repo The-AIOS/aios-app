@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Jusqu’à la fin de la mise à jour, cela assouplit :",
   "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine.",
   "defenses.lowerMore": "…et {n} de plus.",
-  "defenses.busy": "Réessayez dans un instant."
+  "defenses.busy": "Réessayez dans un instant.",
+  "defenses.raisedFor": "Renforcé est fait pour les notes, le courrier et les connecteurs ; les sessions qui installent des paquets ou récupèrent du code ont besoin de Standard. Abaissez-le sur cette carte pendant que vous construisez, et renforcez-le ensuite."
 }

@@ -203,6 +203,8 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   assert.match(flow, /window\.glassShell\.defensesLower\(upd \? 'update' : 'standard'\)/);
   const card = app.slice(app.indexOf('async function refreshDefenses()'), app.indexOf('async function defensesRaiseFlow()'));
   assert.match(card, /if \(c\.level !== 'lowered'\) \{/, 'no control while an update holds it lowered');
+  assert.match(card, /if \(c\.level === 'raised'\) C\.appendChild\(el\('div', 'psubempty', t\('defenses\.raisedFor'\)\)\);/,
+    'under Raised the card says what it is for, and the way out for a build');
   assert.match(card, /if \(c\.level === 'raised'\) \{[^}]*defensesLowerFlow\('update'\)/, 'under Raised, the operator lowers for an update here');
   assert.match(app, /else if \(msg\.type === 'defensesChanged'\) void refreshDefenses\(\);/);
   assert.match(app, /window\.addEventListener\('focus', \(\) => void refreshDefenses\(\)\);/);
@@ -211,7 +213,7 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   assert.match(watch, /fs\.watch\(d,/, 'the folders are watched, never the files (an atomic replace ends a file watch)');
   for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
-    for (const k of ['pulse.defenses', 'defenses.level.standard', 'defenses.level.raised', 'defenses.level.custom', 'defenses.level.lowered', 'defenses.lowerTitle', 'defenses.restart', 'defenses.busy']) {
+    for (const k of ['pulse.defenses', 'defenses.level.standard', 'defenses.level.raised', 'defenses.level.custom', 'defenses.level.lowered', 'defenses.lowerTitle', 'defenses.restart', 'defenses.busy', 'defenses.raisedFor']) {
       assert.ok(j[k], `${l}: ${k}`);
     }
   }

@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Hasta que termine la actualización, esto afloja:",
   "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
   "defenses.lowerMore": "…y {n} más.",
-  "defenses.busy": "Inténtalo de nuevo en un momento."
+  "defenses.busy": "Inténtalo de nuevo en un momento.",
+  "defenses.raisedFor": "Reforzado es para notas, correo y conexiones; las sesiones que instalan paquetes o descargan código necesitan Estándar. Bájalo en esta tarjeta mientras construyes y refuérzalo después."
 }

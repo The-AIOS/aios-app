@@ -1800,5 +1800,6 @@
   "defenses.lowerUpdateIntro": "Until the update ends, this loosens:",
   "defenses.loweredUpdateDone": "Lowered for the update. Raised comes back when it ends.",
   "defenses.lowerMore": "…and {n} more.",
-  "defenses.busy": "Try again in a moment."
+  "defenses.busy": "Try again in a moment.",
+  "defenses.raisedFor": "Raised is for notes, mail and connectors; sessions that install packages or fetch code need Standard. Lower it on this card while you build, and raise it after."
 }
