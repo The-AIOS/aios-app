@@ -10,6 +10,7 @@ import * as aios from './aios';
 import { resolveBash } from './resolveBash';
 import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, firstPromptText, taskTransport, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell, type TaskTransport } from '../core/commandBus';
 import { typedShellFor } from '../core/spawnShell';
+import { batchSameDeliver } from '../core/batchDeliver';
 import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
@@ -607,9 +608,9 @@ function currentNameIfStale(sessionId: string, want: string): string {
 }
 
 /** Every send currently held by any surface (both surfaces' `.holding` files). */
-function heldSends(): QueuedSend[] {
+function heldSends(): (QueuedSend & { deliver?: string })[] {
   const dir = inboxDir();
-  const out: QueuedSend[] = [];
+  const out: (QueuedSend & { deliver?: string })[] = [];
   let names: string[] = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json.holding')); } catch { return out; }
   for (const n of names) {
@@ -626,6 +627,7 @@ function heldSends(): QueuedSend[] {
         replaces: normalizeVerb(b.action) === 'send' && typeof b.replaces === 'string' ? b.replaces : undefined,
         batchable: normalizeVerb(b.action) === 'send' && typeof b.prompt === 'string' && !!b.prompt && !/^\s*\//.test(b.prompt),
         bytes: typeof b.prompt === 'string' ? Buffer.byteLength(b.prompt, 'utf8') : 0,
+        ...(b.deliver === DELIVER_WHEN_TURN_IDLE ? { deliver: DELIVER_WHEN_TURN_IDLE } : {}),   // #349: a batch stops where this differs
       });
     } catch { /* mid-write or gone */ }
   }
@@ -1104,7 +1106,7 @@ async function runSendOnce(
          request's own file (`_batch`), so a dead letter for it carries every part, then archived as
          `.batched`. A batch is spilled to a payload file like any long prompt. */
       const heldNow = heldSends();
-      const batchKeys = batchFor(me, heldNow);
+      const batchKeys = batchSameDeliver(batchFor(me, heldNow), heldNow, req.deliver);   // #349: one turn per run of the same `deliver`
       /* A carried part that replaces a held send never runs its own turn: retire what it replaces here, first. */
       for (const r of batchRetires(heldNow.filter((h) => batchKeys.includes(h.key)), heldNow)) {
         archiveSuperseded(path.join(path.dirname(heldPath), r.old.key), r.by);
