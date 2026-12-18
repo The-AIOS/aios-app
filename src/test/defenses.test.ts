@@ -125,6 +125,23 @@ test('#199 main: raising is one call; a lowering needs main\'s own yes, which th
   d.setLowerConfirm(async () => false);
 });
 
+test('#199 main: one lowering at a time; another is refused while its dialog is open', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
+  const d = await import('../main/defenses');
+  setState('raised');
+  let release: (v: boolean) => void = () => {};
+  let opened = 0;
+  d.setLowerConfirm(() => { opened++; return new Promise<boolean>((res) => { release = res; }); });
+  const first = d.defensesLower('standard');
+  while (!opened) await new Promise((r) => setTimeout(r, 20));   // the first dialog is open
+  assert.deepEqual(await d.defensesLower('standard'), { ok: false, lines: [], message: 'busy' }, 'a second while the first is open');
+  assert.deepEqual(await d.defensesLower('update'), { ok: false, lines: [], message: 'busy' });
+  assert.equal(opened, 1, 'only one dialog was ever opened');
+  release(false);
+  assert.equal((await first).message, 'cancelled');
+  d.setLowerConfirm(async () => false);
+  assert.equal((await d.defensesLower('standard')).message, 'cancelled', 'after it closes, the next one is asked again');
+});
+
 test('#199 main: without the switch, or without a framework, the card says so and runs nothing', { skip: process.platform === 'win32' }, async () => {
   const d = await import('../main/defenses');
   fs.renameSync(path.join(sw, 'defenses.py'), path.join(sw, 'defenses.py.off'));

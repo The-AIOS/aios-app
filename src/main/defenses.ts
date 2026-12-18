@@ -87,7 +87,15 @@ export function setLowerConfirm(fn: LowerConfirm): void { confirmLowering = fn; 
  * Lower, the operator's own action: ask the switch what it would loosen (exit 3, nothing written), show that list in main's
  * dialog, and only on its yes run the same lowering with --yes. The window only says which kind it was asked for.
  */
+/* One lowering at a time: while one is in flight (its list being read, or its dialog open), another is refused, so a page that
+   was taken over cannot stack dialogs hoping for a misclick. */
+let lowering = false;
 export async function defensesLower(kind: LowerKind): Promise<{ ok: boolean; lines: string[]; message: string }> {
+  if (lowering) return { ok: false, lines: [], message: 'busy' };
+  lowering = true;
+  try { return await lowerOnce(kind); } finally { lowering = false; }
+}
+async function lowerOnce(kind: LowerKind): Promise<{ ok: boolean; lines: string[]; message: string }> {
   const r = await runSwitch(PLAN_FLAGS[kind]);
   if (isView(r)) return { ok: false, lines: [], message: r.state };
   if (r.code !== LOWER_NEEDS_YES) return { ok: false, lines: [], message: r.err || r.out.trim().split(/\r?\n/)[0] || `the switch answered ${r.code}` };

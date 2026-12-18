@@ -1190,7 +1190,7 @@ async function defensesLowerFlow(kind = 'standard') {
   const upd = kind === 'update';
   const r = await window.glassShell.defensesLower(upd ? 'update' : 'standard').catch(() => null);
   if (r && r.ok) toast(upd ? t('defenses.loweredUpdateDone') : t('defenses.loweredDone') + ' ' + t('defenses.restart'));
-  else if (!r || r.message !== 'cancelled') toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+  else if (!r || (r.message !== 'cancelled' && r.message !== 'busy')) toast(t('defenses.failed', { msg: (r && r.message) || '?' }));   // busy: its dialog is already open
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
