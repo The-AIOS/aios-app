@@ -1801,5 +1801,5 @@
   "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
   "defenses.lowerMore": "…y {n} más.",
   "defenses.busy": "Inténtalo de nuevo en un momento.",
-  "defenses.raisedFor": "Reforzado es para notas, correo y conexiones; las sesiones que instalan paquetes o descargan código necesitan Estándar. Bájalo en esta tarjeta mientras construyes y refuérzalo después."
+  "defenses.raisedFor": "En Reforzado, los comandos de las sesiones no llegan a ningún host de internet salvo el de la comprobación de actualizaciones. Para crear software en una sesión, bájalo a Estándar y refuérzalo después."
 }
