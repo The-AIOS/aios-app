@@ -1794,5 +1794,9 @@
   "defenses.loweredDone": "Lowered to Standard.",
   "defenses.restart": "It applies to new sessions; open sessions keep their rules until you restart them.",
   "defenses.failed": "The defense level could not be changed: {msg}",
-  "defenses.notes": "What it covers, and what it doesn't"
+  "defenses.notes": "What it covers, and what it doesn't",
+  "defenses.lowerUpdate": "Lower for an update…",
+  "defenses.lowerUpdateTitle": "Lower for this update?",
+  "defenses.lowerUpdateIntro": "Until the update ends, this loosens:",
+  "defenses.loweredUpdateDone": "Lowered for the update. Raised comes back when it ends."
 }

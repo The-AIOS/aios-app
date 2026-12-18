@@ -2155,7 +2155,7 @@ ipcMain.handle('rotation:get', () => aios.rotationSetting());
    the operator was just shown (defenses:lowerPlan); nothing else the renderer sends is handed on. */
 ipcMain.handle('defenses:check', () => defenses.defensesCheck());
 ipcMain.handle('defenses:raise', () => defenses.defensesRaise());
-ipcMain.handle('defenses:lowerPlan', () => defenses.defensesLowerPlan());
+ipcMain.handle('defenses:lowerPlan', (_e, kind: unknown) => defenses.defensesLowerPlan(kind === 'update' ? 'update' : 'standard'));
 ipcMain.handle('defenses:lower', (_e, token: unknown) => defenses.defensesLower(typeof token === 'string' ? token : ''));
 /* #313: the renderer says whether the self-update session main asked for opened; the run is marked only then, and only for
    this App's own version. */

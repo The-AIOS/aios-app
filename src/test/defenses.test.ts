@@ -58,10 +58,11 @@ fs.mkdirSync(sw, { recursive: true });
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 process.env.GLASS_FRAMEWORK_PATH = fw;
+process.env.CLAUDE_CODE_SESSION_ID = 'a-session-the-app-was-started-from';
 const STUB = `import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
-with open(os.path.join(here, 'calls'), 'a') as f: f.write(' '.join(args) + ' | AIOS_ROOT=' + os.environ.get('AIOS_ROOT', '') + '\\n')
+with open(os.path.join(here, 'calls'), 'a') as f: f.write(' '.join(args) + ' | SID=' + os.environ.get('CLAUDE_CODE_SESSION_ID', '-') + ' | AIOS_ROOT=' + os.environ.get('AIOS_ROOT', '') + '\\n')
 state = open(os.path.join(here, 'state')).read().strip()
 fx = json.load(open(os.path.join(here, 'fixtures.json')))
 if args == ['--check', '--json']:
@@ -73,6 +74,11 @@ elif args == ['--set', 'standard']:
     sys.exit(3)
 elif args == ['--set', 'standard', '--yes']:
     print('Standard. Loosened:\\n- sandbox.enabled (back to unset)')
+elif args == ['--update-lower']:
+    print('Lowering to Standard loosens:\\n- sandbox.enabled (back to unset)\\nRun again with --yes to do it.')
+    sys.exit(3)
+elif args == ['--update-lower', '--yes']:
+    print('Lowered to Standard for this update; back to Raised when it ends. Loosened:\\n- sandbox.enabled (back to unset)')
 else:
     sys.exit(9)
 `;
@@ -91,6 +97,7 @@ test('#199 main: the card shows each level the switch reports, and runs it with 
     assert.equal(v.state === 'ok' && v.check.level, lv);
   }
   assert.ok(calls().every((c) => c.endsWith(`AIOS_ROOT=${real}`)), 'the switch is told which framework folder the App uses');
+  assert.ok(calls().every((c) => c.includes(' | SID=- | ')), 'and no session id: the App acts as the operator, never as a session');
   setState('unparseable');
   assert.equal((await d.defensesCheck()).state, 'unreadable', 'an answer it cannot read is not a level');
 });
@@ -115,6 +122,20 @@ test('#199 main: raising is one call; lowering only after the list was shown, wi
   assert.equal((await d.defensesLower(again.token)).ok, false, 'a token confirms one lowering');
   assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard', '--set standard', '--set standard --yes'],
     'the switch saw exactly one lowering, after a list');
+});
+
+test('#199 main: lowering for an update is the operator\'s own action, with its own list, and its token runs only that kind', { skip: process.platform === 'win32' }, async () => {
+  const d = await import('../main/defenses');
+  fs.rmSync(path.join(sw, 'calls'), { force: true });
+  setState('raised');
+  const plan = await d.defensesLowerPlan('update');
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.plan, ['sandbox.enabled (back to unset)']);
+  assert.equal((await d.defensesLower(plan.token)).ok, true);
+  const std = await d.defensesLowerPlan('standard');
+  assert.equal((await d.defensesLower(std.token)).ok, true);
+  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--update-lower', '--update-lower --yes', '--set standard', '--set standard --yes'],
+    'each token runs the kind of lowering its list was shown for, and nothing else');
 });
 
 test('#199 main: without the switch, or without a framework, the card says so and runs nothing', { skip: process.platform === 'win32' }, async () => {
@@ -143,12 +164,18 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   assert.match(app, /pDefenses: 'shield',/);
   assert.match(app, /\['pDefenses', 'pulse\.defenses'\]/, 'it can be hidden in Settings like every card');
   assert.match(main, /ipcMain\.handle\('defenses:lower', \(_e, token: unknown\) => defenses\.defensesLower\(typeof token === 'string' \? token : ''\)\);/);
-  const flow = app.slice(app.indexOf('async function defensesLowerFlow()'), app.indexOf('\n}\n', app.indexOf('async function defensesLowerFlow()')));
-  assert.ok(flow.indexOf('defensesLowerPlan()') < flow.indexOf('confirmModal(') && flow.indexOf('confirmModal(') < flow.indexOf('defensesLower(plan.token)'),
+  assert.match(main, /ipcMain\.handle\('defenses:lowerPlan', \(_e, kind: unknown\) => defenses\.defensesLowerPlan\(kind === 'update' \? 'update' : 'standard'\)\);/,
+    'the kind is one of two known values, never a flag the renderer writes');
+  assert.match(fs.readFileSync('src/main/defenses.ts', 'utf8'), /const r = await runSwitch\(\[\.\.\.PLAN_FLAGS\[held\.kind\], '--yes'\]\);/,
+    'the confirmed lowering is the kind main held with the token');
+  const flow = app.slice(app.indexOf('async function defensesLowerFlow('), app.indexOf('\n}\n', app.indexOf('async function defensesLowerFlow(')));
+  assert.ok(flow.length > 100, 'found the lowering flow');
+  assert.ok(flow.indexOf('defensesLowerPlan(') > 0 && flow.indexOf('defensesLowerPlan(') < flow.indexOf('confirmModal(') && flow.indexOf('confirmModal(') < flow.indexOf('defensesLower(plan.token)'),
     'the list is asked for, shown and confirmed before the lowering');
   assert.match(flow, /if \(!yes\) return;/, 'a cancel lowers nothing');
   const card = app.slice(app.indexOf('async function refreshDefenses()'), app.indexOf('async function defensesRaiseFlow()'));
   assert.match(card, /if \(c\.level !== 'lowered'\) \{/, 'no control while an update holds it lowered');
+  assert.match(card, /if \(c\.level === 'raised'\) \{[^}]*defensesLowerFlow\('update'\)/, 'under Raised, the operator lowers for an update here');
   assert.match(app, /else if \(msg\.type === 'defensesChanged'\) void refreshDefenses\(\);/);
   assert.match(app, /window\.addEventListener\('focus', \(\) => void refreshDefenses\(\)\);/);
   assert.match(main, /defenses\.watchDefenses\(\(\) => host\?\.postDefensesChanged\(\)\)/);

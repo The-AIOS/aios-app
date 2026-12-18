@@ -1794,5 +1794,9 @@
   "defenses.loweredDone": "Reduzido para Padrão.",
   "defenses.restart": "Vale para as sessões novas; as sessões abertas mantêm suas regras até você reiniciá-las.",
   "defenses.failed": "Não foi possível mudar o nível de defesa: {msg}",
-  "defenses.notes": "O que cobre e o que não cobre"
+  "defenses.notes": "O que cobre e o que não cobre",
+  "defenses.lowerUpdate": "Reduzir para uma atualização…",
+  "defenses.lowerUpdateTitle": "Reduzir para esta atualização?",
+  "defenses.lowerUpdateIntro": "Até a atualização terminar, isto afrouxa:",
+  "defenses.loweredUpdateDone": "Reduzido para a atualização. O Reforçado volta quando ela terminar."
 }

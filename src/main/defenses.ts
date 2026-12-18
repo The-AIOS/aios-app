@@ -5,7 +5,10 @@
  *   --check --json          the level actually in force (core/defenseLevel reads it);
  *   --set raised            raise it (no confirmation: raising only adds rules);
  *   --set standard          without --yes: the list of what lowering loosens (exit 3), nothing written;
- *   --set standard --yes    lower it, and only after the operator was shown that list and confirmed (lowerConfirmed).
+ *   --set standard --yes    lower it, and only after the operator was shown that list and confirmed (lowerConfirmed);
+ *   --update-lower [--yes]  the same for an update: under Raised an update cannot lower the level itself, so the operator
+ *                           does it here, in the App's own process, outside any sandbox. The switch records the lowering;
+ *                           the update session adopts it and brings Raised back when it ends.
  * The switch reads ~/.claude and the framework folder (AIOS_ROOT); the App passes its own framework folder.
  */
 import { execFile } from 'child_process';
@@ -39,8 +42,12 @@ function runSwitch(flags: string[]): Promise<{ code: number | null; out: string;
   if (!script) return Promise.resolve({ state: 'unavailable', reason: 'no-switch' });
   const py = pythonRunner();
   if (!py) return Promise.resolve({ state: 'unavailable', reason: 'no-python' });
+  /* The App's own action, never a session's: an inherited session id (an App started from a Claude Code session) would tie an
+     update's lowering to that session, and the switch keeps it lowered while that session runs. The update adopts it instead. */
+  const env: NodeJS.ProcessEnv = { ...process.env, AIOS_ROOT: root };
+  delete env.CLAUDE_CODE_SESSION_ID;
   return new Promise((res) => {
-    execFile(py.bin, [...py.args, script, ...flags], { timeout: TIMEOUT_MS, windowsHide: true, env: { ...process.env, AIOS_ROOT: root } },
+    execFile(py.bin, [...py.args, script, ...flags], { timeout: TIMEOUT_MS, windowsHide: true, env },
       (err, out, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : null) : 0;
         res({ code, out: String(out || ''), err: String(stderr || (err && !out ? err.message : '') || '').trim().slice(0, 400) });
@@ -64,26 +71,30 @@ export async function defensesRaise(): Promise<{ ok: boolean; lines: string[]; m
   return r.code === 0 ? { ok: true, lines: r.out.split(/\r?\n/).filter(Boolean).slice(0, 200), message: '' } : { ok: false, lines: [], message: r.err };
 }
 
-/* The list last shown for a lowering, and the token that confirms exactly it. One at a time; used once. */
-let shownPlan: { token: string; at: number } | null = null;
+/** Which lowering: to Standard for good, or for an update (Raised comes back when the update ends). */
+export type LowerKind = 'standard' | 'update';
+const PLAN_FLAGS: Record<LowerKind, string[]> = { standard: ['--set', 'standard'], update: ['--update-lower'] };
 
-/** What lowering to Standard would loosen, with the token that confirms it. Writes nothing. */
-export async function defensesLowerPlan(): Promise<{ ok: boolean; plan: string[]; token: string; message: string }> {
+/* The list last shown for a lowering, its kind, and the token that confirms exactly it. One at a time; used once. */
+let shownPlan: { token: string; at: number; kind: LowerKind } | null = null;
+
+/** What a lowering would loosen, with the token that confirms it. Writes nothing. */
+export async function defensesLowerPlan(kind: LowerKind = 'standard'): Promise<{ ok: boolean; plan: string[]; token: string; message: string }> {
   shownPlan = null;
-  const r = await runSwitch(['--set', 'standard']);
+  const r = await runSwitch(PLAN_FLAGS[kind]);
   if (isView(r)) return { ok: false, plan: [], token: '', message: r.state };
   if (r.code !== LOWER_NEEDS_YES) return { ok: false, plan: [], token: '', message: r.err || `the switch answered ${r.code}` };
   const token = crypto.randomBytes(16).toString('hex');
-  shownPlan = { token, at: Date.now() };
+  shownPlan = { token, at: Date.now(), kind };
   return { ok: true, plan: parseLoweringPlan(r.out), token, message: '' };
 }
 
-/** Lower to Standard: only with the token of the list the operator was just shown, once. */
+/** Lower: only with the token of the list the operator was just shown, once, and only the kind of lowering that list was for. */
 export async function defensesLower(token: string): Promise<{ ok: boolean; lines: string[]; message: string }> {
   const held = shownPlan;
   shownPlan = null;   // used or refused, a token confirms one lowering at most
-  if (!lowerConfirmed(token, held, Date.now())) return { ok: false, lines: [], message: 'not confirmed' };
-  const r = await runSwitch(['--set', 'standard', '--yes']);
+  if (!held || !lowerConfirmed(token, held, Date.now())) return { ok: false, lines: [], message: 'not confirmed' };
+  const r = await runSwitch([...PLAN_FLAGS[held.kind], '--yes']);
   if (isView(r)) return { ok: false, lines: [], message: r.state };
   return r.code === 0 ? { ok: true, lines: r.out.split(/\r?\n/).filter(Boolean).slice(0, 200), message: '' } : { ok: false, lines: [], message: r.err };
 }

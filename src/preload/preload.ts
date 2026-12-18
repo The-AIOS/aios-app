@@ -279,7 +279,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   /* #199: the defense level, through the framework's switch. Lowering takes the token its list came with. */
   defensesCheck: (): Promise<unknown> => ipcRenderer.invoke('defenses:check'),
   defensesRaise: (): Promise<{ ok: boolean; lines: string[]; message: string }> => ipcRenderer.invoke('defenses:raise'),
-  defensesLowerPlan: (): Promise<{ ok: boolean; plan: string[]; token: string; message: string }> => ipcRenderer.invoke('defenses:lowerPlan'),
+  defensesLowerPlan: (kind?: 'standard' | 'update'): Promise<{ ok: boolean; plan: string[]; token: string; message: string }> => ipcRenderer.invoke('defenses:lowerPlan', kind === 'update' ? 'update' : 'standard'),
   defensesLower: (token: string): Promise<{ ok: boolean; lines: string[]; message: string }> => ipcRenderer.invoke('defenses:lower', token),
   /** #313: whether the self-update session main asked for actually opened (the run is marked only then). */
   pairRunOpened: (appVersion: string, opened: boolean): void => ipcRenderer.send('pair:opened', { appVersion, opened }),

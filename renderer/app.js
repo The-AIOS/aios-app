@@ -1161,6 +1161,11 @@ async function refreshDefenses() {
       void refreshDefenses();
     });
     lev.appendChild(act);
+    if (c.level === 'raised') {   // under Raised an update cannot lower the level itself: the operator does it here
+      const upd = el('button', 'phfix', t('defenses.lowerUpdate'));
+      upd.addEventListener('click', async (e) => { e.stopPropagation(); upd.disabled = true; await defensesLowerFlow('update'); void refreshDefenses(); });
+      lev.appendChild(upd);
+    }
     if (c.level === 'custom') {   // custom: some of Raised is in force, so both ways are open
       const low = el('button', 'phfix', t('defenses.lower'));
       low.addEventListener('click', async (e) => { e.stopPropagation(); low.disabled = true; await defensesLowerFlow(); void refreshDefenses(); });
@@ -1179,18 +1184,21 @@ async function defensesRaiseFlow() {
   if (r && r.ok) toast(t('defenses.raisedDone') + ' ' + t('defenses.restart'));
   else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
 }
-async function defensesLowerFlow() {
-  const plan = await window.glassShell.defensesLowerPlan().catch(() => null);
+/* `kind` 'update': lowered only until the update ends, when the update brings Raised back itself. */
+async function defensesLowerFlow(kind = 'standard') {
+  const upd = kind === 'update';
+  const plan = await window.glassShell.defensesLowerPlan(upd ? 'update' : 'standard').catch(() => null);
   if (!plan || !plan.ok) { toast(t('defenses.failed', { msg: (plan && plan.message) || '?' })); return; }
-  const body = t('defenses.lowerIntro') + '\n' + (plan.plan.length ? plan.plan.map((l) => '· ' + l).join('\n') : t('defenses.lowerNothing'));
-  const asked = confirmModal(t('defenses.lowerTitle'), body, t('defenses.lowerConfirm'));
+  const body = t(upd ? 'defenses.lowerUpdateIntro' : 'defenses.lowerIntro') + '\n'
+    + (plan.plan.length ? plan.plan.map((l) => '· ' + l).join('\n') : t('defenses.lowerNothing'));
+  const asked = confirmModal(t(upd ? 'defenses.lowerUpdateTitle' : 'defenses.lowerTitle'), body, t('defenses.lowerConfirm'));
   /* The dialog is in the page as soon as it is asked for: show its body as a list, one item per line. */
   const shown = document.querySelectorAll('.modal-wrap .modal.confirm .mbody');
   if (shown.length) shown[shown.length - 1].classList.add('mlist');
   const yes = await asked;
   if (!yes) return;
   const r = await window.glassShell.defensesLower(plan.token).catch(() => null);
-  if (r && r.ok) toast(t('defenses.loweredDone') + ' ' + t('defenses.restart'));
+  if (r && r.ok) toast(upd ? t('defenses.loweredUpdateDone') : t('defenses.loweredDone') + ' ' + t('defenses.restart'));
   else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
 }
 

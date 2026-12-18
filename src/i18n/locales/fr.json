@@ -1794,5 +1794,9 @@
   "defenses.loweredDone": "Abaissé à Standard.",
   "defenses.restart": "Cela s’applique aux nouvelles sessions ; les sessions ouvertes gardent leurs règles jusqu’à ce que vous les redémarriez.",
   "defenses.failed": "Le niveau de défense n’a pas pu être changé : {msg}",
-  "defenses.notes": "Ce qu’il couvre, et ce qu’il ne couvre pas"
+  "defenses.notes": "Ce qu’il couvre, et ce qu’il ne couvre pas",
+  "defenses.lowerUpdate": "Abaisser pour une mise à jour…",
+  "defenses.lowerUpdateTitle": "Abaisser pour cette mise à jour ?",
+  "defenses.lowerUpdateIntro": "Jusqu’à la fin de la mise à jour, cela assouplit :",
+  "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine."
 }
