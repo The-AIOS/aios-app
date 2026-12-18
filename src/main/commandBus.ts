@@ -10,6 +10,7 @@ import * as aios from './aios';
 import { resolveBash } from './resolveBash';
 import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, firstPromptText, taskTransport, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell, type TaskTransport } from '../core/commandBus';
 import { typedShellFor } from '../core/spawnShell';
+import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
@@ -368,7 +369,7 @@ function emit(win: BrowserWindow | undefined, kind: string, payload: Record<stri
 }
 
 /** Live session by sanitized name, from the authoritative registry. */
-function targetByName(name: string): (SendTarget & { version?: string }) | undefined {
+function targetByName(name: string): (SendTarget & { version?: string; remoteControl?: true }) | undefined {
   /* Exact first, else the ONE live session whose name cleans to the same handle (core/nameMatch,
      app#58's idea): `--name Market-desk` is reachable as `market-desk`. Ambiguous → none, and that
      includes two sessions registered under the very same name: the first one the registry lists
@@ -382,6 +383,7 @@ function targetByName(name: string): (SendTarget & { version?: string }) | undef
     name: hit.name, pid: hit.pid,
     status: String(hit.status || ''), sessionId: String(hit.sessionId || ''),
     ...(hit.version ? { version: hit.version } : {}),
+    ...(hit.remoteControl ? { remoteControl: true as const } : {}),
   };
 }
 
@@ -991,9 +993,27 @@ async function runSendOnce(
     markUndelivered(heldPath, req, firstTypedAt ? ambiguousAfterTypedReason(req.name, clash) : ambiguousReason(req.name, clash));
     return true;
   };
+  /* #288: a `/remote-control` send is settled by the target's registry entry (core/remoteControl). Before it is typed, a
+     target that has Remote Control again needs nothing, and typing it would open the panel: the request is done, untyped,
+     with no dead letter. After it is typed, Remote Control attached is the proof of delivery, because Claude Code 2.1.347
+     and later writes no transcript record for the command. Checked on every pass, so a held request ends as soon as the
+     registry answers. */
+  const rcPrompt = req.prompt ?? '';
+  const isRc = isRemoteControlSend(rcPrompt);
+  const settledByRegistry = (t: { remoteControl?: true } | undefined): boolean => {
+    const settle = remoteControlSettle(rcPrompt, !!firstTypedAt, t ? t.remoteControl === true : undefined);
+    if (settle === 'none') return false;
+    if (!fs.existsSync(heldPath)) return true;   // no longer ours to end
+    try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+    log(settle === 'delivered'
+      ? `delivered → '${req.name}' (verified in the registry: Remote Control is attached)`
+      : `send → '${req.name}' done without typing: Remote Control is already attached (registry), and typing ${rcPrompt.trim().split(/\s/)[0]} would open its panel`);
+    return true;
+  };
   for (;;) {
     const target = targetByName(req.name);
     if (!target && stoppedByAmbiguity()) return;
+    if (isRc && settledByRegistry(target)) return;
     /* A live but busy target is waited on until its next idle (QUEUE_CEILING_MS), not
        30 min. Text is never typed into a running turn; a target busy only on background agents is
        told apart from one by its transcript, just below. */
@@ -1241,6 +1261,7 @@ async function runSendOnce(
     const until = Date.now() + VERIFY_WINDOW_MS;
     while (Date.now() < until) {
       await new Promise((r) => setTimeout(r, VERIFY_TICK_MS));
+      if (isRc && settledByRegistry(targetByName(req.name))) return;   // #288
       const now = count(sessionId);
       if (now === null) { finishUnverifiable(); return; }
       if (now <= before && landedInSubagent(sessionId)) return;
