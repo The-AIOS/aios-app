@@ -13462,13 +13462,22 @@ function chatSkinSendNow(id, p, retried) {
 }
 /* ── the queue: what was sent during a turn and is not in the transcript yet ── */
 const chatQueueKey = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+/* #392: an image pasted in the chat box is sent as its path, and Claude Code writes the message into the transcript as
+   "[Image #1] <text>", with the image as its own block. So a queued message is keyed by its text WITHOUT its image paths,
+   plus how many images it carries; an arrived message is read without its "[Image #N]" marks, plus how many it has. */
+const CHAT_IMAGE_MARK = /\[Image #\d+\]/g;
+function chatQueueEntryKey(text) {
+  const parts = chatSkinImageParts(text);
+  if (!parts) return { key: chatQueueKey(text), images: 0 };
+  return { key: chatQueueKey(parts.filter((x) => typeof x === 'string').join(' ')), images: parts.length - parts.filter((x) => typeof x === 'string').length, raw: chatQueueKey(text) };
+}
 function chatSkinQueueAdd(cs, text) {
   if (!cs.queueEl) return;
   const node = el('div', 'cq-item');
   node.append(el('span', 'cq-tag', t('chat.queued')), el('span', 'cq-text', text));   // textContent via el(): never parsed
   cs.queueEl.appendChild(node);
   cs.queueEl.hidden = false;
-  cs.queued.push({ key: chatQueueKey(text), node, at: Date.now() });
+  cs.queued.push({ ...chatQueueEntryKey(text), node, at: Date.now() });
   cs.queueIdleSince = 0;
 }
 function chatSkinQueueDrop(cs, entry) {
@@ -13479,9 +13488,21 @@ function chatSkinQueueDrop(cs, entry) {
 /* A user message reached the transcript: it settles the queued entries it carries. Claude Code may join several queued
    messages into one, so an entry whose text is INSIDE the arrived message settles too. */
 function chatSkinQueueSettle(cs, text) {
-  const got = chatQueueKey(text);
-  if (!got || !cs.queued || !cs.queued.length) return;
-  for (const q of [...cs.queued]) if (q.key && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  if (!cs.queued || !cs.queued.length) return;
+  let marks = (String(text || '').match(CHAT_IMAGE_MARK) || []).length;   // #392: images the arrived message carries
+  const got = chatQueueKey(String(text || '').replace(CHAT_IMAGE_MARK, ' '));
+  if (!got && !marks) return;
+  for (const q of [...cs.queued]) {
+    if (q.images) {
+      /* An entry with images settles on a message that carries images: its text matched as below, or, with no text of its
+         own, by one image mark each, oldest first. A path Claude Code did not attach arrives as written, and settles as
+         before, on the whole text. */
+      const whole = chatQueueKey(text);
+      if (q.raw && whole && (q.raw === whole || whole.includes(q.raw))) { chatSkinQueueDrop(cs, q); continue; }
+      if (!marks) continue;
+      if (q.key ? (q.key === got || got.includes(q.key)) : true) { marks = Math.max(0, marks - q.images); chatSkinQueueDrop(cs, q); }
+    } else if (q.key && got && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  }
 }
 /* The backstop: a queued line that never matched (a format the transcript writes differently) must not sit there forever.
    Once the session has been idle for a few seconds, whatever is left was taken in or dropped; either way it is not waiting. */
