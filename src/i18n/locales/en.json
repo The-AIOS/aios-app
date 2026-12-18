@@ -1798,5 +1798,6 @@
   "defenses.lowerUpdate": "Lower for an update…",
   "defenses.lowerUpdateTitle": "Lower for this update?",
   "defenses.lowerUpdateIntro": "Until the update ends, this loosens:",
-  "defenses.loweredUpdateDone": "Lowered for the update. Raised comes back when it ends."
+  "defenses.loweredUpdateDone": "Lowered for the update. Raised comes back when it ends.",
+  "defenses.lowerMore": "…and {n} more."
 }

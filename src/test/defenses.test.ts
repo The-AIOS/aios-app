@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseDefenseCheck, parseLoweringPlan, lowerConfirmed, LOWER_CONFIRM_MS } from '../core/defenseLevel';
+import { parseDefenseCheck, parseLoweringPlan } from '../core/defenseLevel';
 
 /* One --check --json answer per level, in the switch's own shape. */
 const NOTES = ['The sandbox confines Bash commands only.'];
@@ -38,16 +38,6 @@ test('#199: the lowering list is the switch\'s own, read from its exit-3 answer'
   assert.deepEqual(parseLoweringPlan(out), ['permissions.deny: Bash(curl * | sh)', 'sandbox.enabled (back to unset)']);
   assert.deepEqual(parseLoweringPlan('Lowering to Standard loosens:\n  nothing (no rule of the switch is in the settings)\nRun again with --yes to do it.'), []);
   assert.deepEqual(parseLoweringPlan('- sandbox.enabled'), [], 'no heading, no list');
-});
-
-test('#199: a lowering is confirmed only by the token of the list just shown, within its time', () => {
-  const held = { token: 'abc', at: 1000 };
-  assert.equal(lowerConfirmed('abc', held, 1000 + 5000), true);
-  assert.equal(lowerConfirmed('abd', held, 1500), false, 'another token');
-  assert.equal(lowerConfirmed('', held, 1500), false);
-  assert.equal(lowerConfirmed('abc', null, 1500), false, 'no list was shown');
-  assert.equal(lowerConfirmed('abc', held, 1000 + LOWER_CONFIRM_MS + 1), false, 'a list shown too long ago');
-  assert.equal(lowerConfirmed('abc', held, 999), false, 'a clock that went back');
 });
 
 /* The stand-in switch, in a scratch framework folder; HOME is scratch too, so nothing real is read or written. */
@@ -102,40 +92,37 @@ test('#199 main: the card shows each level the switch reports, and runs it with 
   assert.equal((await d.defensesCheck()).state, 'unreadable', 'an answer it cannot read is not a level');
 });
 
-test('#199 main: raising is one call; lowering only after the list was shown, with its token, once', { skip: process.platform === 'win32' }, async () => {
+test('#199 main: raising is one call; a lowering needs main\'s own yes, which the window cannot give', { skip: process.platform === 'win32' }, async () => {
   const d = await import('../main/defenses');
   fs.rmSync(path.join(sw, 'calls'), { force: true });
   setState('raised');
   assert.equal((await d.defensesRaise()).ok, true);
   assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set raised']);
 
+  /* Before main installs its dialog, nothing confirms: the window asking is not enough. */
   fs.rmSync(path.join(sw, 'calls'), { force: true });
-  assert.deepEqual(await d.defensesLower('anything'), { ok: false, lines: [], message: 'not confirmed' }, 'no list shown: refused');
-  const plan = await d.defensesLowerPlan();
-  assert.equal(plan.ok, true);
-  assert.deepEqual(plan.plan, ['permissions.deny: Bash(curl * | sh)', 'sandbox.enabled (back to unset)']);
-  assert.match(plan.token, /^[0-9a-f]{32}$/);
-  assert.equal((await d.defensesLower('0'.repeat(32))).ok, false, 'another token: refused');
-  assert.equal((await d.defensesLower(plan.token)).ok, false, 'a wrong try used up the shown list: show it again');
-  const again = await d.defensesLowerPlan();
-  assert.equal((await d.defensesLower(again.token)).ok, true, 'the shown list, confirmed');
-  assert.equal((await d.defensesLower(again.token)).ok, false, 'a token confirms one lowering');
-  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard', '--set standard', '--set standard --yes'],
-    'the switch saw exactly one lowering, after a list');
-});
+  assert.deepEqual(await d.defensesLower('standard'), { ok: false, lines: [], message: 'cancelled' });
+  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard'], 'the list was asked for; no --yes was run');
 
-test('#199 main: lowering for an update is the operator\'s own action, with its own list, and its token runs only that kind', { skip: process.platform === 'win32' }, async () => {
-  const d = await import('../main/defenses');
+  /* The dialog says no (Cancel, Escape, closed): nothing is lowered. */
+  const shown: { kind: string; plan: string[] }[] = [];
+  d.setLowerConfirm(async (kind, plan) => { shown.push({ kind, plan }); return false; });
   fs.rmSync(path.join(sw, 'calls'), { force: true });
-  setState('raised');
-  const plan = await d.defensesLowerPlan('update');
-  assert.equal(plan.ok, true);
-  assert.deepEqual(plan.plan, ['sandbox.enabled (back to unset)']);
-  assert.equal((await d.defensesLower(plan.token)).ok, true);
-  const std = await d.defensesLowerPlan('standard');
-  assert.equal((await d.defensesLower(std.token)).ok, true);
-  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--update-lower', '--update-lower --yes', '--set standard', '--set standard --yes'],
-    'each token runs the kind of lowering its list was shown for, and nothing else');
+  assert.equal((await d.defensesLower('standard')).message, 'cancelled');
+  assert.deepEqual(shown, [{ kind: 'standard', plan: ['permissions.deny: Bash(curl * | sh)', 'sandbox.enabled (back to unset)'] }], 'the dialog was shown the switch\'s own list');
+  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard']);
+
+  /* A dialog that throws is a no. */
+  d.setLowerConfirm(async () => { throw new Error('no window'); });
+  assert.equal((await d.defensesLower('standard')).message, 'cancelled');
+
+  /* Yes: exactly the kind asked for, once each. */
+  d.setLowerConfirm(async () => true);
+  fs.rmSync(path.join(sw, 'calls'), { force: true });
+  assert.equal((await d.defensesLower('standard')).ok, true);
+  assert.equal((await d.defensesLower('update')).ok, true);
+  assert.deepEqual(calls().map((c) => c.split(' | ')[0]), ['--set standard', '--set standard --yes', '--update-lower', '--update-lower --yes']);
+  d.setLowerConfirm(async () => false);
 });
 
 test('#199 main: without the switch, or without a framework, the card says so and runs nothing', { skip: process.platform === 'win32' }, async () => {
@@ -163,16 +150,18 @@ test('#199 wiring: the card, its IPC, the lowering gate and the watch', () => {
   assert.match(fs.readFileSync('renderer/index.html', 'utf8'), /<div id="pDefenses" class="pcard"><\/div>/);
   assert.match(app, /pDefenses: 'shield',/);
   assert.match(app, /\['pDefenses', 'pulse\.defenses'\]/, 'it can be hidden in Settings like every card');
-  assert.match(main, /ipcMain\.handle\('defenses:lower', \(_e, token: unknown\) => defenses\.defensesLower\(typeof token === 'string' \? token : ''\)\);/);
-  assert.match(main, /ipcMain\.handle\('defenses:lowerPlan', \(_e, kind: unknown\) => defenses\.defensesLowerPlan\(kind === 'update' \? 'update' : 'standard'\)\);/,
-    'the kind is one of two known values, never a flag the renderer writes');
-  assert.match(fs.readFileSync('src/main/defenses.ts', 'utf8'), /const r = await runSwitch\(\[\.\.\.PLAN_FLAGS\[held\.kind\], '--yes'\]\);/,
-    'the confirmed lowering is the kind main held with the token');
+  assert.match(main, /ipcMain\.handle\('defenses:lower', \(_e, kind: unknown\) => defenses\.defensesLower\(kind === 'update' \? 'update' : 'standard'\)\);/,
+    'the window sends only a kind, one of two known values');
+  assert.doesNotMatch(main, /defenses:lowerPlan|defenses:confirm/, 'no IPC through which the window could answer the question itself');
+  const ask = main.slice(main.indexOf('defenses.setLowerConfirm('), main.indexOf('});', main.indexOf('defenses.setLowerConfirm(')));
+  assert.match(ask, /dialog\.showMessageBox\(/, 'the yes is a native dialog in main');
+  assert.match(ask, /buttons: \[t\('modal\.cancel'\), t\('defenses\.lowerConfirm'\)\],\n\s*defaultId: 0,\n\s*cancelId: 0,/, 'Cancel is the default and the Escape answer');
+  assert.match(ask, /return r\.response === 1;/, 'only the Lower button is a yes');
+  assert.match(fs.readFileSync('src/preload/preload.ts', 'utf8'), /defensesLower: \(kind\?: 'standard' \| 'update'\)/, 'the bridge takes a kind and nothing else');
   const flow = app.slice(app.indexOf('async function defensesLowerFlow('), app.indexOf('\n}\n', app.indexOf('async function defensesLowerFlow(')));
   assert.ok(flow.length > 100, 'found the lowering flow');
-  assert.ok(flow.indexOf('defensesLowerPlan(') > 0 && flow.indexOf('defensesLowerPlan(') < flow.indexOf('confirmModal(') && flow.indexOf('confirmModal(') < flow.indexOf('defensesLower(plan.token)'),
-    'the list is asked for, shown and confirmed before the lowering');
-  assert.match(flow, /if \(!yes\) return;/, 'a cancel lowers nothing');
+  assert.doesNotMatch(flow, /confirmModal\(/, 'the page does not ask: main does');
+  assert.match(flow, /window\.glassShell\.defensesLower\(upd \? 'update' : 'standard'\)/);
   const card = app.slice(app.indexOf('async function refreshDefenses()'), app.indexOf('async function defensesRaiseFlow()'));
   assert.match(card, /if \(c\.level !== 'lowered'\) \{/, 'no control while an update holds it lowered');
   assert.match(card, /if \(c\.level === 'raised'\) \{[^}]*defensesLowerFlow\('update'\)/, 'under Raised, the operator lowers for an update here');

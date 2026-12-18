@@ -1779,7 +1779,7 @@
   "defenses.level.custom": "Personnalisé",
   "defenses.level.lowered": "Abaissé pour une mise à jour",
   "defenses.about.standard": "Claude Code demande avant d’agir, comme la configuration l’a laissé. Les commandes ne sont pas confinées dans un sandbox.",
-  "defenses.about.raised": "Les commandes tournent dans un sandbox : elles ne peuvent ni modifier le code de l’AIOS lui-même ni lire les clés de vos connecteurs, et les connecteurs demandent avant d’envoyer, de publier ou de partager.",
+  "defenses.about.raised": "Les commandes tournent dans un sandbox : elles ne peuvent ni modifier le code d’AIOS lui-même ni lire les clés de vos connecteurs, et les connecteurs demandent avant d’envoyer, de publier ou de partager.",
   "defenses.about.custom": "Certaines règles de Renforcé sont en vigueur, et celles-ci ne le sont pas :",
   "defenses.about.lowered": "Abaissé à Standard pour une mise à jour depuis {since}. Renforcé revient quand la mise à jour se termine.",
   "defenses.hole": "S’exécute hors du sandbox : {cmd}",
@@ -1798,5 +1798,6 @@
   "defenses.lowerUpdate": "Abaisser pour une mise à jour…",
   "defenses.lowerUpdateTitle": "Abaisser pour cette mise à jour ?",
   "defenses.lowerUpdateIntro": "Jusqu’à la fin de la mise à jour, cela assouplit :",
-  "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine."
+  "defenses.loweredUpdateDone": "Abaissé pour la mise à jour. Renforcé revient quand elle se termine.",
+  "defenses.lowerMore": "…et {n} de plus."
 }

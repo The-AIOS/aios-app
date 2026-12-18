@@ -5,19 +5,18 @@
  *   --check --json          the level actually in force (core/defenseLevel reads it);
  *   --set raised            raise it (no confirmation: raising only adds rules);
  *   --set standard          without --yes: the list of what lowering loosens (exit 3), nothing written;
- *   --set standard --yes    lower it, and only after the operator was shown that list and confirmed (lowerConfirmed);
+ *   --set standard --yes    lower it, and only after main's own dialog showed that list and the operator said yes;
  *   --update-lower [--yes]  the same for an update: under Raised an update cannot lower the level itself, so the operator
  *                           does it here, in the App's own process, outside any sandbox. The switch records the lowering;
  *                           the update session adopts it and brings Raised back when it ends.
  * The switch reads ~/.claude and the framework folder (AIOS_ROOT); the App passes its own framework folder.
  */
 import { execFile } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { frameworkRoot, pythonRunner } from './aios';
-import { parseDefenseCheck, parseLoweringPlan, lowerConfirmed, LOWER_NEEDS_YES, type DefenseCheck } from '../core/defenseLevel';
+import { parseDefenseCheck, parseLoweringPlan, LOWER_NEEDS_YES, type DefenseCheck } from '../core/defenseLevel';
 
 /** What the sidebar shows: the level, or why there is none. */
 export type DefensesView =
@@ -75,28 +74,27 @@ export async function defensesRaise(): Promise<{ ok: boolean; lines: string[]; m
 export type LowerKind = 'standard' | 'update';
 const PLAN_FLAGS: Record<LowerKind, string[]> = { standard: ['--set', 'standard'], update: ['--update-lower'] };
 
-/* The list last shown for a lowering, its kind, and the token that confirms exactly it. One at a time; used once. */
-let shownPlan: { token: string; at: number; kind: LowerKind } | null = null;
+/**
+ * The operator's yes for a lowering, asked in MAIN, never in the window: main installs a native dialog that shows the switch's
+ * list (setLowerConfirm, in main.ts). Nothing the window sends can stand in for it, so a page that was taken over cannot lower
+ * the level. Until main installs it, every lowering is refused.
+ */
+export type LowerConfirm = (kind: LowerKind, plan: string[]) => Promise<boolean>;
+let confirmLowering: LowerConfirm = async () => false;
+export function setLowerConfirm(fn: LowerConfirm): void { confirmLowering = fn; }
 
-/** What a lowering would loosen, with the token that confirms it. Writes nothing. */
-export async function defensesLowerPlan(kind: LowerKind = 'standard'): Promise<{ ok: boolean; plan: string[]; token: string; message: string }> {
-  shownPlan = null;
+/**
+ * Lower, the operator's own action: ask the switch what it would loosen (exit 3, nothing written), show that list in main's
+ * dialog, and only on its yes run the same lowering with --yes. The window only says which kind it was asked for.
+ */
+export async function defensesLower(kind: LowerKind): Promise<{ ok: boolean; lines: string[]; message: string }> {
   const r = await runSwitch(PLAN_FLAGS[kind]);
-  if (isView(r)) return { ok: false, plan: [], token: '', message: r.state };
-  if (r.code !== LOWER_NEEDS_YES) return { ok: false, plan: [], token: '', message: r.err || `the switch answered ${r.code}` };
-  const token = crypto.randomBytes(16).toString('hex');
-  shownPlan = { token, at: Date.now(), kind };
-  return { ok: true, plan: parseLoweringPlan(r.out), token, message: '' };
-}
-
-/** Lower: only with the token of the list the operator was just shown, once, and only the kind of lowering that list was for. */
-export async function defensesLower(token: string): Promise<{ ok: boolean; lines: string[]; message: string }> {
-  const held = shownPlan;
-  shownPlan = null;   // used or refused, a token confirms one lowering at most
-  if (!held || !lowerConfirmed(token, held, Date.now())) return { ok: false, lines: [], message: 'not confirmed' };
-  const r = await runSwitch([...PLAN_FLAGS[held.kind], '--yes']);
   if (isView(r)) return { ok: false, lines: [], message: r.state };
-  return r.code === 0 ? { ok: true, lines: r.out.split(/\r?\n/).filter(Boolean).slice(0, 200), message: '' } : { ok: false, lines: [], message: r.err };
+  if (r.code !== LOWER_NEEDS_YES) return { ok: false, lines: [], message: r.err || r.out.trim().split(/\r?\n/)[0] || `the switch answered ${r.code}` };
+  if (!(await confirmLowering(kind, parseLoweringPlan(r.out)).catch(() => false))) return { ok: false, lines: [], message: 'cancelled' };
+  const y = await runSwitch([...PLAN_FLAGS[kind], '--yes']);
+  if (isView(y)) return { ok: false, lines: [], message: y.state };
+  return y.code === 0 ? { ok: true, lines: y.out.split(/\r?\n/).filter(Boolean).slice(0, 200), message: '' } : { ok: false, lines: [], message: y.err };
 }
 
 /**

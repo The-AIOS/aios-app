@@ -1184,22 +1184,13 @@ async function defensesRaiseFlow() {
   if (r && r.ok) toast(t('defenses.raisedDone') + ' ' + t('defenses.restart'));
   else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
 }
-/* `kind` 'update': lowered only until the update ends, when the update brings Raised back itself. */
+/* `kind` 'update': lowered only until the update ends, when the update brings Raised back itself. Main asks the operator, in
+   its own dialog with the switch's list; the page only asks for it. */
 async function defensesLowerFlow(kind = 'standard') {
   const upd = kind === 'update';
-  const plan = await window.glassShell.defensesLowerPlan(upd ? 'update' : 'standard').catch(() => null);
-  if (!plan || !plan.ok) { toast(t('defenses.failed', { msg: (plan && plan.message) || '?' })); return; }
-  const body = t(upd ? 'defenses.lowerUpdateIntro' : 'defenses.lowerIntro') + '\n'
-    + (plan.plan.length ? plan.plan.map((l) => '· ' + l).join('\n') : t('defenses.lowerNothing'));
-  const asked = confirmModal(t(upd ? 'defenses.lowerUpdateTitle' : 'defenses.lowerTitle'), body, t('defenses.lowerConfirm'));
-  /* The dialog is in the page as soon as it is asked for: show its body as a list, one item per line. */
-  const shown = document.querySelectorAll('.modal-wrap .modal.confirm .mbody');
-  if (shown.length) shown[shown.length - 1].classList.add('mlist');
-  const yes = await asked;
-  if (!yes) return;
-  const r = await window.glassShell.defensesLower(plan.token).catch(() => null);
+  const r = await window.glassShell.defensesLower(upd ? 'update' : 'standard').catch(() => null);
   if (r && r.ok) toast(upd ? t('defenses.loweredUpdateDone') : t('defenses.loweredDone') + ' ' + t('defenses.restart'));
-  else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+  else if (!r || r.message !== 'cancelled') toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {

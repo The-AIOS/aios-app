@@ -2151,12 +2151,29 @@ ipcMain.handle('shell:setPrimaryIdentity', (_e, name: string) => { const r = aio
 ipcMain.handle('accounts:list', () => aios.anthropicAccounts());
 ipcMain.handle('accounts:swap', (_e, email: string) => aios.swapAccount(String(email)));
 ipcMain.handle('rotation:get', () => aios.rotationSetting());
-/* #199: the defense level, only through the framework's switch (main/defenses.ts). A lowering needs the token of the list
-   the operator was just shown (defenses:lowerPlan); nothing else the renderer sends is handed on. */
+/* #199: the defense level, only through the framework's switch (main/defenses.ts). The window asks for a lowering by kind;
+   the operator's yes is asked below, in main, never taken from the window. */
 ipcMain.handle('defenses:check', () => defenses.defensesCheck());
 ipcMain.handle('defenses:raise', () => defenses.defensesRaise());
-ipcMain.handle('defenses:lowerPlan', (_e, kind: unknown) => defenses.defensesLowerPlan(kind === 'update' ? 'update' : 'standard'));
-ipcMain.handle('defenses:lower', (_e, token: unknown) => defenses.defensesLower(typeof token === 'string' ? token : ''));
+ipcMain.handle('defenses:lower', (_e, kind: unknown) => defenses.defensesLower(kind === 'update' ? 'update' : 'standard'));
+/* The yes for a lowering is asked here, in a native dialog that shows the switch's own list, never in the page: Cancel is the
+   default and the Escape answer. A long list is shown up to DEFENSES_LIST_MAX lines, then how many more. */
+const DEFENSES_LIST_MAX = 40;
+defenses.setLowerConfirm(async (kind, plan) => {
+  const shown = plan.slice(0, DEFENSES_LIST_MAX).map((l) => '· ' + l);
+  if (plan.length > DEFENSES_LIST_MAX) shown.push(t('defenses.lowerMore', { n: plan.length - DEFENSES_LIST_MAX }));
+  const opts: Electron.MessageBoxOptions = {
+    type: 'warning',
+    buttons: [t('modal.cancel'), t('defenses.lowerConfirm')],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    message: t(kind === 'update' ? 'defenses.lowerUpdateTitle' : 'defenses.lowerTitle'),
+    detail: t(kind === 'update' ? 'defenses.lowerUpdateIntro' : 'defenses.lowerIntro') + '\n' + (plan.length ? shown.join('\n') : t('defenses.lowerNothing')),
+  };
+  const r = mainWin && !mainWin.isDestroyed() ? await dialog.showMessageBox(mainWin, opts) : await dialog.showMessageBox(opts);
+  return r.response === 1;
+});
 /* #313: the renderer says whether the self-update session main asked for opened; the run is marked only then, and only for
    this App's own version. */
 ipcMain.on('pair:opened', (_e, v: { appVersion?: unknown; opened?: unknown }) => {

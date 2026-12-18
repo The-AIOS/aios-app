@@ -66,16 +66,3 @@ export function parseLoweringPlan(out: string): string[] {
 
 /** The exit code `--set standard` uses for "this lowering needs --yes; here is the list". */
 export const LOWER_NEEDS_YES = 3;
-
-/** How long a shown lowering plan stays good for its confirmation: a list read a while ago may no longer be the list. */
-export const LOWER_CONFIRM_MS = 2 * 60 * 1000;
-
-/**
- * Whether a confirmed lowering may go ahead: the operator was shown THIS list (its token), recently, and nothing else used it.
- * Main holds the token it handed out with the list; the renderer can only send it back.
- */
-export function lowerConfirmed(sent: string, held: { token: string; at: number } | null, now: number): boolean {
-  if (!held || !sent || typeof sent !== 'string') return false;
-  if (sent !== held.token) return false;
-  return now - held.at >= 0 && now - held.at <= LOWER_CONFIRM_MS;
-}

@@ -1779,7 +1779,7 @@
   "defenses.level.custom": "Personalizado",
   "defenses.level.lowered": "Bajado para una actualización",
   "defenses.about.standard": "Claude Code pregunta antes de actuar, como lo dejó la configuración. Los comandos no están confinados en un sandbox.",
-  "defenses.about.raised": "Los comandos corren en un sandbox: no pueden cambiar el propio código de AIOS ni leer las claves de tus conectores, y los conectores preguntan antes de enviar, publicar o compartir.",
+  "defenses.about.raised": "Los comandos corren en un sandbox: no pueden cambiar el propio código de AIOS ni leer las claves de tus conexiones, y las conexiones preguntan antes de enviar, publicar o compartir.",
   "defenses.about.custom": "Algunas reglas de Reforzado están en vigor, y estas no:",
   "defenses.about.lowered": "Bajado a Estándar para una actualización desde {since}. Reforzado vuelve cuando termina la actualización.",
   "defenses.hole": "Corre fuera del sandbox: {cmd}",
@@ -1798,5 +1798,6 @@
   "defenses.lowerUpdate": "Bajar para una actualización…",
   "defenses.lowerUpdateTitle": "¿Bajar para esta actualización?",
   "defenses.lowerUpdateIntro": "Hasta que termine la actualización, esto afloja:",
-  "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine."
+  "defenses.loweredUpdateDone": "Bajado para la actualización. Reforzado vuelve cuando termine.",
+  "defenses.lowerMore": "…y {n} más."
 }

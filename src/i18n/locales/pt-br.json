@@ -1779,7 +1779,7 @@
   "defenses.level.custom": "Personalizado",
   "defenses.level.lowered": "Reduzido para uma atualização",
   "defenses.about.standard": "O Claude Code pergunta antes de agir, como a configuração deixou. Os comandos não ficam confinados num sandbox.",
-  "defenses.about.raised": "Os comandos rodam num sandbox: não podem mudar o próprio código do AIOS nem ler as chaves dos seus conectores, e os conectores perguntam antes de enviar, publicar ou compartilhar.",
+  "defenses.about.raised": "Os comandos rodam num sandbox: não podem mudar o próprio código do AIOS nem ler as chaves das suas conexões, e as conexões perguntam antes de enviar, publicar ou compartilhar.",
   "defenses.about.custom": "Algumas regras do Reforçado estão em vigor, e estas não:",
   "defenses.about.lowered": "Reduzido para Padrão para uma atualização desde {since}. O Reforçado volta quando a atualização termina.",
   "defenses.hole": "Roda fora do sandbox: {cmd}",
@@ -1798,5 +1798,6 @@
   "defenses.lowerUpdate": "Reduzir para uma atualização…",
   "defenses.lowerUpdateTitle": "Reduzir para esta atualização?",
   "defenses.lowerUpdateIntro": "Até a atualização terminar, isto afrouxa:",
-  "defenses.loweredUpdateDone": "Reduzido para a atualização. O Reforçado volta quando ela terminar."
+  "defenses.loweredUpdateDone": "Reduzido para a atualização. O Reforçado volta quando ela terminar.",
+  "defenses.lowerMore": "…e mais {n}."
 }
