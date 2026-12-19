@@ -1,6 +1,7 @@
 import { app, Menu, BrowserWindow, shell } from 'electron';
 import { t } from '../i18n';
 import { updateFrameworkCommand } from '../core/frameworkPair';
+import { COMMUNITY_URL } from '../core/community';
 import { shellSettings } from './aios';
 
 /** ⇧⌘A — *Launch agent*, the in-app agent picker, as before the quick bar. */
@@ -272,6 +273,8 @@ export function installMenu(getWin: () => BrowserWindow | undefined): void {
         /* Off the machine entirely, so last. */
         { label: t('menu.commons'), click: () => open('https://the-aios.org') },
         { label: t('menu.github'), click: () => open('https://github.com/The-AIOS/aios') },
+        /* #367: the community's invite, from its one constant. Opens the browser; nothing is sent, no sign-in. */
+        { label: t('menu.community'), click: () => open(COMMUNITY_URL) },
       ],
     },
   ];

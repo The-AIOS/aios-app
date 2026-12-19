@@ -501,7 +501,7 @@ export function countNotes(kind: 'declared' | 'observed' | 'projects'): number {
    which is why it is invisible on a machine whose sessions are all idle — that absence is the
    field working, not the field missing. `statusUpdatedAt` is when the CURRENT status was
    entered, so it answers "blocked longest" without us having to remember anything. */
-export interface RunningAgent { pid: number; name: string; status: string; sessionId: string; cwd: string; startedAt: number; updatedAt: number; waitingFor?: string; statusUpdatedAt?: number; kind: string; entrypoint: string; formerNames?: string[]; version?: string; }
+export interface RunningAgent { pid: number; name: string; status: string; sessionId: string; cwd: string; startedAt: number; updatedAt: number; waitingFor?: string; statusUpdatedAt?: number; kind: string; entrypoint: string; formerNames?: string[]; version?: string; remoteControl?: true; }
 
 /** app#65: `formerNames` as the registry writes it — strings, or `{ name }` objects; anything else ignored. */
 export function formerNamesOf(v: unknown): string[] {
@@ -522,7 +522,7 @@ export function listRunningAgents(): RunningAgent[] {
   try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
   const out: RunningAgent[] = [];
   for (const f of files) {
-    let d: { pid?: number; name?: string; status?: string; sessionId?: string; cwd?: string; startedAt?: number; updatedAt?: number; waitingFor?: string; statusUpdatedAt?: number; kind?: string; entrypoint?: string; formerNames?: unknown; procStart?: unknown; procStartFt?: unknown; version?: unknown };
+    let d: { pid?: number; name?: string; status?: string; sessionId?: string; cwd?: string; startedAt?: number; updatedAt?: number; waitingFor?: string; statusUpdatedAt?: number; kind?: string; entrypoint?: string; formerNames?: unknown; procStart?: unknown; procStartFt?: unknown; version?: unknown; bridgeSessionId?: unknown };
     try { d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
     const pid = Number(d?.pid ?? path.basename(f, '.json'));
     if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) continue;
@@ -552,6 +552,8 @@ export function listRunningAgents(): RunningAgent[] {
       entrypoint: String(d?.entrypoint ?? '').trim(),
       ...(formerNamesOf(d?.formerNames).length ? { formerNames: formerNamesOf(d?.formerNames) } : {}),
       ...(typeof d?.version === 'string' && d.version.trim() ? { version: (d.version as string).trim() } : {}),   // the Claude Code running it
+      /* #288: Remote Control is attached while the entry holds a bridgeSessionId. Only that it is there is kept, never the id. */
+      ...(typeof d?.bridgeSessionId === 'string' && d.bridgeSessionId.trim() ? { remoteControl: true as const } : {}),
     });
   }
   const seen = new Set<number>();
@@ -1470,6 +1472,12 @@ export async function setRotation(change: RotationChange): Promise<{ ok: boolean
   if (next) { rotationCache = next; rotationView = next; }
   swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
   return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
+}
+
+/** #357: what the limit rule reads, from the last account answer (anthropicAccounts refreshes it): the rows, the stored
+ *  rotation setting's `enabled` (null when the framework does not send it) and the watcher's pause. */
+export function rotationRuleNow(): { rows: AccountRow[]; enabled: boolean | null; pausedUntil: number | null } {
+  return { rows: swapCache.rows, enabled: rotationCache ? rotationCache.enabled.value : null, pausedUntil: swapCache.rule ? swapCache.rule.pausedUntil : null };
 }
 
 export async function anthropicAccounts(): Promise<AccountsAnswer> {

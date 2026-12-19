@@ -112,14 +112,14 @@ test('#407: a batch held after it is taken is typed whole on a later pass, never
   const seg = bus.slice(go, end);
   assert.match(bus, /let batchTaken: string \| undefined;/, 'kept outside the loop, so it outlives a pass');
   assert.ok(bus.indexOf('let batchTaken: string | undefined;') < bus.indexOf('for (;;) {', bus.indexOf('const rawDeliver = deliverText;')), 'declared before the delivery loop');
-  assert.match(seg, /else deliverText = combined;\s*batchTaken = deliverText;/, 'what the batch types is remembered, pointer or inline');
+  assert.match(seg, /else \{ deliverText = combined; curSpill = ''; \}\s*batchTaken = deliverText;/, 'what the batch types is remembered, pointer or inline');
   /* The order of the three branches is the fix: a taken batch is checked before the single-message branch can run. */
   const taken = seg.indexOf('} else if (batchTaken !== undefined) {');
   const alone = seg.indexOf('const stamped = stampAge(rawDeliver');
   assert.ok(taken > 0 && alone > taken, 'the carrier-alone branch is reached only when no batch was taken');
   assert.match(seg.slice(taken, alone), /deliverText = batchTaken;/);
   /* One batch per carrier: a later pass takes no second batch (its text is already written), so newer sends keep their own turn. */
-  assert.match(bus, /const batchKeys = batchTaken === undefined \? batchFor\(me, heldNow\) : \[\];/);
+  assert.match(bus, /const batchKeys = batchTaken === undefined \? batchSameDeliver\(batchFor\(me, heldNow\), heldNow, req\.deliver\) : \[\];/);
   /* The holds that can follow a taken batch all sit after it in the loop, before anything is typed. */
   const draft = bus.indexOf("its operator is writing in that session");
   const typed = bus.indexOf("emit(win(), 'sendByName'");

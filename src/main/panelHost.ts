@@ -227,6 +227,9 @@ export class PanelHost {
 
   /** Unconditional — every existing caller keeps exactly the behaviour it had (a renderer that
    *  just reloaded needs the state whether or not it changed). It also records what was sent. */
+  /** #199: the settings the defense switch reads changed; the sidebar asks the switch again. */
+  postDefensesChanged(): void { this.post({ type: 'defensesChanged' }); }
+
   postState(): void {
     const snap = this.stateSnapshot();
     this.lastState = JSON.stringify(snap);

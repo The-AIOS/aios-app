@@ -779,6 +779,7 @@ const CARD_ICONS = {
   pReports: 'chart',
   pHealth: 'check',
   pConnectors: 'plug',
+  pDefenses: 'shield',   // #199: how guarded this AIOS is
 };
 /* A board's card wears the icon its board.json names (#146), when the App has one by that name; otherwise the board glyph.
    Only a name from ICONS is drawn, so a board can never bring its own markup into the panel. */
@@ -993,6 +994,7 @@ function renderPulse(msg) {
   else if (msg.type === 'workspacePruned') toast(t('explorer.pruned', { paths: (msg.folders || []).join(', ') }));
   else if (msg.type === 'calendarDirty') { if (pulse.calCur) pulse.send({ type: 'navMonth', year: pulse.calCur.year, month: pulse.calCur.month }); }
   else if (msg.type === 'toggleAllCards') toggleAllPulse();
+  else if (msg.type === 'defensesChanged') void refreshDefenses();   // #199: the settings the switch reads changed
 }
 
 function renderPulseState(m) {
@@ -1107,6 +1109,95 @@ window.addEventListener('focus', refreshSalutes);
    Focus is the right trigger because every path that changes a connector leaves this window: a
    guided session in a pane, a terminal, a browser consent screen. Coming back IS the signal. */
 window.addEventListener('focus', () => void refreshConnectors());
+window.addEventListener('focus', () => void refreshDefenses());   // #199: a settings change made in a terminal shows when the window comes back
+
+/* ── #199: Defenses ── how guarded this AIOS is, as the framework's switch says (hooks/install/defenses.py, The-AIOS/aios#346).
+   The App writes no rule: it shows the switch's answer and asks it to change the level. Raising is one click. Lowering shows
+   the switch's own list of what it loosens and asks first; main refuses a lowering without the token that list came with.
+   While the level is lowered for an update, no control is offered: the update brings Raised back itself. */
+let defensesBusy = false;
+const DEFENSES_BUSY = 'busy';   // main's answer when a lowering is refused for now (another open, or a no just given)
+async function refreshDefenses() {
+  const C = document.getElementById('pDefenses');
+  if (!C || defensesBusy) return;
+  defensesBusy = true;
+  let v = null;
+  try { v = await window.glassShell.defensesCheck(); } catch { v = null; } finally { defensesBusy = false; }
+  C.replaceChildren();
+  const title = pulseTitle(C, 'pDefenses', t('pulse.defenses'));
+  const mv = title.querySelector('.pmove');
+  if (mv) {
+    const re = el('button', '', '↻'); re.title = t('health.recheck');
+    re.addEventListener('click', (e) => { e.stopPropagation(); void refreshDefenses(); });
+    mv.prepend(re);
+  }
+  C.appendChild(title);
+  const row = (dot, label, msg) => {
+    const r = el('div', 'phrow');
+    r.appendChild(el('span', 'phdot ' + dot));
+    r.appendChild(el('span', 'phlab', label));
+    r.appendChild(el('span', 'phmsg', msg || ''));
+    C.appendChild(r);
+    return r;
+  };
+  if (!v || v.state !== 'ok') {
+    const why = !v || v.state === 'unreadable' ? t('defenses.unreadable')
+      : v.reason === 'no-switch' ? t('defenses.noSwitch') : v.reason === 'no-python' ? t('defenses.noPython') : t('defenses.noFramework');
+    row('st-mute', t('defenses.unknown'), why);
+    return;
+  }
+  const c = v.check;
+  const dot = c.level === 'raised' ? 'st-ok' : c.level === 'standard' ? 'st-mute' : 'st-warn';
+  const lev = row(dot, t('defenses.level.' + c.level), '');
+  C.appendChild(el('div', 'psubempty', c.level === 'lowered' ? t('defenses.about.lowered', { since: c.since || '?' }) : t('defenses.about.' + c.level)));
+  /* Raised keeps session commands off the network (the update check aside): say what it is for, and the way out, before it
+     surprises anyone in the middle of a build. */
+  if (c.level === 'raised') C.appendChild(el('div', 'psubempty', t('defenses.raisedFor')));
+  if (c.level === 'custom' || c.level === 'lowered') for (const m of c.missing.slice(0, 12)) C.appendChild(el('div', 'psubempty', '· ' + m));
+  for (const h of c.holes) C.appendChild(el('div', 'psubempty', t('defenses.hole', { cmd: h })));
+  for (const x of c.extraHosts || []) C.appendChild(el('div', 'psubempty', t(x.github ? 'defenses.githubHole' : 'defenses.hostHole', { host: x.host })));   // #617: a host beyond Raised's own is a hole
+  if (c.pendingPushes) C.appendChild(el('div', 'psubempty', t('defenses.pushes', { n: c.pendingPushes })));
+  if (c.level !== 'lowered') {
+    const act = el('button', 'phfix', c.level === 'raised' ? t('defenses.lower') : t('defenses.raise'));
+    act.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      act.disabled = true;
+      await (c.level === 'raised' ? defensesLowerFlow() : defensesRaiseFlow());
+      void refreshDefenses();
+    });
+    lev.appendChild(act);
+    if (c.level === 'raised') {   // under Raised an update cannot lower the level itself: the operator does it here
+      const upd = el('button', 'phfix', t('defenses.lowerUpdate'));
+      upd.addEventListener('click', async (e) => { e.stopPropagation(); upd.disabled = true; await defensesLowerFlow('update'); void refreshDefenses(); });
+      lev.appendChild(upd);
+    }
+    if (c.level === 'custom') {   // custom: some of Raised is in force, so both ways are open
+      const low = el('button', 'phfix', t('defenses.lower'));
+      low.addEventListener('click', async (e) => { e.stopPropagation(); low.disabled = true; await defensesLowerFlow(); void refreshDefenses(); });
+      lev.appendChild(low);
+    }
+  }
+  if (c.notes.length) {
+    const d = el('details', 'pdnotes');
+    d.appendChild(el('summary', '', t('defenses.notes')));
+    for (const n of c.notes) d.appendChild(el('div', 'psubempty', n));
+    C.appendChild(d);
+  }
+}
+async function defensesRaiseFlow() {
+  const r = await window.glassShell.defensesRaise().catch(() => null);
+  if (r && r.ok) toast(t('defenses.raisedDone') + ' ' + t('defenses.restart'));
+  else toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+}
+/* `kind` 'update': lowered only until the update ends, when the update brings Raised back itself. Main asks the operator, in
+   its own dialog with the switch's list; the page only asks for it. */
+async function defensesLowerFlow(kind = 'standard') {
+  const upd = kind === 'update';
+  const r = await window.glassShell.defensesLower(upd ? 'update' : 'standard').catch(() => null);
+  if (r && r.ok) toast(upd ? t('defenses.loweredUpdateDone') : t('defenses.loweredDone') + ' ' + t('defenses.restart'));
+  else if (r && r.message === DEFENSES_BUSY) toast(t('defenses.busy'));   // another dialog is open, or a no was just given: a click never goes dead
+  else if (!r || r.message !== 'cancelled') toast(t('defenses.failed', { msg: (r && r.message) || '?' }));
+}
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
   const b = el('button', 'pbtn' + (accent ? ' accent' : ''));
@@ -3829,7 +3920,10 @@ async function tgChipMenu(gid, z) {
   } else if (pick === 'close') {
     /* Each member through the SAME close a tab's × uses, so a live session still gets its
        capture-or-end picker. One at a time: those pickers are modal. */
-    for (const id of tgMembers(gid)) await requestClosePane(id);
+    /* #366: closing a whole group is not an answer to the count's notice (review): its tab closes without the notice-ack
+       marker and opens again at the next launch. Only its own tab's × is a dismissal. */
+    closingGroup = true;
+    try { for (const id of tgMembers(gid)) await requestClosePane(id); } finally { closingGroup = false; }
   }
 }
 
@@ -5146,7 +5240,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
      the drag over the tab for a moment switches to it, so the operator can drop into its pane instead (0.17). */
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
-  term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
+  term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5264,6 +5358,9 @@ function noteOperatorKeys(p, d) {
   const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
   let moved = -1;
   for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  /* #389: in vim normal mode (noteVimMode) a key moves or edits around the caret instead of typing, whichever key it is (h, 0,
+     b, I, x…): the chunk counts as a move at its last key. An Enter or Ctrl-C there still ends the draft (`ended`, below). */
+  if (p.vimNormal && keys) moved = keys.length - 1;
   const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
   if (click || moved > ended) p.caretMoved = true;
   else if (ended >= 0) p.caretMoved = false;
@@ -5327,9 +5424,14 @@ function submitToPty(id, text, stillWaiting, opts) {
        never meet a modal, because there is no hand there to answer it.
    It asks; it does not capture. Wrapping the session up first is what the RUNNING row's
    close and kill actions already offer. */
+/** True while a whole tab group closes (tgChipMenu): requestClosePane then closes the count's notice without answering it. */
+let closingGroup = false;
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
+     hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
+  if (p.kind === 'view' && p.path === '::count' && !closingGroup) await window.glassShell.countAck().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -11487,6 +11589,32 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
    have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
    last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
    it sits, #386). */
+/* #389: Claude Code's vim mode draws "-- INSERT --" (or "-- VISUAL --") just below its prompt box, and nothing there in normal
+   mode. A pane that has shown the indicator is in vim mode; while its box is on screen without the indicator, it is in normal
+   mode. Read before each key the terminal sends (noteOperatorKeys uses p.vimNormal). A setting can hide the indicator: then
+   no vim mode is ever seen, and keys are read as they always were. */
+const VIM_MODE_LINE = /-- (?:INSERT|VISUAL) --/;
+function noteVimMode(p) {
+  try {
+    const b = p.term.buffer.active;
+    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+    let bottom = -1;
+    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+    if (bottom < 1) { p.vimNormal = false; return; }
+    let shown = false;
+    for (let y = bottom + 1; y < Math.min(b.length, bottom + 4); y++) if (VIM_MODE_LINE.test(text(y))) shown = true;
+    if (shown) p.vimSeen = true;
+    p.vimNormal = !!p.vimSeen && !shown;
+  } catch { p.vimNormal = false; }
+}
+/* #389: Esc or Ctrl-U after a caret move can empty the prompt box with no Enter. The box is read shortly after the key, and the
+   note clears only when the box reads empty. While the note is set, chatSkinPromptEmpty reads by the dim rule alone (the
+   caret rule is off), so an undimmed suggestion left in the box keeps the note: the safe side. */
+const CARET_CLEAR_READ_MS = 300;
+function watchCaretClear(p, d) {
+  if (!p || !p.caretMoved || typeof d !== 'string' || (d !== '\x1b' && !d.includes('\x15'))) return;
+  setTimeout(() => { if (p.caretMoved && !p.exited && chatSkinPromptEmpty(p)) p.caretMoved = false; }, CARET_CLEAR_READ_MS);
+}
 function chatSkinCaretAtStart(p, b, top) {
   if (p.chatSkin && p.chatSkin.framing) return false;
   if (p.caretMoved) return false;
@@ -13454,13 +13582,22 @@ function chatSkinSendNow(id, p, retried) {
 }
 /* ── the queue: what was sent during a turn and is not in the transcript yet ── */
 const chatQueueKey = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+/* #392: an image pasted in the chat box is sent as its path, and Claude Code writes the message into the transcript as
+   "[Image #1] <text>", with the image as its own block. So a queued message is keyed by its text WITHOUT its image paths,
+   plus how many images it carries; an arrived message is read without its "[Image #N]" marks, plus how many it has. */
+const CHAT_IMAGE_MARK = /\[Image #\d+\]/g;
+function chatQueueEntryKey(text) {
+  const parts = chatSkinImageParts(text);
+  if (!parts) return { key: chatQueueKey(text), images: 0 };
+  return { key: chatQueueKey(parts.filter((x) => typeof x === 'string').join(' ')), images: parts.length - parts.filter((x) => typeof x === 'string').length, raw: chatQueueKey(text) };
+}
 function chatSkinQueueAdd(cs, text) {
   if (!cs.queueEl) return;
   const node = el('div', 'cq-item');
   node.append(el('span', 'cq-tag', t('chat.queued')), el('span', 'cq-text', text));   // textContent via el(): never parsed
   cs.queueEl.appendChild(node);
   cs.queueEl.hidden = false;
-  cs.queued.push({ key: chatQueueKey(text), node, at: Date.now() });
+  cs.queued.push({ ...chatQueueEntryKey(text), node, at: Date.now() });
   cs.queueIdleSince = 0;
 }
 function chatSkinQueueDrop(cs, entry) {
@@ -13471,9 +13608,21 @@ function chatSkinQueueDrop(cs, entry) {
 /* A user message reached the transcript: it settles the queued entries it carries. Claude Code may join several queued
    messages into one, so an entry whose text is INSIDE the arrived message settles too. */
 function chatSkinQueueSettle(cs, text) {
-  const got = chatQueueKey(text);
-  if (!got || !cs.queued || !cs.queued.length) return;
-  for (const q of [...cs.queued]) if (q.key && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  if (!cs.queued || !cs.queued.length) return;
+  let marks = (String(text || '').match(CHAT_IMAGE_MARK) || []).length;   // #392: images the arrived message carries
+  const got = chatQueueKey(String(text || '').replace(CHAT_IMAGE_MARK, ' '));
+  if (!got && !marks) return;
+  for (const q of [...cs.queued]) {
+    if (q.images) {
+      /* An entry with images settles on a message that carries images: its text matched as below, or, with no text of its
+         own, by one image mark each, oldest first. A path Claude Code did not attach arrives as written, and settles as
+         before, on the whole text. */
+      const whole = chatQueueKey(text);
+      if (q.raw && whole && (q.raw === whole || whole.includes(q.raw))) { chatSkinQueueDrop(cs, q); continue; }
+      if (!marks) continue;
+      if (q.key ? (q.key === got || got.includes(q.key)) : true) { marks = Math.max(0, marks - q.images); chatSkinQueueDrop(cs, q); }
+    } else if (q.key && got && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  }
 }
 /* The backstop: a queued line that never matched (a format the transcript writes differently) must not sit there forever.
    Once the session has been idle for a few seconds, whatever is left was taken in or dropped; either way it is not waiting. */
@@ -13901,6 +14050,56 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
+/* ── #366: the install count's notice ────────────────────────────────────────────────────────────
+   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
+   after an update. The first ping waits for the notice-ack marker, which only the operator's interaction sets: Keep counting
+   on, Turn counting off, or closing the notice tab by hand (requestClosePane). Showing it sets nothing, so a notice in a
+   hidden window, or one never looked at, lets nothing go. */
+function countDisclosure(parent, cls) {
+  const list = el('ul', cls + ' count-fields');
+  for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
+  parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
+}
+/** The disclosure, the state, and the two answers. `after` runs once the operator has answered (the notice tab closes). */
+async function countNoticeBody(parent, cls, after) {
+  countDisclosure(parent, cls);
+  const acts = el('div', 'step-acts');
+  const state = el('div', cls);
+  parent.append(state, acts);
+  const paint = (st) => {
+    acts.textContent = '';
+    state.textContent = !(st && st.on) ? t('count.isOff') : st.acked ? t('count.isOn') : t('count.askKeep');
+    if (!(st && st.on)) return;
+    if (!st.acked) {
+      const keep = el('button', 'vbtn primary', t('count.keepOn'));
+      keep.addEventListener('click', async () => { paint(await window.glassShell.countAck().catch(() => null)); if (after) after(); });
+      acts.appendChild(keep);
+    }
+    const off = el('button', 'vbtn', t('count.turnOff'));
+    off.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); });
+    acts.appendChild(off);
+  };
+  paint(await window.glassShell.countStatus().catch(() => null));
+}
+function openCountNoticeTab() {
+  openToolTab('::count', t('count.tab'), async (body) => {
+    const wrap = el('div', 'tool home');
+    body.appendChild(wrap);
+    wrap.appendChild(el('div', 'tbig', t('count.title')));
+    wrap.appendChild(el('div', 'tsub', t('count.lead')));
+    const box = el('section', 'ns-sect');
+    wrap.appendChild(box);
+    await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
+  });
+}
+/** After updating into counting: an install that already had a profile, counting on, no notice-ack marker yet. A first-ever
+ *  launch is told on Next steps instead, at the end of setup. Until the operator answers, it opens again at the next launch. */
+async function maybeShowCountNotice() {
+  if (PROFILE_WAS_EMPTY) return;
+  const st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.on && !st.acked) openCountNoticeTab();
+}
+
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
    Opens on its own the moment the setup stepper reaches done, and from the done screen after.
    It answers the question every newcomer asks right then ("…and now what?") in four plain
@@ -13985,6 +14184,17 @@ function openNextStepsTab() {
     const pActs = el('div', 'step-acts');
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
+
+    /* #366: the install count is on by default, and a new install is told here, at the end of setup: what is sent, and one
+       click to turn it off. Until this (or the notice after an update) has been shown, no ping goes. */
+    const count = section('', t('nextSteps.countTitle'), t('nextSteps.countBody'));
+    countNoticeBody(count, 'ns-b');
+
+    /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
+    const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
+    const cActs = el('div', 'step-acts');
+    btn(cActs, t('nextSteps.communityGo'), () => void window.glassShell.openCommunity());
+    community.appendChild(cActs);
   }, { rebuild: true });
 }
 
@@ -14007,6 +14217,7 @@ const TOOL_TAB_ICONS = {
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
+  '::count': 'chart',
   '::plugins': 'plug',
   '::designer': 'design',
 };
@@ -14665,7 +14876,7 @@ function openSettingsTab() {
     const CARDS = [
       ['pDaily', 'pulse.daily'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
-      ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
+      ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'], ['pDefenses', 'pulse.defenses'],
     ];
     const hiddenNow = new Set(cfg.hiddenCards || []);
     const cardsBtn = document.createElement('button');
@@ -14776,6 +14987,19 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
+    /* #366: the install count. On by default; the disclosure names every field, written from the count's privacy contract
+       (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
+    const cnToggle = document.createElement('input');
+    cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
+    cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
+    cnToggle.addEventListener('change', async () => {
+      const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
+      cnToggle.checked = !!(st && st.on);
+      toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
+    });
+    const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
+    const cnLabel = cnRow.querySelector('.tlabel');
+    if (cnLabel) { countDisclosure(cnLabel, 'thint'); cnLabel.appendChild(el('div', 'thint', t('settings.countDnt'))); }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
@@ -17073,6 +17297,7 @@ function relocalize(loc) {
   if (pulse.lastMonth) paintCalendar();
   void refreshHealth(); // re-render the Health card with the new locale's labels
   void refreshConnectors(); // same — its state words are localised too
+  void refreshDefenses();   // #199
   // re-open any synthetic tool tabs (Settings/Setup/Plugins/Home) so their labels refresh
   for (const [id, pane] of [...panes]) {
     if (pane.kind !== 'view' || !String(pane.path).startsWith('::')) continue;
@@ -17106,6 +17331,7 @@ void initLocale().then(async () => {
      No prompt, no toast: the card just reflects whatever the machine currently has. */
   void refreshConnectors();
   setInterval(() => void refreshConnectors(), 5 * 60 * 1000);
+  void refreshDefenses();   // #199: then on focus, and when the settings folders change (main watches them)
   /* #91 — boards: a readdir and two stats per board, so it can poll; a frame reloads only when its
      index.html's mtime changed. */
   void refreshBoards();
@@ -17136,7 +17362,7 @@ void initLocale().then(async () => {
     /* Logged, not swallowed. The first build caught this silently, so a failure here would have
        looked exactly like "nothing was saved" — two different bugs with one symptom. */
     try { await offerRestore(); } catch (e) { console.error('[restore] launch offer failed', e); }
-    void maybeShowWhatsNew();
+    void (async () => { try { await maybeShowWhatsNew(); } finally { await maybeShowCountNotice(); } })();   // #366: the count's notice after What's New, so it is the tab in front
   } catch { /* if we cannot even ask, the Setup tab is still reachable by hand */ }
 });
 
