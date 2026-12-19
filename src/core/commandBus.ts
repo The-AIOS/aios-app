@@ -425,7 +425,7 @@ function launchAddDirArgs(addDirs: string[] | undefined, taskFile: string | unde
 export function buildResumeCmd(
   claudeCmd: string,
   sessionId: string,
-  opts: { prompt?: string; taskFile?: string; taskVia?: TaskTransport; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell } = {},
+  opts: { prompt?: string; taskFile?: string; taskVia?: TaskTransport; addDirs?: string[]; extraArgs?: string[]; shell?: TypedShell; name?: string } = {},
 ): string {
   const q = (w: string): string => quoteFor(w, opts.shell ?? 'posix');
   /* QUOTED, even though resumeTarget already refuses an unsafe id. The id is a FILENAME read
@@ -434,6 +434,11 @@ export function buildResumeCmd(
   const p = launchPrompt(opts.prompt, opts.taskFile, opts.taskVia, opts.shell ?? 'posix');
   /* aios#231: --add-dir first, straight after the binary — it is variadic (see core/addDir.ts). */
   const parts = [claudeCmd || 'claude', ...launchAddDirArgs(opts.addDirs, p.grantFile).map(q), '--resume', q(sessionId)];
+  /* --name on resume: the session's identity is unchanged (same name), but a resume after a LOGIN SWITCH
+     registers a NEW Remote Control session under the new account, and without a name claude.ai titles it
+     from the first prompt ("Session resume after restart", 19 Dec 2026). `--name` "also names a new cloud
+     session" (claude --help). */
+  if (opts.name && opts.name.trim()) parts.push('--name', q(opts.name.trim()));
   for (const a of opts.extraArgs ?? []) parts.push(q(a));   // contract 4: --effort / --settings
   if (p.word) parts.push(p.word);
   return parts.join(' ');
