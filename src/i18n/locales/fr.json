@@ -1289,7 +1289,7 @@
   "shortcut.save": "Enregistrer le fichier ouvert",
   "whatsnew.tab": "Nouveautés",
   "whatsnew.title": "Nouveautés d’AIOS {version}",
-  "whatsnew.sub": "Quand une session s’arrête sur sa limite d’usage, l’App passe à votre compte suivant et continue, une carte de la barre latérale montre votre niveau de défenses et le renforce, les installations sont comptées anonymement, et les reconnexions Remote Control ne sont plus signalées comme échouées.",
+  "whatsnew.sub": "Quand une session s’arrête sur sa limite d’usage, l’App passe à votre compte suivant et continue, une carte de la barre latérale montre votre niveau de défenses et le renforce en un clic, les installations sont comptées anonymement, et les reconnexions Remote Control ne sont plus signalées comme échouées.",
   "whatsnew.h1": "Arrêtée sur la limite ? L’App continue",
   "whatsnew.b1": "Quand une session s’arrête sur la limite de 5 heures ou hebdomadaire de Claude Code, l’App passe à votre compte disponible suivant et dit à chaque session arrêtée de continuer, une seule fois. Elle suit votre réglage de rotation, celui que montrent les Réglages. Si la rotation est désactivée ou en pause, ou si un compte a changé dans les 15 dernières minutes, elle ne change rien. S’il n’y a aucun autre compte libre, elle vous le dit. Un message de limite seulement cité, dans une réponse ou un fichier, ne la déclenche jamais.",
   "whatsnew.h2": "Les installations sont comptées, anonymement",

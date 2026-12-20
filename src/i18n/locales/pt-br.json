@@ -1289,7 +1289,7 @@
   "shortcut.save": "Salvar o arquivo aberto",
   "whatsnew.tab": "Novidades",
   "whatsnew.title": "Novidades do AIOS {version}",
-  "whatsnew.sub": "Quando uma sessão para no limite de uso, o App passa para a sua próxima conta e segue, um cartão na barra lateral mostra o seu nível de defesas e o reforça, as instalações são contadas de forma anônima, e as reconexões do Remote Control não são mais dadas como falhas.",
+  "whatsnew.sub": "Quando uma sessão para no limite de uso, o App passa para a sua próxima conta e segue, um cartão na barra lateral mostra o seu nível de defesas e o reforça com um clique, as instalações são contadas de forma anônima, e as reconexões do Remote Control não são mais dadas como falhas.",
   "whatsnew.h1": "Parou no limite? O App segue",
   "whatsnew.b1": "Quando uma sessão para no limite de 5 horas ou semanal do Claude Code, o App troca para a sua próxima conta disponível e diz a cada sessão que parou para continuar, uma única vez. Ele segue a sua configuração de rotação, a mesma que as Configurações mostram. Se a rotação estiver desligada ou pausada, ou se uma conta mudou nos últimos 15 minutos, ele não troca nada. Se não houver outra conta livre, ele avisa. Uma mensagem de limite que só aparece citada, numa resposta ou num arquivo, nunca o dispara.",
   "whatsnew.h2": "As instalações são contadas, de forma anônima",

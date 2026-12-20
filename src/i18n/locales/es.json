@@ -1289,7 +1289,7 @@
   "shortcut.save": "Guardar el archivo abierto",
   "whatsnew.tab": "Novedades",
   "whatsnew.title": "Novedades de AIOS {version}",
-  "whatsnew.sub": "Cuando una sesión se detiene por su límite de uso, la App pasa a tu siguiente cuenta y sigue, una tarjeta de la barra lateral muestra tu nivel de defensas y lo refuerza, las instalaciones se cuentan de forma anónima, y las reconexiones de Remote Control ya no se dan por fallidas.",
+  "whatsnew.sub": "Cuando una sesión se detiene por su límite de uso, la App pasa a tu siguiente cuenta y sigue, una tarjeta de la barra lateral muestra tu nivel de defensas y lo refuerza con un clic, las instalaciones se cuentan de forma anónima, y las reconexiones de Remote Control ya no se dan por fallidas.",
   "whatsnew.h1": "¿Se detuvo por el límite? La App sigue",
   "whatsnew.b1": "Cuando una sesión se detiene por el límite de 5 horas o semanal de Claude Code, la App cambia a tu siguiente cuenta disponible y le dice a cada sesión detenida que continúe, una sola vez. Sigue tu ajuste de rotación, el mismo que muestran los Ajustes. Si la rotación está apagada o en pausa, o una cuenta cambió en los últimos 15 minutos, no cambia nada. Si no hay otra cuenta libre, te lo dice. Un mensaje de límite que solo aparece citado, en una respuesta o en un archivo, nunca lo activa.",
   "whatsnew.h2": "Las instalaciones se cuentan, de forma anónima",

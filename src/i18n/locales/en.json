@@ -1289,7 +1289,7 @@
   "shortcut.save": "Save the open file",
   "whatsnew.tab": "What's new",
   "whatsnew.title": "What's new in AIOS {version}",
-  "whatsnew.sub": "When a session stops on its usage limit the App moves to your next account and carries on, a sidebar card shows your defense level and raises it, installs are counted anonymously, and Remote Control reconnects are no longer reported as failed.",
+  "whatsnew.sub": "When a session stops on its usage limit the App moves to your next account and carries on, a sidebar card shows your defense level and raises it in one click, installs are counted anonymously, and Remote Control reconnects are no longer reported as failed.",
   "whatsnew.h1": "Stopped on the limit? The App moves on",
   "whatsnew.b1": "When a session stops on Claude Code's 5-hour or weekly limit, the App switches to your next available account and tells each session that stopped to continue, once. It follows your rotation setting, the same one Settings shows. If rotation is off or paused, or an account changed in the last 15 minutes, it switches nothing. If no other account is free, it says so. A limit message that is only quoted, in a reply or a file, never sets it off.",
   "whatsnew.h2": "Installs are counted, anonymously",
