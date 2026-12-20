@@ -463,7 +463,7 @@
   "settings.countDntSet": "DO_NOT_TRACK está definido: nada é enviado até você removê-lo.",
   "settings.countOn": "Contagem ligada: um ping por semana",
   "settings.countOff": "Contagem desligada: o segredo foi apagado",
-  "count.tab": "Contagem de instalações",
+  "count.tab": "Contagem",
   "count.title": "Contar esta instalação?",
   "count.lead": "Ajude a gente a saber quantos de nós usam o AIOS. Se você disser sim, o App guarda um código aleatório neste computador e envia um ping por semana. Mude quando quiser nas Configurações.",
   "count.sent": "O que é enviado",

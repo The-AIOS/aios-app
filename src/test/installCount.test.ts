@@ -1,5 +1,5 @@
 /**
- * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main e8b16ea,
+ * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main 37c925e,
  * byte for byte, pinned by sha256: a new contract fails here until the code, the disclosure and the pin follow.
  */
 import { test } from 'node:test';
@@ -34,16 +34,27 @@ test('the fixture is the contract, byte for byte, as pinned', () => {
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(CONTRACT)).digest('hex'), COUNT_CONTRACT_SHA256);
 });
 
-test('the contract states the rules the App follows: on by default, the notice-ack gate, DO_NOT_TRACK, off stays off', () => {
+test('the contract states the rules the App follows: off until turned on, the question\'s words, the markers, the limits', () => {
   const c = contract();
   for (const line of [
-    'Counting is on by default, in the App and, separately, in Glass, unless the operator has already declined telemetry:',
-    '`DO_NOT_TRACK=1` in the environment makes the default off, in the App and in Glass.',
-    '**No ping is sent until the notice has been shown on that machine.** *Shown* means an operator interaction with the notice: dismissing it, choosing to keep counting on, or turning it off.',
-    'The surface records that interaction as a notice-ack marker, and no ping is sent before that marker exists.',
-    'The surface keeps only a plain "off" marker, with no secret and no id in it.',
-    'the default never turns it back on, and only the operator does.',
+    'Counting is off until the operator turns it on, in the App and, separately, in Glass. No secret is made and no ping is sent before that.',
+    '> **Count this install?**',
+    '> Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week. Change it anytime in Settings. [What\'s sent]',
+    '> [Count this install]  [Don\'t count]',
+    '"What\'s sent" links to the-aios.com/privacy',
+    'The two buttons are the same size and weight, and neither is selected in advance.',
+    '**"Don\'t count"** leaves counting off. The surface keeps a plain "off" marker, with no secret and no id in it, and does not ask again.',
+    'The surface keeps a plain "asked" marker with its version, asks once more after the next update at most, then only Settings turns it on.',
+    'A question that was never seen, in a hidden window, or collapsed or silenced by the system or the editor, leaves counting off with no marker, and is asked again.',
+    '**Settings** shows the same words, the "What\'s sent" link and the switch at any time.',
+    '`DO_NOT_TRACK=1` in the environment, in the App and in Glass. While it is set, the surface does not ask and sends no ping.',
+    'An operator who chose to count keeps that choice while a limit holds; the pings resume when the limit is lifted.',
   ]) assert.ok(c.includes(line), line);
+  // the App's words are the contract's
+  const en = JSON.parse(read('src/i18n/locales/en.json')) as Record<string, string>;
+  assert.ok(c.includes(`> **${en['count.title']}**`));
+  assert.ok(c.includes(`> ${en['count.lead']} [${en['count.sent']}]`));
+  assert.ok(c.includes(`> [${en['count.yes']}]  [${en['count.no']}]`));
 });
 
 test('the ping sends exactly the contract\'s fields, in its order, to its endpoint, with its User-Agent and week id', () => {
@@ -440,25 +451,32 @@ function loadMainCount(userData: string, shellDnt: string, attempts: string[], v
 test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not asked again; closing is asked once more after an update; the choice persists', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-main-'));
   const before = process.env.DO_NOT_TRACK;
+  const beforeFw = process.env.GLASS_FRAMEWORK_PATH;
   delete process.env.DO_NOT_TRACK;
+  /* a framework with a release, so a check that may send does (a path stored in Settings wins over this; either has one) */
+  const fw = path.join(dir, 'fw');
+  fs.mkdirSync(path.join(fw, 'plugins', 'aios', '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(fw, 'plugins', 'aios', '.claude-plugin', 'plugin.json'), '{"version":"0.8.27"}');
+  process.env.GLASS_FRAMEWORK_PATH = fw;
   const attempts: string[] = [];
+  const files = () => fs.readdirSync(dir).filter((f) => f !== 'fw');
   try {
     const file = path.join(dir, 'install-count.json');
     // a new install, or one updating into 0.21.0: the App settles, asks, and checks, and writes nothing
     let m = loadMainCount(dir, '', attempts, '0.21.0');
     assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false }, 'off, and the question may be asked');
     await m.checkNow(Date.now, async () => { attempts.push('send'); return 204; });
-    assert.deepEqual(fs.readdirSync(dir), [], 'no secret, no record, nothing in userData before a choice');
+    assert.deepEqual(files(), [], 'no secret, no record, nothing in userData before a choice');
     assert.deepEqual(attempts, [], 'nothing sent');
     // a question never answered nor closed (the App quit, a hidden window): a relaunch finds nothing and asks again
     m = loadMainCount(dir, '', attempts, '0.21.0');
     assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false });
-    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.deepEqual(files(), []);
     // a shell's DO_NOT_TRACK=1: not asked, closing stores nothing, and the switch says so
     m = loadMainCount(dir, '1', attempts, '0.21.0');
     assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: true });
     assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: true });
-    assert.deepEqual(fs.readdirSync(dir), [], 'nothing stored under DO_NOT_TRACK');
+    assert.deepEqual(files(), [], 'nothing stored under DO_NOT_TRACK');
     // closed by hand: the asked record, not asked again in this version, asked once more after the next update, then never
     m = loadMainCount(dir, '', attempts, '0.21.0');
     assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
@@ -488,7 +506,22 @@ test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not ask
     assert.equal(sent, 0, 'no ping under DO_NOT_TRACK');
     assert.deepEqual(m.status(), { on: true, ask: false, dnt: true }, 'the yes is kept');
     assert.equal(readCountState(file)!.secret, chosen.secret);
-    // "Don't count" while counting (or the switch off): the off record, kept by a relaunch, never asked again
+    // an on record with DO_NOT_TRACK=1: no ping and the record kept; DO_NOT_TRACK lifted: the ping goes
+    const yes = { secret: SECRET, noticeAck: true };
+    writeCountState(yes, file);
+    m = loadMainCount(dir, '1', attempts, '0.22.0');
+    const bodies: string[] = [];
+    await m.checkNow(Date.now, async (b) => { bodies.push(b); return 204; });
+    assert.equal(bodies.length, 0, 'nothing sent while DO_NOT_TRACK is set');
+    assert.deepEqual(readCountState(file), yes, 'the yes kept, untouched');
+    m = loadMainCount(dir, '', attempts, '0.22.0');
+    await m.checkNow(Date.now, async (b) => { bodies.push(b); return 204; });
+    assert.equal(bodies.length, 1, 'DO_NOT_TRACK lifted: the ping goes');
+    assert.equal((JSON.parse(bodies[0]) as { surface: string }).surface, 'app');
+    assert.equal(readCountState(file)!.settled, isoWeekUTC(new Date()), 'and the week is settled');
+    // "Don't count" while counting (or the switch off), here under DO_NOT_TRACK: the off record, kept by a relaunch, never asked again
+    m = loadMainCount(dir, '1', attempts, '0.22.0');
+    assert.deepEqual(await m.statusSettled(), { on: true, ask: false, dnt: true });
     assert.deepEqual(m.setEnabled(false), { on: false, ask: false, dnt: true }, 'turning it off works under DO_NOT_TRACK');
     assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}');
     m = loadMainCount(dir, '1', attempts, '0.23.0');
@@ -508,11 +541,12 @@ test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not ask
     writeCountState({ secret: SECRET }, file);
     m = loadMainCount(dir, '', attempts, '0.21.0');
     assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false });
-    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.deepEqual(files(), []);
     const tried: string[] = attempts.slice();
     assert.ok(tried.every((a) => a.startsWith('https://count.the-aios.com/')), `only the endpoint was ever tried: ${tried.join(', ')}`);
   } finally {
     if (before === undefined) delete process.env.DO_NOT_TRACK; else process.env.DO_NOT_TRACK = before;
+    if (beforeFw === undefined) delete process.env.GLASS_FRAMEWORK_PATH; else process.env.GLASS_FRAMEWORK_PATH = beforeFw;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
