@@ -324,6 +324,10 @@ test('the disclosure, in every locale, names every field the contract sends, the
   for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', 'whatsnew.h2', 'whatsnew.b2'])
     assert.doesNotMatch(en[k], /\b(only|ever|never|anonymous|anonymously)\b/i, `${k}: says what happens, no reassurance`);
   assert.match(en['settings.countSecret'], /keeps counting off/);
+  for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
+    const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
+    for (const [k, v] of Object.entries(d)) if (/^(count\.|settings\.count|nextSteps\.count|whatsnew\.)/.test(k)) assert.doesNotMatch(v, /Glass/, `${loc} ${k}: Glass 0.7.0 does not count, so no count string says it does`);
+  }
   assert.equal(en['settings.countDnt'], 'DO_NOT_TRACK=1 keeps counting off, even after a yes: the App does not ask and sends nothing while it is set. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;

@@ -458,7 +458,7 @@
   "settings.countFieldFramework": "framework_release : la version de votre framework AIOS.",
   "settings.countFieldWeekName": "week : la semaine, écrite comme 2026-W51.",
   "settings.countNot": "Rien de votre coffre n’est envoyé : aucune note, aucun chemin, nom, e-mail ni usage de modèle. Pas de compte, de connexion ni de cookie, et la requête ne se décrit que comme aios-count/1. Le serveur voit votre adresse IP, comme pour toute connexion, et ne la conserve pas.",
-  "settings.countSecret": "Le secret reste sur cet ordinateur et n’est jamais envoyé. Désactiver ceci le supprime, n’envoie rien et laisse le comptage désactivé ; réactiver en crée un nouveau, donc désactiver puis réactiver dans la même semaine peut compter cette installation deux fois cette semaine-là. Glass a son propre interrupteur et est compté à part.",
+  "settings.countSecret": "Le secret reste sur cet ordinateur et n’est jamais envoyé. Désactiver ceci le supprime, n’envoie rien et laisse le comptage désactivé ; réactiver en crée un nouveau, donc désactiver puis réactiver dans la même semaine peut compter cette installation deux fois cette semaine-là.",
   "settings.countDnt": "DO_NOT_TRACK=1 garde le comptage désactivé, même après un oui : l’App ne pose pas la question et n’envoie rien tant qu’il est défini. L’App le lit dans son propre environnement et dans votre shell de connexion bash ou zsh ; un autre shell (fish, par exemple) n’est pas lu.",
   "settings.countDntSet": "DO_NOT_TRACK est défini : rien n’est envoyé tant qu’il n’est pas retiré.",
   "settings.countOn": "Comptage activé : un ping par semaine",
