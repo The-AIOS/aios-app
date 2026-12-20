@@ -930,6 +930,10 @@ async function runSendOnce(
   const rawDeliver = deliverText;
   let stampDropLogged = false;   // said once per send, not on every pass of a hold
   let replaceRefusalLogged = false;   // #266: said once per send
+  /* #407: what a taken batch types, built once. Its parts are archived the moment it is taken, so
+     a later pass of this loop (a hold on an open draft, on background subagents) finds none of
+     them held and must not fall back to this request's own prompt. */
+  let batchTaken: string | undefined;
   /* When this request FIRST queued (not when this surface claimed it) — the queue order,
      the age stamp and the 24 h ceiling all read it, so an adopted hold keeps its place. */
   let queuedAt = claimedAt;
@@ -1109,7 +1113,8 @@ async function runSendOnce(
          request's own file (`_batch`), so a dead letter for it carries every part, then archived as
          `.batched`. A batch is spilled to a payload file like any long prompt. */
       const heldNow = heldSends();
-      const batchKeys = batchSameDeliver(batchFor(me, heldNow), heldNow, req.deliver);   // #349: one turn per run of the same `deliver`
+      /* #349: one turn per run of the same `deliver`. #407: one batch per carrier; newer sends wait their turn. */
+      const batchKeys = batchTaken === undefined ? batchSameDeliver(batchFor(me, heldNow), heldNow, req.deliver) : [];
       /* A carried part that replaces a held send never runs its own turn: retire what it replaces here, first. */
       for (const r of batchRetires(heldNow.filter((h) => batchKeys.includes(h.key)), heldNow)) {
         archiveSuperseded(path.join(path.dirname(heldPath), r.old.key), r.by);
@@ -1127,7 +1132,10 @@ async function runSendOnce(
           spills.written.push(spilled); curSpill = spilled;
           deliverText = pointerText(spilled);
         } else { deliverText = combined; curSpill = ''; }
+        batchTaken = deliverText;
         log(`send → '${req.name}' carries ${batch.length} newer message(s) from '${req.from}' in one prompt: ${batch.map((b) => b.key).join(', ')}`);
+      } else if (batchTaken !== undefined) {
+        deliverText = batchTaken;   // #407: held after the batch was taken; the same text, every part
       } else {
         /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
            message past the limit is left off (and said), so what is typed is what was measured. */

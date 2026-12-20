@@ -40,6 +40,6 @@ test('#349 wiring: held sends carry their deliver, and the fulfiller cuts the ba
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   const held = bus.slice(bus.indexOf('function heldSends()'), bus.indexOf('export function heldSendCount('));
   assert.match(held, /\.\.\.\(b\.deliver === DELIVER_WHEN_TURN_IDLE \? \{ deliver: DELIVER_WHEN_TURN_IDLE \} : \{\}\)/, 'only the one known value, never a raw string');
-  assert.match(bus, /const batchKeys = batchSameDeliver\(batchFor\(me, heldNow\), heldNow, req\.deliver\);/);
+  assert.match(bus, /const batchKeys = batchTaken === undefined \? batchSameDeliver\(batchFor\(me, heldNow\), heldNow, req\.deliver\) : \[\];/);
   assert.equal((bus.match(/batchFor\(/g) || []).length, 1, 'no other batch is taken without the cut');
 });
