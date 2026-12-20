@@ -5,10 +5,10 @@
  * The files and the timer are main's (src/main/installCount.ts).
  *
  * What the contract fixes, and this file follows:
- *   - On by default: with no record on this machine, the App makes an install secret, 32 random bytes, kept only here and
- *     never sent, unless DO_NOT_TRACK=1. No ping goes until the operator has interacted with the notice here (the
- *     notice-ack marker). Turning it off deletes the secret
- *     and leaves an off record, so the default never turns it back on; on again makes a new secret, unrelated to the old.
+ *   - Off unless the operator chooses it (0.21.0, opt-in): nothing is stored before that click. "Count this install" makes
+ *     the install secret, 32 random bytes, kept only here and never sent, with the notice-ack marker; "Don't count", or
+ *     closing the question, writes nothing. DO_NOT_TRACK=1 only means the App does not ask. Turning it off deletes the
+ *     secret and leaves an off record; on again makes a new secret, unrelated to the old.
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
  *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
@@ -108,15 +108,15 @@ export interface CountState {
   /** A retry waiting: the week it is for and when it may go. */
   retryWeek?: string;
   retryAt?: number;
-  /** The notice-ack marker: the operator interacted with the notice on this machine (kept counting on, dismissed the notice,
-   *  or used the switch). A notice merely displayed, in a hidden window or anywhere, does not set it. No ping goes before it. */
+  /** The notice-ack marker: the operator chose to count on this machine ("Count this install", or the switch), written with
+   *  the secret. A question merely displayed, closed, or answered "Don't count" writes nothing. No ping goes before it. */
   noticeAck?: boolean;
 }
 
 /** What the file says: never decided (no file), turned off by the operator (an off record: no secret, no id), or on. */
 export type CountFile = { kind: 'unset' } | { kind: 'off' } | { kind: 'on'; state: CountState };
 
-/** The off record: the operator's choice, kept so the default never turns counting back on. It holds no secret. */
+/** The off record: what turning counting off leaves. It holds no secret and no id. */
 export const OFF_RECORD = { off: true } as const;
 
 export function readCountFile(file: string): CountFile {
@@ -127,8 +127,8 @@ export function readCountFile(file: string): CountFile {
     if (s && s.off === true) return { kind: 'off' };
     if (s && isInstallSecret(s.secret)) return { kind: 'on', state: s };
   } catch { /* unreadable */ }
-  /* Present but unreadable is NOT unset: reading it as unset would make a new secret, which could turn counting on over a
-     file that was an off record. It reads as off, and the operator's switch writes a valid one. */
+  /* Present but unreadable is NOT unset: reading it as unset would ask again over a file that may have been an off record. It
+     reads as off, and the operator's switch writes a valid one. */
   return { kind: 'off' };
 }
 
@@ -164,12 +164,12 @@ export function shellDoNotTrack(outputs: Array<string | null>): boolean {
   return outputs.some((o) => [...String(o ?? '').matchAll(/@@DNT=([^@\n]*)@@/g)].some((m) => m[1].trim() === '1'));
 }
 
-/** Whether the shell needs asking at all: only while its answer can change something, a record not decided yet (unset) or a
- *  default-on record the operator has not answered. An off record, an answered one, or DO_NOT_TRACK=1 already in the App's
- *  environment needs no login shells started (review). */
+/** Whether the shell needs asking at all: only while its answer decides something, whether to ask an operator who has not
+ *  chosen yet (unset). An off record, a record that is on, or DO_NOT_TRACK=1 already in the App's environment needs no login
+ *  shells started (review). */
 export function needsDntProbe(f: CountFile, env: NodeJS.ProcessEnv): boolean {
   if (doNotTrack(env)) return false;
-  return f.kind === 'unset' || (f.kind === 'on' && f.state.noticeAck !== true);
+  return f.kind === 'unset';
 }
 
 /** The environment the default reads: the App's own, with DO_NOT_TRACK=1 when the operator's shell exports it. A Dock or
@@ -178,18 +178,20 @@ export function countEnv(env: NodeJS.ProcessEnv, shellDnt: boolean): NodeJS.Proc
   return shellDnt && !doNotTrack(env) ? { ...env, DO_NOT_TRACK: '1' } : env;
 }
 
+/** Whether to ask "Count this install?": only an operator who has not chosen (no record), and never under DO_NOT_TRACK=1. */
+export function countAsk(f: CountFile, env: NodeJS.ProcessEnv): boolean {
+  return f.kind === 'unset' && !doNotTrack(env);
+}
+
 /**
- * On by default: with no record (a new install, or one updating to the version that counts), a new secret, without the
- * notice-ack marker. With DO_NOT_TRACK=1 the default is off: no secret is made and nothing is written, so the default
- * applies again only if that is unset; a default-on record the operator has not answered yet is withdrawn. An off record, or anything present but unreadable, is left as it is. Returns what the
- * file now says.
+ * Opt-in: nothing is made here, whatever the file says. A record that is on without the operator's click (no notice-ack
+ * marker: left by a build that counted by default) was not chosen, so it is withdrawn, secret and all, back to unset. An
+ * off record, a record the operator chose, or anything present but unreadable is left as it is. Returns what the file now
+ * says.
  */
-export function ensureCountDefault(file: string, env: NodeJS.ProcessEnv = process.env, rand: (n: number) => Buffer = crypto.randomBytes): CountFile {
+export function ensureCountDefault(file: string): CountFile {
   const f = readCountFile(file);
-  if (f.kind === 'unset' && !doNotTrack(env)) writeCountState({ secret: newInstallSecret(rand) }, file);
-  /* DO_NOT_TRACK=1 seen after the default turned counting on, before the operator answered the notice (review): the default
-     is withdrawn, secret and all, back to unset. An operator's own answer (the marker) is never overruled. */
-  if (f.kind === 'on' && f.state.noticeAck !== true && doNotTrack(env)) fs.rmSync(file, { force: true });
+  if (f.kind === 'on' && f.state.noticeAck !== true) fs.rmSync(file, { force: true });
   return readCountFile(file);
 }
 

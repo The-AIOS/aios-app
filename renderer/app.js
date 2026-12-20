@@ -3920,10 +3920,7 @@ async function tgChipMenu(gid, z) {
   } else if (pick === 'close') {
     /* Each member through the SAME close a tab's × uses, so a live session still gets its
        capture-or-end picker. One at a time: those pickers are modal. */
-    /* #366: closing a whole group is not an answer to the count's notice (review): its tab closes without the notice-ack
-       marker and opens again at the next launch. Only its own tab's × is a dismissal. */
-    closingGroup = true;
-    try { for (const id of tgMembers(gid)) await requestClosePane(id); } finally { closingGroup = false; }
+    for (const id of tgMembers(gid)) await requestClosePane(id);
   }
 }
 
@@ -5424,14 +5421,9 @@ function submitToPty(id, text, stillWaiting, opts) {
        never meet a modal, because there is no hand there to answer it.
    It asks; it does not capture. Wrapping the session up first is what the RUNNING row's
    close and kill actions already offer. */
-/** True while a whole tab group closes (tgChipMenu): requestClosePane then closes the count's notice without answering it. */
-let closingGroup = false;
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
-  /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
-     hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
-  if (p.kind === 'view' && p.path === '::count' && !closingGroup) await window.glassShell.countAck().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -14050,17 +14042,19 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
-/* ── #366: the install count's notice ────────────────────────────────────────────────────────────
-   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
-   after an update. The first ping waits for the notice-ack marker, which only the operator's interaction sets: Keep counting
-   on, Turn counting off, or closing the notice tab by hand (requestClosePane). Showing it sets nothing, so a notice in a
-   hidden window, or one never looked at, lets nothing go. */
+/* ── #366: the install count's question ──────────────────────────────────────────────────────────
+   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the question asked
+   once after an update. Opt-in: counting is off until the operator clicks "Count this install", which alone makes the secret.
+   "Don't count", closing the tab, or never looking at it writes nothing to the count; the App only remembers on this
+   machine that it asked (countAsked), so it does not ask at every launch. */
 function countDisclosure(parent, cls) {
   const list = el('ul', cls + ' count-fields');
   for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
   parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
-/** The disclosure, the state, and the two answers. `after` runs once the operator has answered (the notice tab closes). */
+/** The disclosure, then the two answers, side by side and alike: neither is the default. "Count this install" is the only
+ *  click that turns counting on; "Don't count" on an install that is not counting writes nothing. `after` runs once the
+ *  operator has answered (the question's tab closes). */
 async function countNoticeBody(parent, cls, after) {
   countDisclosure(parent, cls);
   const acts = el('div', 'step-acts');
@@ -14068,16 +14062,18 @@ async function countNoticeBody(parent, cls, after) {
   parent.append(state, acts);
   const paint = (st) => {
     acts.textContent = '';
-    state.textContent = !(st && st.on) ? t('count.isOff') : st.acked ? t('count.isOn') : t('count.askKeep');
-    if (!(st && st.on)) return;
-    if (!st.acked) {
-      const keep = el('button', 'vbtn primary', t('count.keepOn'));
-      keep.addEventListener('click', async () => { paint(await window.glassShell.countAck().catch(() => null)); if (after) after(); });
-      acts.appendChild(keep);
-    }
-    const off = el('button', 'vbtn', t('count.turnOff'));
-    off.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); });
-    acts.appendChild(off);
+    const on = !!(st && st.on);
+    state.textContent = on ? t('count.isOn') : '';
+    const yes = el('button', 'vbtn', t('count.yes'));
+    yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
+    const no = el('button', 'vbtn', t('count.no'));
+    no.addEventListener('click', async () => {
+      if (on) paint(await window.glassShell.countSet(false).catch(() => null));
+      else state.textContent = t('count.isOff');
+      if (after) after();
+    });
+    if (!on) acts.appendChild(yes);
+    acts.appendChild(no);
   };
   paint(await window.glassShell.countStatus().catch(() => null));
 }
@@ -14092,12 +14088,17 @@ function openCountNoticeTab() {
     await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
   });
 }
-/** After updating into counting: an install that already had a profile, counting on, no notice-ack marker yet. A first-ever
- *  launch is told on Next steps instead, at the end of setup. Until the operator answers, it opens again at the next launch. */
+/** Asked once on this machine, after updating into 0.21.0: an install that already had a profile, no choice recorded, and no
+ *  DO_NOT_TRACK (status().ask). A first-ever launch is asked on Next steps instead, at the end of setup. The App remembers
+ *  only that it asked, in this machine's localStorage like whatsNewSeen; closing the tab is a "no" and is not asked again. */
+function markCountAsked() { try { localStorage.setItem('countAsked', '1'); } catch { /* private mode: asked again next launch */ } }
 async function maybeShowCountNotice() {
   if (PROFILE_WAS_EMPTY) return;
+  try { if (localStorage.getItem('countAsked')) return; } catch { return; }
   const st = await window.glassShell.countStatus().catch(() => null);
-  if (st && st.on && !st.acked) openCountNoticeTab();
+  if (!(st && st.ask)) return;
+  markCountAsked();
+  openCountNoticeTab();
 }
 
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
@@ -14185,9 +14186,10 @@ function openNextStepsTab() {
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
 
-    /* #366: the install count is on by default, and a new install is told here, at the end of setup: what is sent, and one
-       click to turn it off. Until this (or the notice after an update) has been shown, no ping goes. */
-    const count = section('', t('nextSteps.countTitle'), t('nextSteps.countBody'));
+    /* #366: the install count is off unless the operator chooses it, and a new install is asked here, at the end of setup:
+       what would be sent, and the two answers. Asked here, so it is not asked again after the next launch. */
+    const count = section('', t('nextSteps.countTitle'), t('count.lead'));
+    markCountAsked();
     countNoticeBody(count, 'ns-b');
 
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
@@ -14987,8 +14989,8 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. On by default; the disclosure names every field, written from the count's privacy contract
-       (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
+    /* #366: the install count. Off unless the operator turns it on; the disclosure names every field, written from the count's
+       privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
