@@ -3920,10 +3920,7 @@ async function tgChipMenu(gid, z) {
   } else if (pick === 'close') {
     /* Each member through the SAME close a tab's × uses, so a live session still gets its
        capture-or-end picker. One at a time: those pickers are modal. */
-    /* #366: closing a whole group is not an answer to the count's notice (review): its tab closes without the notice-ack
-       marker and opens again at the next launch. Only its own tab's × is a dismissal. */
-    closingGroup = true;
-    try { for (const id of tgMembers(gid)) await requestClosePane(id); } finally { closingGroup = false; }
+    for (const id of tgMembers(gid)) await requestClosePane(id);
   }
 }
 
@@ -5424,14 +5421,13 @@ function submitToPty(id, text, stillWaiting, opts) {
        never meet a modal, because there is no hand there to answer it.
    It asks; it does not capture. Wrapping the session up first is what the RUNNING row's
    close and kill actions already offer. */
-/** True while a whole tab group closes (tgChipMenu): requestClosePane then closes the count's notice without answering it. */
-let closingGroup = false;
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
-  /* #366: the operator closing the count's notice by hand dismisses it, which is an answer: the notice-ack marker. Only this
-     hand path; a programmatic close (restore, the bus, Keep counting on's own close) never sets it. */
-  if (p.kind === 'view' && p.path === '::count' && !closingGroup) await window.glassShell.countAck().catch(() => null);
+  /* #366: closing the count's question by hand, its own tab or Next steps while it asks, is closing it without a choice: the
+     asked record (main writes it only while the App would ask). A programmatic close (a choice's own close, a restore, the
+     bus) goes to closePane and writes nothing, so a question never seen is asked again. */
+  if (p.kind === 'view' && (p.path === '::count' || p.path === '::nextsteps')) await window.glassShell.countClosed().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -9268,7 +9264,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'chat'], [2, 'inbox'], [3, 'file'], [4, 'layout'], [5, 'stack']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.20.1: Chat view sends again, then 0.20.0's four, since most operators reach 0.20.0 through this update: nothing lost on the bus, a session shows a file, the window comes back, one set of rules with Glass)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, the defense level)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9361,7 +9357,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -14050,34 +14046,45 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
-/* ── #366: the install count's notice ────────────────────────────────────────────────────────────
-   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the one-time notice
-   after an update. The first ping waits for the notice-ack marker, which only the operator's interaction sets: Keep counting
-   on, Turn counting off, or closing the notice tab by hand (requestClosePane). Showing it sets nothing, so a notice in a
-   hidden window, or one never looked at, lets nothing go. */
+/* ── #366: the install count's question ──────────────────────────────────────────────────────────
+   Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
+   install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
+   "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
+   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field.
+   DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
+const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
+function countSentLink(parent) {
+  const a = el('button', 'maskhintlink', t('count.sent'));
+  a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
+  parent.appendChild(a);
+  return a;
+}
 function countDisclosure(parent, cls) {
+  parent.appendChild(el('div', cls, t('settings.countFieldsLead')));
   const list = el('ul', cls + ' count-fields');
   for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
   parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
-/** The disclosure, the state, and the two answers. `after` runs once the operator has answered (the notice tab closes). */
+/** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
+ *  the operator has chosen (the question's tab closes). */
 async function countNoticeBody(parent, cls, after) {
-  countDisclosure(parent, cls);
+  const link = el('div', cls);
+  countSentLink(link);
   const acts = el('div', 'step-acts');
   const state = el('div', cls);
-  parent.append(state, acts);
+  parent.append(link, state, acts);
   const paint = (st) => {
     acts.textContent = '';
-    state.textContent = !(st && st.on) ? t('count.isOff') : st.acked ? t('count.isOn') : t('count.askKeep');
-    if (!(st && st.on)) return;
-    if (!st.acked) {
-      const keep = el('button', 'vbtn primary', t('count.keepOn'));
-      keep.addEventListener('click', async () => { paint(await window.glassShell.countAck().catch(() => null)); if (after) after(); });
-      acts.appendChild(keep);
-    }
-    const off = el('button', 'vbtn', t('count.turnOff'));
-    off.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); });
-    acts.appendChild(off);
+    const on = !!(st && st.on), ask = !!(st && st.ask), dnt = !!(st && st.dnt);
+    state.textContent = dnt ? t('settings.countDntSet') : on ? t('count.isOn') : ask ? '' : t('count.isOff');
+    if (!on && !ask) return;
+    const yes = el('button', 'vbtn', t('count.yes'));
+    yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
+    const no = el('button', 'vbtn', t('count.no'));
+    no.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); if (after) after(); });
+    if (!on) acts.appendChild(yes);
+    acts.appendChild(no);
   };
   paint(await window.glassShell.countStatus().catch(() => null));
 }
@@ -14092,12 +14099,12 @@ function openCountNoticeTab() {
     await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
   });
 }
-/** After updating into counting: an install that already had a profile, counting on, no notice-ack marker yet. A first-ever
- *  launch is told on Next steps instead, at the end of setup. Until the operator answers, it opens again at the next launch. */
+/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+ *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup. */
 async function maybeShowCountNotice() {
   if (PROFILE_WAS_EMPTY) return;
   const st = await window.glassShell.countStatus().catch(() => null);
-  if (st && st.on && !st.acked) openCountNoticeTab();
+  if (st && st.ask) openCountNoticeTab();
 }
 
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
@@ -14185,9 +14192,9 @@ function openNextStepsTab() {
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
 
-    /* #366: the install count is on by default, and a new install is told here, at the end of setup: what is sent, and one
-       click to turn it off. Until this (or the notice after an update) has been shown, no ping goes. */
-    const count = section('', t('nextSteps.countTitle'), t('nextSteps.countBody'));
+    /* #366: counting is off until the operator turns it on, and a new install is asked here, at the end of setup, with the
+       same words as the question's own tab. Closing this page by hand while it asks is closing the question. */
+    const count = section('', t('nextSteps.countTitle'), t('count.lead'));
     countNoticeBody(count, 'ns-b');
 
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
@@ -14987,19 +14994,30 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. On by default; the disclosure names every field, written from the count's privacy contract
-       (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
+    /* #366: the install count. Off until the operator turns it on; the question's line and "What's sent" link, then every
+       field, written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
-    cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
+    const cnStatus = await window.glassShell.countStatus().catch(() => null);
+    cnToggle.checked = !!(cnStatus && cnStatus.on);
+    /* DO_NOT_TRACK=1 keeps counting off, even after a yes: the switch cannot turn it on while it is set (main refuses too),
+       and still turns it off. */
+    cnToggle.disabled = !!(cnStatus && cnStatus.dnt && !cnStatus.on);
     cnToggle.addEventListener('change', async () => {
       const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
       cnToggle.checked = !!(st && st.on);
+      cnToggle.disabled = !!(st && st.dnt && !st.on);
       toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
     const cnLabel = cnRow.querySelector('.tlabel');
-    if (cnLabel) { countDisclosure(cnLabel, 'thint'); cnLabel.appendChild(el('div', 'thint', t('settings.countDnt'))); }
+    if (cnLabel) {
+      countSentLink(cnLabel.appendChild(el('div', 'thint')));
+      /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
+      if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
+      countDisclosure(cnLabel, 'thint');
+      cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')));
+    }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
