@@ -9,7 +9,8 @@
  *     bytes kept only here and never sent, with the notice-ack marker. "Don't count", or turning it off, leaves the plain
  *     off record and is not asked again. Closing the question leaves a plain asked record with the App's version: asked
  *     once more after the next update at most. A question never answered or closed leaves nothing, and is asked again.
- *     DO_NOT_TRACK=1 only decides whether the question is shown; the operator's own choice always stands.
+ *     DO_NOT_TRACK=1 is a limit that keeps counting off, even after a yes: no question, no ping and no new secret while it
+ *     is set; a yes already given is kept, and the pings resume when it is lifted (COUNT-PRIVACY.md § 1).
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
  *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
@@ -173,12 +174,11 @@ export function shellDoNotTrack(outputs: Array<string | null>): boolean {
   return outputs.some((o) => [...String(o ?? '').matchAll(/@@DNT=([^@\n]*)@@/g)].some((m) => m[1].trim() === '1'));
 }
 
-/** Whether the shell needs asking at all: only while its answer decides something, whether the question is shown and
- *  whether the switch, off, says the signal is set. A record that is on (the operator's choice stands), or DO_NOT_TRACK=1
- *  already in the App's environment, needs no login shells started (review). */
-export function needsDntProbe(f: CountFile, env: NodeJS.ProcessEnv): boolean {
-  if (doNotTrack(env)) return false;
-  return f.kind !== 'on';
+/** Whether the shell needs asking at all. DO_NOT_TRACK is a limit on every record (it hides the question, holds the pings
+ *  of a yes, and is shown beside the switch), so only DO_NOT_TRACK=1 already in the App's environment spares the login
+ *  shells. */
+export function needsDntProbe(env: NodeJS.ProcessEnv): boolean {
+  return !doNotTrack(env);
 }
 
 /** The environment the default reads: the App's own, with DO_NOT_TRACK=1 when the operator's shell exports it. A Dock or
@@ -215,12 +215,13 @@ export function ensureCountDefault(file: string): CountFile {
 }
 
 /**
- * What to do now. `null` state = counting is off: nothing. Before the notice-ack marker exists on this machine: nothing. A week
- * already settled: nothing. A retry for this week whose time
- * has not come: wait until then. A retry left from a week that has ended is dropped, never sent.
+ * What to do now. `null` state = counting is off: nothing. Before the notice-ack marker exists on this machine: nothing. While a
+ * limit holds (`limited`: DO_NOT_TRACK=1): nothing, and the state is kept, so the pings resume when it is lifted. A week
+ * already settled: nothing. A retry for this week whose time has not come: wait until then. A retry left from a week that has
+ * ended is dropped, never sent.
  */
-export function nextStep(state: CountState | null, now: number): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
-  if (!state || !isInstallSecret(state.secret) || state.noticeAck !== true) return { act: 'none' };
+export function nextStep(state: CountState | null, now: number, limited = false): { act: 'none' } | { act: 'send'; week: string } | { act: 'wait'; until: number; week: string } {
+  if (!state || !isInstallSecret(state.secret) || state.noticeAck !== true || limited) return { act: 'none' };
   const week = isoWeekUTC(new Date(now));
   if (state.settled === week) return { act: 'none' };
   if (state.retryWeek === week && typeof state.retryAt === 'number' && state.retryAt > now) return { act: 'wait', until: state.retryAt, week };

@@ -6,7 +6,7 @@
  *     nothing is written at launch. "Count this install" (or the switch) makes the secret; "Don't count" (or the switch off)
  *     writes the off record, so the secret is gone and nothing is sent; closing the question by hand writes the asked record.
  *   - When: a check shortly after launch, every hour while the App runs, and when the operator turns it on. Nothing goes
- *     before the notice-ack marker; a week already settled sends nothing; a retry waits for its time.
+ *     before the notice-ack marker, or while DO_NOT_TRACK=1 is set; a week already settled sends nothing; a retry waits.
  *   - The request: Node's own https, so none of Chromium's headers go out. Exactly the headers in pingHeaders.
  */
 import { app } from 'electron';
@@ -34,7 +34,7 @@ export async function checkNow(now: () => number = Date.now, send: (body: string
   if (inFlight) return;
   await settle();
   const state = readState();
-  const step = nextStep(state, now());
+  const step = nextStep(state, now(), limited());   // DO_NOT_TRACK=1: no ping, the yes kept
   if (step.act === 'none' || !state) return;
   if (step.act === 'wait') {
     if (waitTimer) clearTimeout(waitTimer);
@@ -75,6 +75,7 @@ export function status(): CountStatus {
  *  again. */
 export function setEnabled(on: boolean): CountStatus {
   if (on) {
+    if (limited()) return status();   // DO_NOT_TRACK=1: no new secret while it is set
     if (!readState()) writeState({ secret: newInstallSecret(), noticeAck: true });
     void checkNow();
   } else {
@@ -103,7 +104,7 @@ export function ensureDefault(file: string = stateFile()): void { ensureCountDef
  */
 function probeShellDnt(): Promise<boolean> {
   if (process.platform === 'win32') return Promise.resolve(false);
-  if (!needsDntProbe(readCountFile(stateFile()), process.env)) return Promise.resolve(false);   // nothing it could change (review)
+  if (!needsDntProbe(process.env)) return Promise.resolve(false);   // already known from the App's own environment
   const shells = [...new Set([probeShell(), process.env.SHELL].filter((s): s is string => !!s && /\/(bash|zsh)$/.test(s)))];
   return Promise.all(shells.map((sh) => new Promise<string | null>((res) => {
     /* SIGKILL at the timeout: an interactive zsh ignores SIGTERM, Node's default, so a profile that blocks would outlive it
@@ -118,6 +119,8 @@ function probeShellDnt(): Promise<boolean> {
    for it, so nothing reads a record that has not been settled yet, and the question is not asked under a shell's DO_NOT_TRACK. */
 let settled: Promise<void> | null = null;
 let shellDnt = false;
+/** DO_NOT_TRACK=1, from the App's environment or a login shell: the limit that keeps counting off, even after a yes. */
+function limited(): boolean { return doNotTrack(countEnv(process.env, shellDnt)); }
 function settle(): Promise<void> {
   if (!settled) {
     settled = probeShellDnt().catch(() => false).then((dnt) => {

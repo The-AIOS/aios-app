@@ -14051,7 +14051,8 @@ async function planMyDay() {
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
    closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field. */
+   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field.
+   DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
   const a = el('button', 'maskhintlink', t('count.sent'));
@@ -14075,8 +14076,8 @@ async function countNoticeBody(parent, cls, after) {
   parent.append(link, state, acts);
   const paint = (st) => {
     acts.textContent = '';
-    const on = !!(st && st.on), ask = !!(st && st.ask);
-    state.textContent = on ? t('count.isOn') : ask ? '' : t('count.isOff');
+    const on = !!(st && st.on), ask = !!(st && st.ask), dnt = !!(st && st.dnt);
+    state.textContent = dnt ? t('settings.countDntSet') : on ? t('count.isOn') : ask ? '' : t('count.isOff');
     if (!on && !ask) return;
     const yes = el('button', 'vbtn', t('count.yes'));
     yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
@@ -14999,16 +15000,20 @@ function openSettingsTab() {
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     const cnStatus = await window.glassShell.countStatus().catch(() => null);
     cnToggle.checked = !!(cnStatus && cnStatus.on);
+    /* DO_NOT_TRACK=1 keeps counting off, even after a yes: the switch cannot turn it on while it is set (main refuses too),
+       and still turns it off. */
+    cnToggle.disabled = !!(cnStatus && cnStatus.dnt && !cnStatus.on);
     cnToggle.addEventListener('change', async () => {
       const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
       cnToggle.checked = !!(st && st.on);
+      cnToggle.disabled = !!(st && st.dnt && !st.on);
       toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
     const cnLabel = cnRow.querySelector('.tlabel');
     if (cnLabel) {
       countSentLink(cnLabel.appendChild(el('div', 'thint')));
-      /* While DO_NOT_TRACK=1 is set the App does not ask, and the switch says so: turning it on still counts (§ 1). */
+      /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
       if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
       countDisclosure(cnLabel, 'thint');
       cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')));
