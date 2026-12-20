@@ -3,8 +3,8 @@
  * holds the state, asks the rules what to do, and sends.
  *
  *   - State: `install-count.json` in the App's userData (never the vault), owner-only. With no file, counting is off and
- *     nothing is written: the file is made only when the operator chooses to count ("Count this install", or the switch).
- *     Turning counting off replaces it with the off record: the secret is gone and nothing is sent.
+ *     nothing is written at launch. "Count this install" (or the switch) makes the secret; "Don't count" (or the switch off)
+ *     writes the off record, so the secret is gone and nothing is sent; closing the question by hand writes the asked record.
  *   - When: a check shortly after launch, every hour while the App runs, and when the operator turns it on. Nothing goes
  *     before the notice-ack marker; a week already settled sends nothing; a retry waits for its time.
  *   - The request: Node's own https, so none of Chromium's headers go out. Exactly the headers in pingHeaders.
@@ -12,7 +12,7 @@
 import { app } from 'electron';
 import * as path from 'path';
 import { execFile } from 'child_process';
-import { DNT_PROBE, OFF_RECORD, afterPing, countAsk, countEnv, ensureCountDefault, needsDntProbe, readCountFile, shellDoNotTrack, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
+import { DNT_PROBE, OFF_RECORD, afterClose, afterPing, countAsk, countEnv, doNotTrack, ensureCountDefault, needsDntProbe, readCountFile, shellDoNotTrack, newInstallSecret, nextStep, pingFields, readCountState, sendPing, writeCountState, type CountState } from '../core/installCount';
 import { installedFramework } from './frameworkPair';
 import { probeShell } from './aios';
 
@@ -57,19 +57,23 @@ export async function checkNow(now: () => number = Date.now, send: (body: string
   if (armRetry) void checkNow(now, send);   // the retry's wait, armed once the pass is over
 }
 
-export async function statusSettled(): Promise<{ on: boolean; ask: boolean }> { await settle(); return status(); }
-export async function setEnabledSettled(on: boolean): Promise<{ on: boolean; ask: boolean }> { await settle(); return setEnabled(on); }
+export type CountStatus = { on: boolean; ask: boolean; dnt: boolean };
+export async function statusSettled(): Promise<CountStatus> { await settle(); return status(); }
+export async function setEnabledSettled(on: boolean): Promise<CountStatus> { await settle(); return setEnabled(on); }
+export async function closedSettled(): Promise<CountStatus> { await settle(); return closed(); }
 
-/** On: counting is on. Ask: no choice is recorded and DO_NOT_TRACK is not set, so the App may ask "Count this install?". */
-export function status(): { on: boolean; ask: boolean } {
+/** On: counting is on. Ask: the App may ask "Count this install?" now. Dnt: DO_NOT_TRACK=1 is set (the App's environment
+ *  or the login shell), so the switch says so. */
+export function status(): CountStatus {
   const f = readCountFile(stateFile());
-  return { on: f.kind === 'on', ask: countAsk(f, countEnv(process.env, shellDnt)) };
+  const env = countEnv(process.env, shellDnt);
+  return { on: f.kind === 'on', ask: countAsk(f, env, app.getVersion()), dnt: doNotTrack(env) };
 }
 
 /** The operator's choice, and the only writer of a secret. On ("Count this install", or the switch): a new secret with the
- *  marker, then a check. Off: the secret is replaced by the off record, and nothing is sent. "Don't count" on an install that
- *  never counted does not come here: it writes nothing. */
-export function setEnabled(on: boolean): { on: boolean; ask: boolean } {
+ *  marker, then a check. Off ("Don't count", or the switch): the off record, so nothing is sent and the App does not ask
+ *  again. */
+export function setEnabled(on: boolean): CountStatus {
   if (on) {
     if (!readState()) writeState({ secret: newInstallSecret(), noticeAck: true });
     void checkNow();
@@ -77,6 +81,14 @@ export function setEnabled(on: boolean): { on: boolean; ask: boolean } {
     if (waitTimer) { clearTimeout(waitTimer); waitTimer = undefined; }
     try { writeCountState(OFF_RECORD, stateFile()); } catch { /* reported by status() below */ }
   }
+  return status();
+}
+
+/** The operator closed the question by hand without choosing: the asked record with this version, so it is asked once more
+ *  after the next update at most. Only a question the App would show leaves one; otherwise nothing is written. */
+export function closed(): CountStatus {
+  const rec = afterClose(readCountFile(stateFile()), countEnv(process.env, shellDnt), app.getVersion());
+  if (rec) { try { writeCountState(rec, stateFile()); } catch { /* not written: asked again at the next launch */ } }
   return status();
 }
 

@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   COUNT_CONTRACT_SHA256, COUNT_URL, COUNT_USER_AGENT, RETRY_MAX_MS, RETRY_MIN_MS,
-  DNT_PROBE, OFF_RECORD, afterPing, countAsk, countEnv, needsDntProbe, countVersion, doNotTrack, ensureCountDefault, shellDoNotTrack, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
+  DNT_PROBE, OFF_RECORD, afterClose, afterPing, askedRecord, countAsk, countEnv, needsDntProbe, countVersion, doNotTrack, ensureCountDefault, shellDoNotTrack, readCountFile, readCountState, writeCountState, isoWeekUTC, newInstallSecret, nextStep, pingFields, pingOutcome, retryDelayMs, sendPing, weekEndsAt, weekId,
 } from '../core/installCount';
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -217,6 +217,13 @@ test('opt-in: nothing is made with no record; a record the default made is withd
     assert.deepEqual(fs.readdirSync(dir), [], 'secret and all');
     writeCountState({ secret: SECRET, noticeAck: true }, file);
     assert.deepEqual(ensureCountDefault(file), { kind: 'on', state: { secret: SECRET, noticeAck: true } }, 'the operator\'s choice is kept');
+    writeCountState(askedRecord('0.21.0', false), file);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.0"}', 'the asked record holds no secret and no id');
+    assert.deepEqual(ensureCountDefault(file), { kind: 'asked', version: '0.21.0', last: false }, 'kept');
+    writeCountState(askedRecord('0.21.1', true), file);
+    assert.deepEqual(readCountFile(file), { kind: 'asked', version: '0.21.1', last: true });
+    fs.writeFileSync(file, JSON.stringify({ asked: '0.21.0', id: 'x' }));
+    assert.deepEqual(readCountFile(file), { kind: 'off' }, 'an asked record carrying anything else is not one: it reads as off');
     writeCountState(OFF_RECORD, file);
     assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}', 'the off record holds no secret');
     assert.deepEqual(ensureCountDefault(file), { kind: 'off' }, 'off stays off');
@@ -230,14 +237,26 @@ test('opt-in: nothing is made with no record; a record the default made is withd
   assert.ok(!/newInstallSecret|writeCountState/.test(ensure), 'the launch path makes no secret and writes nothing');
 });
 
-test('asked only when no choice is recorded, and never under DO_NOT_TRACK=1', () => {
+test('when the question is shown: no record, or once more after an update when it was closed; never off, on, or under DO_NOT_TRACK=1', () => {
   assert.equal(doNotTrack({ DO_NOT_TRACK: '1' }), true);
   assert.equal(doNotTrack({ DO_NOT_TRACK: ' 1 ' }), true);
   for (const v of [undefined, '', '0', 'true', 'yes']) assert.equal(doNotTrack(v === undefined ? {} : { DO_NOT_TRACK: v }), false, String(v));
-  assert.equal(countAsk({ kind: 'unset' }, {}), true);
-  assert.equal(countAsk({ kind: 'unset' }, { DO_NOT_TRACK: '1' }), false, 'DO_NOT_TRACK=1: the App does not ask');
-  assert.equal(countAsk({ kind: 'off' }, {}), false, 'turned off: not asked again');
-  assert.equal(countAsk({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}), false, 'already counting');
+  const V = '0.21.0';
+  assert.equal(countAsk({ kind: 'unset' }, {}, V), true, 'never asked, or never answered nor closed');
+  assert.equal(countAsk({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, V), false, 'DO_NOT_TRACK=1: not shown');
+  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, {}, V), false, 'closed: not again in the same version');
+  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, {}, '0.21.1'), true, 'once more after the next update');
+  assert.equal(countAsk({ kind: 'asked', version: '0.21.1', last: true }, {}, '0.22.0'), false, 'then only Settings');
+  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, { DO_NOT_TRACK: '1' }, '0.21.1'), false);
+  assert.equal(countAsk({ kind: 'off' }, {}, V), false, '"Don\'t count": not asked again');
+  assert.equal(countAsk({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}, V), false, 'already counting');
+  // what closing leaves
+  assert.deepEqual(afterClose({ kind: 'unset' }, {}, V), { asked: V });
+  assert.deepEqual(afterClose({ kind: 'asked', version: V, last: false }, {}, '0.21.1'), { asked: '0.21.1', last: true }, 'the second close is the last');
+  assert.equal(afterClose({ kind: 'asked', version: V, last: false }, {}, V), null, 'a question the App would not show leaves nothing');
+  assert.equal(afterClose({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, V), null, 'under DO_NOT_TRACK=1, nothing is stored');
+  assert.equal(afterClose({ kind: 'off' }, {}, V), null);
+  assert.equal(afterClose({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}, V), null);
 });
 
 test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder launch does not inherit a shell export', () => {
@@ -252,14 +271,15 @@ test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder lau
   assert.match(svc, /cp\.stdin\?\.end\(\);/, 'stdin closed at once, so a profile that reads it cannot wait out the timeout');
   assert.match(svc, /if \(!needsDntProbe\(readCountFile\(stateFile\(\)\), process\.env\)\) return Promise\.resolve\(false\);/, 'no shells started when the answer cannot change anything');
   assert.equal(needsDntProbe({ kind: 'unset' }, {}), true, 'not chosen yet: the answer decides whether to ask');
+  assert.equal(needsDntProbe({ kind: 'asked', version: '0.21.0', last: false }, {}), true, 'closed once: it may be asked again');
   assert.equal(needsDntProbe({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}), false, 'chosen');
-  assert.equal(needsDntProbe({ kind: 'off' }, {}), false, 'off');
+  assert.equal(needsDntProbe({ kind: 'off' }, {}), true, 'off: the switch says whether the signal is set');
   assert.equal(needsDntProbe({ kind: 'unset' }, { DO_NOT_TRACK: '1' }), false, 'already known from the environment');
   assert.match(svc, /shellDnt = dnt;/, 'the question reads the shell\'s answer');
-  assert.match(svc, /return \{ on: f\.kind === 'on', ask: countAsk\(f, countEnv\(process\.env, shellDnt\)\) \};/);
+  assert.match(svc, /const env = countEnv\(process\.env, shellDnt\);\n\s+return \{ on: f\.kind === 'on', ask: countAsk\(f, env, app\.getVersion\(\)\), dnt: doNotTrack\(env\) \};/);
   assert.match(svc, /export async function checkNow[^{]*\{\n\s+if \(inFlight\) return;\n\s+await settle\(\);/, 'no ping before the default is settled');
   const main = read('src/main/main.ts');
-  for (const h of ["'count:status', () => installCount.statusSettled()", "'count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true)"]) assert.ok(main.includes(h), h);
+  for (const h of ["'count:status', () => installCount.statusSettled()", "'count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true)", "'count:closed', () => installCount.closedSettled()"]) assert.ok(main.includes(h), h);
   assert.ok(!main.includes("'count:ack'"), 'no answer other than the operator\'s choice reaches the count');
 });
 
@@ -274,7 +294,7 @@ test('the disclosure, in every locale, names every field the contract sends, the
   const fields = contractFields();
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
-    const text = ['count', 'countHint', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret', 'countDnt']
+    const text = ['count', 'countHint', 'countFieldsLead', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret', 'countDnt']
       .map((k) => { assert.ok(d['settings.' + k], `${loc} settings.${k}`); return d['settings.' + k]; }).join('\n');
     for (const f of fields) assert.match(text, new RegExp('(^|[^a-z_])' + f + '([^a-z_]|$)'), `${loc} names ${f}`);
     assert.ok(text.includes('count.the-aios.com'), `${loc} names the endpoint`);
@@ -282,9 +302,16 @@ test('the disclosure, in every locale, names every field the contract sends, the
   }
   const en = JSON.parse(read('src/i18n/locales/en.json')) as Record<string, string>;
   assert.match(en['settings.countSecret'], /twice that week/);
-  assert.match(en['settings.countHint'], /^Off unless you turn it on\./);
+  // the maintainer's words for the question (Sat 19 Dec), and legal's: Settings carries the same line beside its switch
+  const LINE = 'Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week.';
+  assert.equal(en['count.lead'], LINE + ' Change it anytime in Settings.');
+  assert.equal(en['settings.countHint'], LINE);
+  assert.equal(en['count.sent'], 'What\'s sent');
+  assert.equal(en['settings.countDntSet'], 'DO_NOT_TRACK is set on this machine; turning this on counts this install anyway.');
+  for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', 'whatsnew.h2', 'whatsnew.b2'])
+    assert.doesNotMatch(en[k], /\b(only|ever|never|anonymous|anonymously)\b/i, `${k}: says what happens, no reassurance`);
   assert.match(en['settings.countSecret'], /keeps counting off/);
-  assert.equal(en['settings.countDnt'], 'With DO_NOT_TRACK=1 the App does not ask; this switch still works. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
+  assert.equal(en['settings.countDnt'], 'With DO_NOT_TRACK=1 the App does not ask. It reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
   assert.equal(en['count.title'], 'Count this install?');
   assert.equal(en['count.yes'], 'Count this install');
   assert.equal(en['count.no'], 'Don\'t count');
@@ -295,47 +322,56 @@ test('the disclosure, in every locale, names every field the contract sends, the
   assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });
 
-test('the switch is in Settings; the question is on Next steps and once after an update; the two answers are alike; only "Count this install" turns it on', () => {
+test('the question: on Next steps and after an update, two answers alike; only "Count this install" turns it on; "Don\'t count" is off; a hand close is the asked record', () => {
   const app = read('renderer/app.js');
   const main = read('src/main/main.ts');
   const svc = read('src/main/installCount.ts');
   const pre = read('src/preload/preload.ts');
   const settings = /function openSettingsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.ok(settings.includes('window.glassShell.countSet(cnToggle.checked)'), 'the switch is in the Settings tab');
-  assert.ok(settings.includes("cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;"), 'the switch shows the record: off unless chosen');
-  assert.ok(settings.includes('countDisclosure(cnLabel'), 'Settings shows the disclosure');
+  assert.match(settings, /const cnStatus = await window\.glassShell\.countStatus\(\)\.catch\(\(\) => null\);\n\s+cnToggle\.checked = !!\(cnStatus && cnStatus\.on\);/, 'the switch shows the record: off unless chosen');
+  assert.match(settings, /const cnRow = row\(wrap, t\('settings\.count'\), cnToggle, t\('settings\.countHint'\)\);/, 'Settings carries the question\'s line beside its switch');
+  assert.match(settings, /countSentLink\(cnLabel\.appendChild\(el\('div', 'thint'\)\)\);/, 'and the What\'s sent link');
+  assert.match(settings, /if \(cnStatus && cnStatus\.dnt\) cnLabel\.appendChild\(el\('div', 'thint', t\('settings\.countDntSet'\)\)\);/, 'while DO_NOT_TRACK is set, the switch says so');
+  assert.ok(settings.includes('countDisclosure(cnLabel'), 'Settings lists every field');
   assert.ok(settings.includes("cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')))"), 'Settings says where DO_NOT_TRACK is read');
+  assert.match(app, /const COUNT_PRIVACY_URL = 'https:\/\/the-aios\.com\/privacy';/);
+  assert.match(app, /a\.addEventListener\('click', \(\) => void window\.glassShell\.openExternal\(COUNT_PRIVACY_URL\)\);/, 'What\'s sent opens the privacy page');
   const next = /function openNextStepsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
-  assert.match(next, /const count = section\('', t\('nextSteps\.countTitle'\), t\('count\.lead'\)\);\n\s+markCountAsked\(\);\n\s+countNoticeBody\(count, 'ns-b'\);/, 'a new install is asked on Next steps, with the same why');
+  assert.match(next, /const count = section\('', t\('nextSteps\.countTitle'\), t\('count\.lead'\)\);\n\s+countNoticeBody\(count, 'ns-b'\);/, 'a new install is asked on Next steps, in the same words');
+  const tab = /function openCountNoticeTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(tab, /el\('div', 'tbig', t\('count\.title'\)\)[\s\S]*el\('div', 'tsub', t\('count\.lead'\)\)/, 'the question, then its line');
   const body = /async function countNoticeBody\(parent, cls, after\) \{[\s\S]*?\n\}/.exec(app)![0];
-  assert.match(body, /countDisclosure\(parent, cls\);/, 'the question says what would be sent, before the answers');
-  assert.ok(body.indexOf('countDisclosure(') < body.indexOf('acts.appendChild('), 'the disclosure comes first');
+  assert.match(body, /countSentLink\(link\);/, 'the What\'s sent link with the answers');
   assert.match(body, /const yes = el\('button', 'vbtn', t\('count\.yes'\)\);/);
   assert.match(body, /const no = el\('button', 'vbtn', t\('count\.no'\)\);/, 'the two answers are the same kind of button');
   assert.ok(!body.includes('primary'), 'neither answer is the default');
   assert.match(body, /yes\.addEventListener\('click', async \(\) => \{ paint\(await window\.glassShell\.countSet\(true\)/, '"Count this install" turns it on');
-  assert.match(body, /no\.addEventListener\('click', async \(\) => \{\n\s+if \(on\) paint\(await window\.glassShell\.countSet\(false\)\.catch\(\(\) => null\)\);\n\s+else state\.textContent = t\('count\.isOff'\);/, '"Don\'t count" on an install that is not counting calls nothing');
-  // the question writes only on the operator's click: nothing on showing, closing, or a group close
-  assert.equal([...app.matchAll(/countSet\(/g)].length, 3, 'the Settings switch, "Count this install", and "Don\'t count" while counting; nothing else sets it');
-  assert.ok(!/countAck|::count/.test(/async function requestClosePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0]), 'closing the question by hand is a no, and writes nothing');
-  assert.ok(!app.includes('closingGroup'), 'no close path is an answer, so a group close needs no exception');
-  assert.ok(!/countSet|countAck/.test(/function openCountNoticeTab\(\) \{[\s\S]*?\n\}/.exec(app)![0].replace(/await countNoticeBody[^\n]*/, '')), 'opening the question sets nothing');
+  assert.match(body, /no\.addEventListener\('click', async \(\) => \{ paint\(await window\.glassShell\.countSet\(false\)/, '"Don\'t count" writes the off record');
+  assert.match(body, /if \(!on && !ask\) return;/, 'no answers offered when the App would not ask (DO_NOT_TRACK, or already answered)');
+  assert.equal([...app.matchAll(/countSet\(/g)].length, 3, 'the Settings switch and the two answers; nothing else sets it');
+  // closing by hand is the asked record; nothing else writes it
+  const close = /async function requestClosePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
+  assert.match(close, /if \(p\.kind === 'view' && \(p\.path === '::count' \|\| p\.path === '::nextsteps'\)\) await window\.glassShell\.countClosed\(\)/, 'closing the question by hand');
+  assert.equal([...app.matchAll(/countClosed\(/g)].length, 1, 'only the hand close writes the asked record');
+  assert.ok(!/countClosed|countSet/.test(/function closePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0]), 'a programmatic close writes nothing, so a question never seen is asked again');
+  assert.ok(!/countSet|countClosed/.test(tab.replace(/await countNoticeBody[^\n]*/, '')), 'opening the question writes nothing');
   const maybe = /async function maybeShowCountNotice\(\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.match(maybe, /if \(PROFILE_WAS_EMPTY\) return;/, 'a first-ever launch is asked on Next steps, not here');
-  assert.match(maybe, /try \{ if \(localStorage\.getItem\('countAsked'\)\) return; \} catch \{ return; \}/, 'asked once on this machine, not at every launch');
-  assert.match(maybe, /if \(!\(st && st\.ask\)\) return;\n\s+markCountAsked\(\);\n\s+openCountNoticeTab\(\);/, 'only with no choice recorded and no DO_NOT_TRACK');
-  assert.match(app, /function markCountAsked\(\) \{ try \{ localStorage\.setItem\('countAsked', '1'\); \}/, 'the App remembers only that it asked, in this machine\'s localStorage');
+  assert.match(maybe, /if \(st && st\.ask\) openCountNoticeTab\(\);/, 'only when the App would ask');
   assert.match(app, /try \{ await maybeShowWhatsNew\(\); \} finally \{ await maybeShowCountNotice\(\); \}/, 'after What\'s New');
   assert.match(main, /ipcMain\.handle\('count:set', \(_e, on: unknown\) => installCount\.setEnabledSettled\(on === true\)\);/);
   assert.match(main, /ipcMain\.handle\('count:status', \(\) => installCount\.statusSettled\(\)\);/);
-  assert.ok(!/countAck|count:ack/.test(pre), 'no acknowledgement path is left in the preload');
-  assert.match(pre, /countSet: \(on: boolean\): Promise<\{ on: boolean; ask: boolean \}> => ipcRenderer\.invoke\('count:set', on === true\)/);
-  // main: the secret is written only by the operator's choice, with the marker; off writes the off record
+  assert.match(main, /ipcMain\.handle\('count:closed', \(\) => installCount\.closedSettled\(\)\);/);
+  assert.ok(!/countAck|count:ack/.test(pre + main), 'no other answer path');
+  assert.match(pre, /countClosed: \(\): Promise<\{ on: boolean; ask: boolean; dnt: boolean \}> => ipcRenderer\.invoke\('count:closed'\)/);
+  // main: the secret is written only by the operator's choice, with the marker; off writes the off record; closing, the asked record
   assert.match(svc, /export function start\(\): void \{\n\s+if \(timer\) return;\n\s+void settle\(\);/, 'settled at start');
   assert.match(svc, /try \{ writeCountState\(OFF_RECORD, stateFile\(\)\); \}/);
   assert.match(svc, /if \(on\) \{\n\s+if \(!readState\(\)\) writeState\(\{ secret: newInstallSecret\(\), noticeAck: true \}\);/);
   assert.equal([...svc.matchAll(/newInstallSecret\(\)/g)].length, 1, 'one place makes a secret: the operator\'s choice');
   assert.equal([...svc.matchAll(/noticeAck: true/g)].length, 1, 'the marker is written with that secret, nowhere else');
+  assert.match(svc, /const rec = afterClose\(readCountFile\(stateFile\(\)\), countEnv\(process\.env, shellDnt\), app\.getVersion\(\)\);\n\s+if \(rec\)/, 'closing writes only what afterClose allows');
   assert.match(svc, /export function ensureDefault\(file: string = stateFile\(\)\): void \{ ensureCountDefault\(file\); \}/);
   // the state lives in userData, never the vault
   assert.match(svc, /path\.join\(app\.getPath\('userData'\), 'install-count\.json'\)/);
@@ -358,11 +394,11 @@ test('the switch is in Settings; the question is on Next steps and once after an
  * stubbed (it answers DO_NOT_TRACK as each case says, and no shell starts), and https/http stubbed so no request can leave
  * (every attempt is recorded and fails as a network error). A fresh load is a relaunch.
  */
-function loadMainCount(userData: string, shellDnt: string, attempts: string[]): typeof import('../main/installCount') {
+function loadMainCount(userData: string, shellDnt: string, attempts: string[], version: string): typeof import('../main/installCount') {
   const Module = require('module') as { _load(r: string, p: unknown, m: boolean): unknown };
   const noop = () => { /* stub */ };
   const electron = {
-    app: { isPackaged: false, getPath: (k: string) => (k === 'userData' ? userData : os.tmpdir()), getVersion: () => '0.21.0', on: noop, whenReady: () => Promise.resolve() },
+    app: { isPackaged: false, getPath: (k: string) => (k === 'userData' ? userData : os.tmpdir()), getVersion: () => version, on: noop, whenReady: () => Promise.resolve() },
     ipcMain: { on: noop, handle: noop, removeHandler: noop },
     BrowserWindow: { getAllWindows: () => [], fromWebContents: () => undefined },
     Notification: Object.assign(class { on() { return this; } show() { /* */ } }, { isSupported: () => false }),
@@ -393,7 +429,7 @@ function loadMainCount(userData: string, shellDnt: string, attempts: string[]): 
   } finally { Module._load = origLoad; }
 }
 
-test('LIVE: nothing is stored before the click; asking, "Don\'t count" and closing store nothing; the choice persists across a relaunch', { skip: process.platform === 'win32' }, async () => {
+test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not asked again; closing is asked once more after an update; the choice persists', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-main-'));
   const before = process.env.DO_NOT_TRACK;
   delete process.env.DO_NOT_TRACK;
@@ -401,40 +437,60 @@ test('LIVE: nothing is stored before the click; asking, "Don\'t count" and closi
   try {
     const file = path.join(dir, 'install-count.json');
     // a new install, or one updating into 0.21.0: the App settles, asks, and checks, and writes nothing
-    let m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: true }, 'off, and the question may be asked');
+    let m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false }, 'off, and the question may be asked');
     await m.checkNow(Date.now, async () => { attempts.push('send'); return 204; });
-    assert.deepEqual(fs.readdirSync(dir), [], 'no secret, no record, nothing in userData before the click');
+    assert.deepEqual(fs.readdirSync(dir), [], 'no secret, no record, nothing in userData before a choice');
     assert.deepEqual(attempts, [], 'nothing sent');
-    // "Don't count" and closing the question call nothing in main (the renderer test above), so a relaunch finds the same
-    m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: true });
-    assert.deepEqual(fs.readdirSync(dir), [], 'still nothing');
-    // a shell's DO_NOT_TRACK=1: not asked, and still nothing stored
-    m = loadMainCount(dir, '1', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: false });
+    // a question never answered nor closed (the App quit, a hidden window): a relaunch finds nothing and asks again
+    m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false });
     assert.deepEqual(fs.readdirSync(dir), []);
+    // a shell's DO_NOT_TRACK=1: not asked, closing stores nothing, and the switch says so
+    m = loadMainCount(dir, '1', attempts, '0.21.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: true });
+    assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: true });
+    assert.deepEqual(fs.readdirSync(dir), [], 'nothing stored under DO_NOT_TRACK');
+    // closed by hand: the asked record, not asked again in this version, asked once more after the next update, then never
+    m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.0"}');
+    m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: false }, 'same version: not again');
+    m = loadMainCount(dir, '', attempts, '0.21.1');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false }, 'the next update: once more');
+    assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.1","last":true}');
+    m = loadMainCount(dir, '', attempts, '0.22.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: false }, 'then only Settings');
     // "Count this install": the secret, with the marker, written only now
-    m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.setEnabledSettled(true), { on: true, ask: false });
+    assert.deepEqual(await m.setEnabledSettled(true), { on: true, ask: false, dnt: false });
     await new Promise((r) => setTimeout(r, 100));   // the check the choice starts (its request blocked here) is over before the relaunch
     const chosen = readCountState(file)!;
     assert.ok(chosen.noticeAck === true && /^[0-9a-f]{64}$/.test(chosen.secret), 'the secret and the marker');
-    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-    // the choice persists: a relaunch keeps the same secret and does not ask
-    m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: true, ask: false });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    // the choice persists: a relaunch keeps the same secret, does not ask, and a DO_NOT_TRACK set later changes nothing
+    m = loadMainCount(dir, '1', attempts, '0.22.0');
+    assert.deepEqual(await m.statusSettled(), { on: true, ask: false, dnt: false }, 'still on (and no shell is asked: its answer could change nothing)');
     assert.equal(readCountState(file)!.secret, chosen.secret, 'the same secret after a relaunch');
-    // "Don't count" while counting, or the switch off: the off record, which a relaunch keeps, and the question is not asked again
-    assert.deepEqual(m.setEnabled(false), { on: false, ask: false });
+    // "Don't count" while counting (or the switch off): the off record, kept by a relaunch, never asked again
+    assert.deepEqual(m.setEnabled(false), { on: false, ask: false, dnt: false });
     assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}');
-    m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: false });
+    m = loadMainCount(dir, '1', attempts, '0.23.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: true }, 'off: the switch says the signal is set');
+    m = loadMainCount(dir, '', attempts, '0.23.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: false });
+    assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}', 'a close after "Don\'t count" changes nothing');
+    // "Don't count" on a new install: the off record, at once
+    fs.rmSync(file);
+    m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.setEnabledSettled(false), { on: false, ask: false, dnt: false });
     assert.equal(fs.readFileSync(file, 'utf8'), '{"off":true}');
     // a record a default-on build left (a secret, no marker) is withdrawn at launch: not the operator's choice
     writeCountState({ secret: SECRET }, file);
-    m = loadMainCount(dir, '', attempts);
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: true });
+    m = loadMainCount(dir, '', attempts, '0.21.0');
+    assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false });
     assert.deepEqual(fs.readdirSync(dir), []);
     const tried: string[] = attempts.slice();
     assert.ok(tried.every((a) => a.startsWith('https://count.the-aios.com/')), `only the endpoint was ever tried: ${tried.join(', ')}`);

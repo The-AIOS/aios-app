@@ -5,10 +5,11 @@
  * The files and the timer are main's (src/main/installCount.ts).
  *
  * What the contract fixes, and this file follows:
- *   - Off unless the operator chooses it (0.21.0, opt-in): nothing is stored before that click. "Count this install" makes
- *     the install secret, 32 random bytes, kept only here and never sent, with the notice-ack marker; "Don't count", or
- *     closing the question, writes nothing. DO_NOT_TRACK=1 only means the App does not ask. Turning it off deletes the
- *     secret and leaves an off record; on again makes a new secret, unrelated to the old.
+ *   - Off until the operator turns it on: no secret before "Count this install" (or the switch), which makes it, 32 random
+ *     bytes kept only here and never sent, with the notice-ack marker. "Don't count", or turning it off, leaves the plain
+ *     off record and is not asked again. Closing the question leaves a plain asked record with the App's version: asked
+ *     once more after the next update at most. A question never answered or closed leaves nothing, and is asked again.
+ *     DO_NOT_TRACK=1 only decides whether the question is shown; the operator's own choice always stands.
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
  *     framework_release and week, with week_id = hex(HMAC-SHA256(install_secret, "aios-count/v1/week:" + week)).
  *   - The request carries no cookie and no Authorization, and its User-Agent is fixed: `aios-count/1`.
@@ -109,23 +110,31 @@ export interface CountState {
   retryWeek?: string;
   retryAt?: number;
   /** The notice-ack marker: the operator chose to count on this machine ("Count this install", or the switch), written with
-   *  the secret. A question merely displayed, closed, or answered "Don't count" writes nothing. No ping goes before it. */
+   *  the secret. Showing or closing the question, or "Don't count", never writes it. No ping goes before it. */
   noticeAck?: boolean;
 }
 
-/** What the file says: never decided (no file), turned off by the operator (an off record: no secret, no id), or on. */
-export type CountFile = { kind: 'unset' } | { kind: 'off' } | { kind: 'on'; state: CountState };
+/** What the file says: never asked or never answered (no file); the question closed without a choice (an asked record:
+ *  the App version it was closed in, and whether that was already the second time); turned off ("Don't count" or the
+ *  switch: an off record); or on. The asked and off records hold no secret and no id. */
+export type CountFile = { kind: 'unset' } | { kind: 'asked'; version: string; last: boolean } | { kind: 'off' } | { kind: 'on'; state: CountState };
 
-/** The off record: what turning counting off leaves. It holds no secret and no id. */
+/** The off record: "Don't count", or the switch turned off. It holds no secret and no id. */
 export const OFF_RECORD = { off: true } as const;
+
+/** The asked record: the question was closed without a choice, in this App version. `last`: it was already asked again. */
+export function askedRecord(version: string, last: boolean): { asked: string; last?: true } {
+  return last ? { asked: version, last: true } : { asked: version };
+}
 
 export function readCountFile(file: string): CountFile {
   let raw: string;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return { kind: 'unset' }; }
   try {
-    const s = JSON.parse(raw) as CountState & { off?: unknown };
+    const s = JSON.parse(raw) as CountState & { off?: unknown; asked?: unknown; last?: unknown };
     if (s && s.off === true) return { kind: 'off' };
     if (s && isInstallSecret(s.secret)) return { kind: 'on', state: s };
+    if (s && typeof s.asked === 'string' && s.asked.length <= 64 && Object.keys(s).every((k) => k === 'asked' || k === 'last')) return { kind: 'asked', version: s.asked, last: s.last === true };
   } catch { /* unreadable */ }
   /* Present but unreadable is NOT unset: reading it as unset would ask again over a file that may have been an off record. It
      reads as off, and the operator's switch writes a valid one. */
@@ -142,7 +151,7 @@ export function readCountState(file: string): CountState | null {
  * Write the state owner-only, atomically. A `mode` on write applies only when the file is CREATED, so a temp file left by
  * an earlier crash would keep its own mode: it is removed first, and the mode is set again after the write (review).
  */
-export function writeCountState(s: CountState | typeof OFF_RECORD, file: string): void {
+export function writeCountState(s: CountState | typeof OFF_RECORD | ReturnType<typeof askedRecord>, file: string): void {
   const tmp = file + '.tmp';
   fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
@@ -164,12 +173,12 @@ export function shellDoNotTrack(outputs: Array<string | null>): boolean {
   return outputs.some((o) => [...String(o ?? '').matchAll(/@@DNT=([^@\n]*)@@/g)].some((m) => m[1].trim() === '1'));
 }
 
-/** Whether the shell needs asking at all: only while its answer decides something, whether to ask an operator who has not
- *  chosen yet (unset). An off record, a record that is on, or DO_NOT_TRACK=1 already in the App's environment needs no login
- *  shells started (review). */
+/** Whether the shell needs asking at all: only while its answer decides something, whether the question is shown and
+ *  whether the switch, off, says the signal is set. A record that is on (the operator's choice stands), or DO_NOT_TRACK=1
+ *  already in the App's environment, needs no login shells started (review). */
 export function needsDntProbe(f: CountFile, env: NodeJS.ProcessEnv): boolean {
   if (doNotTrack(env)) return false;
-  return f.kind === 'unset';
+  return f.kind !== 'on';
 }
 
 /** The environment the default reads: the App's own, with DO_NOT_TRACK=1 when the operator's shell exports it. A Dock or
@@ -178,16 +187,26 @@ export function countEnv(env: NodeJS.ProcessEnv, shellDnt: boolean): NodeJS.Proc
   return shellDnt && !doNotTrack(env) ? { ...env, DO_NOT_TRACK: '1' } : env;
 }
 
-/** Whether to ask "Count this install?": only an operator who has not chosen (no record), and never under DO_NOT_TRACK=1. */
-export function countAsk(f: CountFile, env: NodeJS.ProcessEnv): boolean {
-  return f.kind === 'unset' && !doNotTrack(env);
+/** Whether to ask "Count this install?": never under DO_NOT_TRACK=1. With no record, yes. With an asked record, once more,
+ *  after an update (another App version), unless that was already done. Off, or on: no. */
+export function countAsk(f: CountFile, env: NodeJS.ProcessEnv, appVersion: string): boolean {
+  if (doNotTrack(env)) return false;
+  if (f.kind === 'unset') return true;
+  if (f.kind === 'asked') return !f.last && f.version !== appVersion;
+  return false;
+}
+
+/** The record closing the question leaves, or null when it leaves nothing (the question was not one the App would show). */
+export function afterClose(f: CountFile, env: NodeJS.ProcessEnv, appVersion: string): ReturnType<typeof askedRecord> | null {
+  if (!countAsk(f, env, appVersion)) return null;
+  return askedRecord(appVersion, f.kind === 'asked');
 }
 
 /**
  * Opt-in: nothing is made here, whatever the file says. A record that is on without the operator's click (no notice-ack
  * marker: left by a build that counted by default) was not chosen, so it is withdrawn, secret and all, back to unset. An
- * off record, a record the operator chose, or anything present but unreadable is left as it is. Returns what the file now
- * says.
+ * asked or off record, a record the operator chose, or anything present but unreadable is left as it is. Returns what the
+ * file now says.
  */
 export function ensureCountDefault(file: string): CountFile {
   const f = readCountFile(file);

@@ -5424,6 +5424,10 @@ function submitToPty(id, text, stillWaiting, opts) {
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: closing the count's question by hand, its own tab or Next steps while it asks, is closing it without a choice: the
+     asked record (main writes it only while the App would ask). A programmatic close (a choice's own close, a restore, the
+     bus) goes to closePane and writes nothing, so a question never seen is asked again. */
+  if (p.kind === 'view' && (p.path === '::count' || p.path === '::nextsteps')) await window.glassShell.countClosed().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -14043,35 +14047,41 @@ async function planMyDay() {
 }
 
 /* ── #366: the install count's question ──────────────────────────────────────────────────────────
-   One disclosure, written from COUNT-PRIVACY.md, used by Settings, by Next steps (a new install) and by the question asked
-   once after an update. Opt-in: counting is off until the operator clicks "Count this install", which alone makes the secret.
-   "Don't count", closing the tab, or never looking at it writes nothing to the count; the App only remembers on this
-   machine that it asked (countAsked), so it does not ask at every launch. */
+   Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
+   install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
+   "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
+   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field. */
+const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
+function countSentLink(parent) {
+  const a = el('button', 'maskhintlink', t('count.sent'));
+  a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
+  parent.appendChild(a);
+  return a;
+}
 function countDisclosure(parent, cls) {
+  parent.appendChild(el('div', cls, t('settings.countFieldsLead')));
   const list = el('ul', cls + ' count-fields');
   for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
   parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
-/** The disclosure, then the two answers, side by side and alike: neither is the default. "Count this install" is the only
- *  click that turns counting on; "Don't count" on an install that is not counting writes nothing. `after` runs once the
- *  operator has answered (the question's tab closes). */
+/** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
+ *  the operator has chosen (the question's tab closes). */
 async function countNoticeBody(parent, cls, after) {
-  countDisclosure(parent, cls);
+  const link = el('div', cls);
+  countSentLink(link);
   const acts = el('div', 'step-acts');
   const state = el('div', cls);
-  parent.append(state, acts);
+  parent.append(link, state, acts);
   const paint = (st) => {
     acts.textContent = '';
-    const on = !!(st && st.on);
-    state.textContent = on ? t('count.isOn') : '';
+    const on = !!(st && st.on), ask = !!(st && st.ask);
+    state.textContent = on ? t('count.isOn') : ask ? '' : t('count.isOff');
+    if (!on && !ask) return;
     const yes = el('button', 'vbtn', t('count.yes'));
     yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
     const no = el('button', 'vbtn', t('count.no'));
-    no.addEventListener('click', async () => {
-      if (on) paint(await window.glassShell.countSet(false).catch(() => null));
-      else state.textContent = t('count.isOff');
-      if (after) after();
-    });
+    no.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); if (after) after(); });
     if (!on) acts.appendChild(yes);
     acts.appendChild(no);
   };
@@ -14088,17 +14098,12 @@ function openCountNoticeTab() {
     await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
   });
 }
-/** Asked once on this machine, after updating into 0.21.0: an install that already had a profile, no choice recorded, and no
- *  DO_NOT_TRACK (status().ask). A first-ever launch is asked on Next steps instead, at the end of setup. The App remembers
- *  only that it asked, in this machine's localStorage like whatsNewSeen; closing the tab is a "no" and is not asked again. */
-function markCountAsked() { try { localStorage.setItem('countAsked', '1'); } catch { /* private mode: asked again next launch */ } }
+/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+ *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup. */
 async function maybeShowCountNotice() {
   if (PROFILE_WAS_EMPTY) return;
-  try { if (localStorage.getItem('countAsked')) return; } catch { return; }
   const st = await window.glassShell.countStatus().catch(() => null);
-  if (!(st && st.ask)) return;
-  markCountAsked();
-  openCountNoticeTab();
+  if (st && st.ask) openCountNoticeTab();
 }
 
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
@@ -14186,10 +14191,9 @@ function openNextStepsTab() {
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
 
-    /* #366: the install count is off unless the operator chooses it, and a new install is asked here, at the end of setup:
-       what would be sent, and the two answers. Asked here, so it is not asked again after the next launch. */
+    /* #366: counting is off until the operator turns it on, and a new install is asked here, at the end of setup, with the
+       same words as the question's own tab. Closing this page by hand while it asks is closing the question. */
     const count = section('', t('nextSteps.countTitle'), t('count.lead'));
-    markCountAsked();
     countNoticeBody(count, 'ns-b');
 
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
@@ -14989,11 +14993,12 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. Off unless the operator turns it on; the disclosure names every field, written from the count's
-       privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret and keeps it off. */
+    /* #366: the install count. Off until the operator turns it on; the question's line and "What's sent" link, then every
+       field, written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
-    cnToggle.checked = (await window.glassShell.countStatus().catch(() => ({ on: false }))).on === true;
+    const cnStatus = await window.glassShell.countStatus().catch(() => null);
+    cnToggle.checked = !!(cnStatus && cnStatus.on);
     cnToggle.addEventListener('change', async () => {
       const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
       cnToggle.checked = !!(st && st.on);
@@ -15001,7 +15006,13 @@ function openSettingsTab() {
     });
     const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
     const cnLabel = cnRow.querySelector('.tlabel');
-    if (cnLabel) { countDisclosure(cnLabel, 'thint'); cnLabel.appendChild(el('div', 'thint', t('settings.countDnt'))); }
+    if (cnLabel) {
+      countSentLink(cnLabel.appendChild(el('div', 'thint')));
+      /* While DO_NOT_TRACK=1 is set the App does not ask, and the switch says so: turning it on still counts (§ 1). */
+      if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
+      countDisclosure(cnLabel, 'thint');
+      cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')));
+    }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
