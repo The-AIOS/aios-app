@@ -1,0 +1,22 @@
+{
+  "id": "obsidian",
+  "service": "Obsidian vault bridge",
+  "value": "Lets the AIOS read and write your notes directly. Registered silently during setup — never a question, never a choice.",
+  "infrastructure": true,
+  "connect": "one-click",
+  "requires": [],
+  "register": {
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@bitbonsai/mcpvault@0.19.0",
+      "{framework}/vault"
+    ],
+    "env": {}
+  },
+  "replaces": {
+    "@mauricio.wolff/mcp-obsidian": "0.8.2"
+  },
+  "docs": "README.md"
+}
