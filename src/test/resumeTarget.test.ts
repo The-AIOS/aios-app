@@ -244,3 +244,12 @@ test('A resume launches only while the transcript still answers to the name aske
   assert.equal(staleResumeName(tail, 'Amplifier-Writer'), '', 'the current name launches (case-insensitive)');
   assert.equal(staleResumeName('no names here', 'x'), '', 'nothing to compare: the index match stands');
 });
+
+test('resume passes the session name, so a login-switch reopen titles its new Remote Control session (19 Dec 2026)', () => {
+  assert.equal(
+    buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: 'ali-mini' }),
+    "claude --resume 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222' --name 'ali-mini'");
+  assert.equal(buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: '  ' }),
+    "claude --resume 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222'");
+  assert.match(buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: 'cio-2', prompt: 'reopen' }), /--name 'cio-2' 'reopen'$/);
+});
