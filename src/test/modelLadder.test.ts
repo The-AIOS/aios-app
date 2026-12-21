@@ -18,6 +18,16 @@ test('the framework v0.8.21 ladder (real resolve-tier --list output) gives the c
   ]);
 });
 
+test('the framework v0.8.27 ladder (real resolve-tier --list output) gives Opus 5.6 and Sonnet 5.6', () => {
+  const list = fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.27.txt', 'utf8');
+  assert.deepEqual(frameworkLadder(list, 'claude-opus-5-6[1m]'), [
+    { label: 'Fable 5.2', value: 'claude-fable-5-2' },
+    { label: 'Opus 5.6 — 1M context', value: 'claude-opus-5-6[1m]' },
+    { label: 'Sonnet 5.6', value: 'claude-sonnet-5-6' },
+    { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
+  ]);
+});
+
 test('a framework that moves to a new model is followed with no App release', () => {
   const list = 'frontier    claude-fable-5-3\njudgment    <inherit default>\nscale       claude-sonnet-6\nfast        claude-haiku-5-5\nmechanical  claude-sonnet-4-6\n';
   assert.deepEqual(frameworkLadder(list, 'claude-opus-6[1m]').map((m) => m.value), ['claude-fable-5-3', 'claude-opus-6[1m]', 'claude-sonnet-6', 'claude-haiku-5-5']);
@@ -57,12 +67,27 @@ test('the first picker, before the framework answers, offers the current frontie
   assert.equal(mergeLadder([], app)[0].value, 'claude-fable-5-2');
 });
 
-test('merged in the ladder\'s rank: with v0.8.21, the current generation strongest first, 1M before plain, then the previous', async () => {
+test('merged in the ladder\'s rank: with v0.8.27, the 5.6 models are current, 1M before plain, then the previous generations', async () => {
+  const { MODEL_OPTIONS } = await import('../main/aios');
+  const app = MODEL_OPTIONS.filter((m) => m.value);
+  const fw = frameworkLadder(fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.27.txt', 'utf8'), 'claude-opus-5-6[1m]');
+  const merged = mergeLadder(fw, app);
+  assert.deepEqual(merged.map((m) => m.value), [
+    'claude-fable-5-2', 'claude-opus-5-6[1m]', 'claude-opus-5-6', 'claude-sonnet-5-6[1m]', 'claude-sonnet-5-6', 'claude-haiku-5-5',
+    'claude-fable-5-1', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-sonnet-5-5',
+    'claude-opus-5[1m]', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001',
+  ]);
+  assert.deepEqual(merged.slice(0, 6).map((m) => m.label),
+    ['Fable 5.2', 'Opus 5.6 — 1M context', 'Opus 5.6', 'Sonnet 5.6 — 1M context', 'Sonnet 5.6', 'Haiku 5.5']);
+});
+
+test('with v0.8.21 to v0.8.26 (the same list), the 5.5 models stay current and 5.6 is still offered, after them', async () => {
   const { MODEL_OPTIONS } = await import('../main/aios');
   const app = MODEL_OPTIONS.filter((m) => m.value);
   const fw = frameworkLadder(fs.readFileSync('src/test/fixtures/resolve-tier-list.v0.8.21.txt', 'utf8'), 'claude-opus-5-5[1m]');
   assert.deepEqual(mergeLadder(fw, app).map((m) => m.value), [
     'claude-fable-5-2', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-sonnet-5-5', 'claude-haiku-5-5',
+    'claude-opus-5-6[1m]', 'claude-opus-5-6', 'claude-sonnet-5-6[1m]', 'claude-sonnet-5-6',
     'claude-fable-5-1', 'claude-opus-5[1m]', 'claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5-20251001',
   ]);
   /* A framework that moves on: its model leads, and the fallback drops to the previous generations. */
