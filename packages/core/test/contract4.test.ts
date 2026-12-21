@@ -43,8 +43,8 @@ for (const c of fx.cases) {
   });
 }
 
-test('advisor rungs come from the contract\'s own table — judgment is claude-opus-5-5, never empty', () => {
-  for (const [rung, model] of [['frontier', 'claude-fable-5-1'], ['judgment', 'claude-opus-5-5'], ['scale', 'claude-sonnet-5-5'], ['fast', 'claude-haiku-5-5']]) {
+test('advisor rungs come from the contract\'s own table — judgment is claude-opus-5-6, never empty', () => {
+  for (const [rung, model] of [['frontier', 'claude-fable-5-2'], ['judgment', 'claude-opus-5-6'], ['scale', 'claude-sonnet-5-6'], ['fast', 'claude-haiku-5-5']]) {
     const d = contract4Decide({ name: 'w', task: 'x', advisor: rung });
     assert.ok(d.accept, rung);
     if (d.accept) assert.equal(JSON.parse(d.launchArgs[d.launchArgs.indexOf('--settings') + 1]).advisorModel, model);

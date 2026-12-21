@@ -1532,7 +1532,7 @@ function launchAddDirs(heldPath: string, req: BusRequest): string[] | null {
  * `--settings {"advisorModel":…}`). A rung names a fixed model from the contract's table.
  */
 function contract4Args(req: BusRequest): { args: string[] } | { error: string } {
-  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-5),
+  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-6),
      never hooks/resolve-tier, which answers judgment with '' ("inherit the default"). */
   return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
 }
