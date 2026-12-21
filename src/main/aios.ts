@@ -3331,9 +3331,10 @@ function writeClaudeUserJson(mutate: (j: Record<string, unknown>) => void): void
    carries account extras and the operator's own pinned value, neither of which can be ranked —
    and one caller needs a ranking. */
 const MODEL_LADDER = [
-  /* The current generation, each id VERIFIED in Claude Code 2.1.296's own model
-     catalog first, because an id the catalog does not know is refused outright rather than
-     falling back: claude-fable-5-1, claude-opus-5-5[1m], claude-sonnet-5-5[1m], claude-haiku-5-5.
+  /* The current generation. An id Claude Code cannot run is refused outright rather than falling
+     back, so each one is VERIFIED before it is listed: claude-opus-5-6, claude-opus-5-6[1m],
+     claude-sonnet-5-6 and claude-sonnet-5-6[1m] each answered a real request (2026-12-21, Claude
+     Code 2.1.354); claude-haiku-5-5 is in the model catalog of 2.1.296.
      Ordered as MODEL-ROUTING's ladder (frontier → judgment → scale → fast); the setup step does
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
@@ -3342,14 +3343,19 @@ const MODEL_LADDER = [
      framework has answered, still offers it. The framework's list decides (mergeLadder): once it names a newer one,
      this entry drops to the previous generations. */
   { label: 'Fable 5.2', value: 'claude-fable-5-2' },
-  { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
-  { label: 'Opus 5.5', value: 'claude-opus-5-5' },
-  { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
-  { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
+  { label: 'Opus 5.6 — 1M context', value: 'claude-opus-5-6[1m]' },
+  { label: 'Opus 5.6', value: 'claude-opus-5-6' },
+  { label: 'Sonnet 5.6 — 1M context', value: 'claude-sonnet-5-6[1m]' },
+  { label: 'Sonnet 5.6', value: 'claude-sonnet-5-6' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
   /* #211: the current frontier model is the framework's (the fallback at the top only stands in until it answers);
      Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
   { label: 'Fable 5.1', value: 'claude-fable-5-1' },
+  /* With a framework that still names 5.5, mergeLadder keeps these current and lists 5.6 after them. */
+  { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
+  { label: 'Opus 5.5', value: 'claude-opus-5-5' },
+  { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
+  { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
   { label: 'Opus 5', value: 'claude-opus-5' },
   { label: 'Sonnet 5', value: 'claude-sonnet-5' },
