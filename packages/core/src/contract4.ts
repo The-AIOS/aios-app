@@ -24,7 +24,7 @@ export const RUNGS = ['frontier', 'judgment', 'scale', 'fast'] as const;
  * which answers `judgment` with '' ("inherit the default"), and an empty advisor names nothing.
  */
 export const ADVISOR_BY_RUNG: Readonly<Record<string, string>> = {
-  frontier: 'claude-fable-5-1', judgment: 'claude-opus-5-5', scale: 'claude-sonnet-5-5', fast: 'claude-haiku-5-5',
+  frontier: 'claude-fable-5-2', judgment: 'claude-opus-5-6', scale: 'claude-sonnet-5-6', fast: 'claude-haiku-5-5',
 };
 
 export function cleanFrom(v: unknown): string | undefined {
