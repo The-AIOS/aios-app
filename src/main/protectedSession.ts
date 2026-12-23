@@ -8,16 +8,15 @@ import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as aios from './aios';
-import { grantBusCwd } from './busCwd';
 import { transcriptPath } from './transcriptSince';
 import { getLocale } from '../i18n';
-import { typedShellFor } from '../core/spawnShell';
-import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId, type ProtectedPlan } from '../core/protectedSession';
+import { cleanShell, firstCwd, parseProtectedPlan, protectedEnv, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId, type ProtectedPlan } from '../core/protectedSession';
 
-export type Launch = { cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string };
+export type Launch = { cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string; unknown?: true };
 
 const PLAN_TIMEOUT_MS = 20_000;
-const HEAD_BYTES = 256 * 1024;
+const CHUNK_BYTES = 256 * 1024;
+const READ_MAX_BYTES = 64 * 1024 * 1024;
 
 const real = (p: string): string => { try { return fs.realpathSync(p); } catch { return ''; } };
 const same = (a: string, b: string): boolean => {
@@ -66,7 +65,7 @@ function remember(dataDir: string, cwd: string): void {
   try { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(memo(dataDir), JSON.stringify({ cwd: real(cwd) || cwd }), { mode: 0o600 }); }
   catch (e) { console.warn('[protected] could not remember the folder: ' + (e as Error).message); }
 }
-function remembered(dataDir: string): string {
+export function remembered(dataDir: string): string {
   try { const c = (JSON.parse(fs.readFileSync(memo(dataDir), 'utf8')) as { cwd?: unknown }).cwd; return typeof c === 'string' ? c : ''; } catch { return ''; }
 }
 
@@ -74,11 +73,19 @@ async function plan(dataDir: string): Promise<ProtectedPlan | string> {
   const p = await askPlan();
   if (typeof p === 'string') return p;
   remember(dataDir, p.cwd);
-  grantBusCwd(real(p.cwd));   // it lives outside the explorer's roots, and pty:spawn starts nothing there without this
+  prepared = p;
   return p;
 }
 
-const shell = (): ReturnType<typeof typedShellFor> => typedShellFor(process.platform);   // the App starts its own shell; $SHELL is whatever launched the App
+/* The last plan. pty:spawn takes the shell, the folder and the environment from here, so none of them passes through the page. */
+let prepared: ProtectedPlan | null = null;
+
+/** What a protected pane starts with. Throws when nothing was prepared for that folder: it must never start any other way. */
+export function protectedStart(cwd: string | undefined): { shell: string; args: string[]; cwd: string; env: Record<string, string> } {
+  const s = cleanShell((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } });
+  if (!prepared || !s || !cwd || !same(cwd, prepared.cwd) || !real(prepared.cwd)) throw new Error('no protected session is prepared for this folder');
+  return { ...s, cwd: prepared.cwd, env: protectedEnv(prepared) };
+}
 
 /** Will Claude Code ask "Trust this folder?" before the session starts? It does the first time it sees one. The App does not
  *  answer for the operator; it says what the question is about, because it reads alarming right after "I don't trust this". */
@@ -93,7 +100,7 @@ const claudeUserJson = (): string => { try { return fs.readFileSync(aios.claudeJ
 /** A new protected session, or a refusal. */
 export async function openProtected(dataDir: string): Promise<Launch> {
   const p = await plan(dataDir);
-  return typeof p !== 'string' ? { cmd: protectedOpenCmd(aios.shellSettings().claudeCmd, p, shell()), cwd: p.cwd, asksTrust: asksTrust(real(p.cwd), claudeUserJson()) } : { refused: true, why: p };
+  return typeof p !== 'string' ? { cmd: protectedOpenCmd(p), cwd: p.cwd, asksTrust: asksTrust(real(p.cwd), claudeUserJson()) } : { refused: true, why: p };
 }
 
 function startedIn(sessionId: string): string {
@@ -102,8 +109,18 @@ function startedIn(sessionId: string): string {
   let fd: number | undefined;
   try {
     fd = fs.openSync(f, 'r');
-    const buf = Buffer.alloc(HEAD_BYTES);
-    return firstCwd(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0)));
+    const buf = Buffer.alloc(CHUNK_BYTES);
+    /* whole lines only, until one has a folder: a first message with a picture in it can be megabytes long */
+    let held: Buffer[] = [];
+    for (let at = 0; at < READ_MAX_BYTES;) {
+      const n = fs.readSync(fd, buf, 0, CHUNK_BYTES, at);
+      const cut = n ? buf.lastIndexOf(10, n - 1) : -1;
+      if (n && cut < 0) { held.push(Buffer.from(buf.subarray(0, n))); at += n; continue; }
+      const c = firstCwd(Buffer.concat([...held, buf.subarray(0, n ? cut : 0)]).toString('utf8'));
+      if (c || !n) return c;
+      held = [Buffer.from(buf.subarray(cut + 1, n))]; at += n;
+    }
+    return '';
   } catch { return ''; } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
@@ -114,11 +131,14 @@ export async function protectReopen(cmd: string, dataDir: string): Promise<Launc
   if (!id) return null;
   const from = startedIn(id);
   const root = aios.frameworkRoot();
-  if (!from || (root && within(from, root))) return null;
   const known = remembered(dataDir);
+  if (!from) return known ? { refused: true, why: '', unknown: true } : null;   // it may be the protected one: closed, not bare
+  if (root && within(from, root)) return null;
   const wasProtected = !!known && same(from, known);
   if (!wasProtected && !hasProtectedSession()) return null;
   const p = await plan(dataDir);
   if (typeof p === 'string') return wasProtected ? { refused: true, why: p } : null;
-  return wasProtected || same(from, p.cwd) ? { cmd: protectedResumeCmd(cmd, p, shell()), cwd: p.cwd } : null;
+  if (!wasProtected && !same(from, p.cwd)) return null;
+  const c = protectedResumeCmd(cmd, p);
+  return c ? { cmd: c, cwd: p.cwd } : { refused: true, why: '' };
 }

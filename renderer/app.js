@@ -1112,6 +1112,7 @@ window.addEventListener('focus', () => void refreshConnectors());
    touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
    never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
 const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
+const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
 let openingProtected = false;
 async function openProtected() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
@@ -1123,7 +1124,7 @@ async function openProtected() {
     if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
-    if (id != null && l.asksTrust) toast(t('protected.trust'), PROTECTED_TOAST_MS);
+    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
   } finally { openingProtected = false; }
 }
 
@@ -4923,8 +4924,8 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   /* #199: a session that started protected is reopened protected, whichever button, tab or message reopens it. Every start goes
      through here, so this is the one place that puts the folder and the flags back. */
   if (cmd && !mustCwd) {
-    const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true } : null));   // no answer is not a yes
-    if (l && l.refused) { toast(t('protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
+    const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true, unknown: true } : null));   // no answer is not a yes
+    if (l && l.refused) { toast(t(l.unknown ? 'protected.unknownReopen' : 'protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
     if (l) { cmd = l.cmd; cwd = l.cwd; mustCwd = true; }
   }
   /* Issue 95: never start a second session under a name a live process outside the App
@@ -4948,7 +4949,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: mustCwd || paneIsClaude(cmd), plainShell: !mustCwd && !paneIsClaude(cmd), bornAt: Date.now() };
   /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
      later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);

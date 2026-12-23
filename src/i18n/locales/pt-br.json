@@ -1293,8 +1293,8 @@
   "whatsnew.b4": "Ajuda → Entre na comunidade abre o Discord do AIOS no seu navegador, e os Próximos passos da configuração também terminam com isso. Só abre o convite: nada é enviado e você não precisa entrar na conta.",
   "whatsnew.h5": "A visualização de chat acompanha",
   "whatsnew.b5": "Uma mensagem que você enviou com uma imagem colada sai da faixa Na fila assim que chega. Se você usa o modo vim do Claude Code, um rascunho em que você moveu o cursor no terminal continua sendo um rascunho para a visualização de chat; esvazie o prompt com Esc ou Ctrl-U e a visualização de chat volta a enviar.",
-  "whatsnew.h6": "Uma sessão protegida para o que você não confia",
-  "whatsnew.b6": "Abrir uma sessão protegida, no cartão Em execução, é para um arquivo, um projeto ou um skill de alguém que você não conhece. Os comandos que o Claude roda nessa sessão não têm internet, não podem abrir os arquivos onde as suas conexões guardam as chaves nem mudar o seu AIOS. Ali as suas conexões ficam desligadas, e a web também. O Claude ainda pode ler os arquivos do seu computador. Suas outras sessões continuam funcionando como sempre e, ao terminar, é só fechá-la. Se você a reabrir pelo App, ela volta protegida. Ainda não está disponível no Windows, porque lá o Claude Code não consegue isolar os comandos. Precisa do framework v0.8.27 ou posterior.",
+  "whatsnew.h6": "Uma sessão protegida para algo em que você não confia",
+  "whatsnew.b6": "Abrir uma sessão protegida, no cartão Em execução, é para um arquivo, um projeto ou um skill de alguém que você não conhece. Os comandos dessa sessão não têm internet, não podem abrir os arquivos onde as suas conexões guardam as chaves nem mudar o seu AIOS. Ali as suas conexões e a web ficam desligadas, e suas outras sessões continuam funcionando como sempre. Os comandos ainda podem ler seus outros arquivos, e a sessão não pode garantir que algo seja seguro. Ao terminar, é só fechá-la. Reabra-a só pelo App: de qualquer outra forma, ela não está protegida. Não está disponível no Windows, porque lá o Claude Code não consegue isolar os comandos. Precisa do framework v0.8.27 ou posterior.",
   "whatsnew.more": "Notas completas no GitHub →",
   "star.ask": "O AIOS App é gratuito e de código aberto. Se ele tem sido útil, uma estrela ajuda outras pessoas a encontrá-lo.",
   "star.yes": "Dar uma estrela no GitHub",
@@ -1764,9 +1764,10 @@
   "limit.noAccountNoReset": "Uma sessão atingiu o limite {kind}. Nenhuma outra conta está disponível, então nada foi trocado.",
   "limit.switchFailed": "Uma sessão atingiu o limite {kind} e a troca para a próxima conta falhou. Troque manualmente pelo menu de contas.",
   "protected.open": "Abrir uma sessão protegida",
-  "protected.openTip": "Para algo em que você não confia: ali os comandos não têm internet nem podem ver suas chaves. Suas outras sessões continuam iguais",
-  "protected.trust": "O Claude pergunta uma única vez se você confia nesta pasta. É a que o AIOS acabou de criar para esta sessão, então escolha Yes.",
+  "protected.openTip": "Para algo em que você não confia: ali os comandos não têm internet e as suas conexões ficam desligadas. Suas outras sessões continuam iguais",
+  "protected.trust": "O Claude Code pergunta uma única vez se você confia nesta pasta. É a que o seu AIOS criou para as sessões protegidas, então escolha Yes.",
   "protected.failed": "Não foi possível preparar a proteção, então nenhuma sessão foi aberta. Confira se o seu AIOS está atualizado e tente de novo.",
   "protected.failedWhy": "Não foi possível preparar a proteção, então nenhuma sessão foi aberta. {why}",
-  "protected.failedReopen": "Esta sessão era protegida e não foi possível preparar a proteção de novo, então ela continua fechada."
+  "protected.failedReopen": "Esta sessão era protegida e não foi possível preparar a proteção de novo, então ela continua fechada.",
+  "protected.unknownReopen": "O App não consegue saber se esta sessão era protegida, então ela continua fechada."
 }

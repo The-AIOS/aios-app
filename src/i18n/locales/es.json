@@ -1294,7 +1294,7 @@
   "whatsnew.h5": "La vista de chat sigue el ritmo",
   "whatsnew.b5": "Un mensaje que enviaste con una imagen pegada sale de la franja En cola en cuanto llega. Si usas el modo vim de Claude Code, un borrador en el que moviste el cursor en la terminal sigue siendo un borrador para la vista de chat; vacía el prompt con Esc o Ctrl-U y la vista de chat vuelve a enviar.",
   "whatsnew.h6": "Una sesión protegida para lo que no te da confianza",
-  "whatsnew.b6": "Abrir una sesión protegida, en la tarjeta En ejecución, es para un archivo, un proyecto o un skill de alguien que no conoces. Los comandos que Claude corre en esa sesión no tienen internet, no pueden abrir los archivos donde tus conexiones guardan sus claves ni cambiar tu AIOS. Ahí tus conexiones están apagadas, y la web también. Claude aún puede leer los archivos de tu computadora. Tus otras sesiones siguen funcionando como siempre y, al terminar, solo la cierras. Si la vuelves a abrir desde la App, regresa protegida. Aún no está disponible en Windows, porque ahí Claude Code no puede aislar los comandos. Necesita el framework v0.8.27 o posterior.",
+  "whatsnew.b6": "Abrir una sesión protegida, en la tarjeta En ejecución, es para un archivo, un proyecto o un skill de alguien que no conoces. Los comandos de esa sesión no tienen internet, no pueden abrir los archivos donde tus conexiones guardan sus claves ni cambiar tu AIOS. Ahí tus conexiones y la web están apagadas, y tus otras sesiones siguen funcionando como siempre. Los comandos aún pueden leer tus otros archivos, y la sesión no puede asegurarte que algo sea seguro. Al terminar, solo ciérrala. Vuelve a abrirla solo desde la App: de cualquier otra forma, no está protegida. No está disponible en Windows, porque ahí Claude Code no puede aislar los comandos. Necesita el framework v0.8.27 o posterior.",
   "whatsnew.more": "Notas completas en GitHub →",
   "star.ask": "La AIOS App es gratuita y de código abierto. Si te ha sido útil, una estrella ayuda a que otras personas la encuentren.",
   "star.yes": "Darle una estrella en GitHub",
@@ -1764,9 +1764,10 @@
   "limit.noAccountNoReset": "Una sesión llegó a su límite {kind}. No hay otra cuenta disponible, así que no se cambió nada.",
   "limit.switchFailed": "Una sesión llegó a su límite {kind} y no se pudo cambiar a la siguiente cuenta. Cámbiala a mano desde el menú de cuentas.",
   "protected.open": "Abrir una sesión protegida",
-  "protected.openTip": "Para algo en lo que no confías: ahí los comandos no tienen internet ni pueden ver tus claves. Tus otras sesiones siguen igual",
-  "protected.trust": "Claude pregunta una sola vez si confías en esta carpeta. Es la que AIOS acaba de crear para esta sesión, así que elige Yes.",
+  "protected.openTip": "Para algo en lo que no confías: ahí los comandos no tienen internet y tus conexiones están apagadas. Tus otras sesiones siguen igual",
+  "protected.trust": "Claude Code pregunta una sola vez si confías en esta carpeta. Es la que tu AIOS creó para las sesiones protegidas, así que elige Yes.",
   "protected.failed": "No se pudo preparar la protección, así que no se abrió ninguna sesión. Revisa que tu AIOS esté actualizado e inténtalo de nuevo.",
   "protected.failedWhy": "No se pudo preparar la protección, así que no se abrió ninguna sesión. {why}",
-  "protected.failedReopen": "Esta sesión estaba protegida y no se pudo volver a preparar la protección, así que sigue cerrada."
+  "protected.failedReopen": "Esta sesión estaba protegida y no se pudo volver a preparar la protección, así que sigue cerrada.",
+  "protected.unknownReopen": "La App no puede saber si esta sesión estaba protegida, así que sigue cerrada."
 }

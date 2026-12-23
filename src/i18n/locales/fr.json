@@ -1294,7 +1294,7 @@
   "whatsnew.h5": "La vue conversation suit",
   "whatsnew.b5": "Un message envoyé avec une image collée quitte la bande En file d’attente dès qu’il arrive. Si vous utilisez le mode vim de Claude Code, un brouillon où vous avez déplacé le curseur dans le terminal reste un brouillon pour la vue conversation ; videz le prompt avec Échap ou Ctrl-U, et la vue conversation envoie de nouveau.",
   "whatsnew.h6": "Une session protégée pour ce qui ne vous inspire pas confiance",
-  "whatsnew.b6": "Ouvrir une session protégée, dans la carte En cours, sert pour un fichier, un projet ou un skill de quelqu’un que vous ne connaissez pas. Les commandes que Claude exécute dans cette session n’ont pas internet, ne peuvent pas ouvrir les fichiers où vos connecteurs gardent leurs clés, ni modifier votre AIOS. Vos connecteurs y sont coupés, et le web aussi. Claude peut toujours lire les fichiers de votre ordinateur. Vos autres sessions fonctionnent comme d’habitude et, quand vous avez fini, il suffit de la fermer. Si vous la rouvrez depuis l’App, elle revient protégée. Pas encore disponible sur Windows, où Claude Code ne peut pas isoler les commandes. Nécessite le framework v0.8.27 ou ultérieur.",
+  "whatsnew.b6": "Ouvrir une session protégée, dans la carte En cours, sert à examiner un fichier, un projet ou un skill de quelqu’un que vous ne connaissez pas. Les commandes de cette session n’ont pas accès à internet, ne peuvent pas ouvrir les fichiers où vos connecteurs gardent leurs clés, ni modifier votre AIOS. Vos connecteurs et le web y sont coupés, et vos autres sessions fonctionnent comme d’habitude. Les commandes peuvent toujours lire vos autres fichiers, et la session ne peut pas vous garantir que quelque chose est sûr. Quand vous avez fini, il suffit de la fermer. Rouvrez-la seulement depuis l’App : rouverte autrement, elle n’est pas protégée. Elle n’est pas disponible sur Windows, où Claude Code ne peut pas isoler les commandes. Nécessite le framework v0.8.27 ou ultérieur.",
   "whatsnew.more": "Notes de version complètes sur GitHub →",
   "star.ask": "L’AIOS App est gratuite et open source. Si elle vous a été utile, une étoile aide d’autres personnes à la trouver.",
   "star.yes": "Lui donner une étoile sur GitHub",
@@ -1764,9 +1764,10 @@
   "limit.noAccountNoReset": "Une session a atteint sa limite {kind}. Aucun autre compte n’est disponible, rien n’a donc été changé.",
   "limit.switchFailed": "Une session a atteint sa limite {kind} et le passage au compte suivant a échoué. Changez à la main depuis le menu des comptes.",
   "protected.open": "Ouvrir une session protégée",
-  "protected.openTip": "Pour ce qui ne vous inspire pas confiance : là, les commandes n’ont pas internet et ne voient pas vos clés. Vos autres sessions ne changent pas",
-  "protected.trust": "Claude demande une seule fois si vous faites confiance à ce dossier. C’est celui qu’AIOS vient de créer pour cette session : choisissez Yes.",
+  "protected.openTip": "Pour ce qui ne vous inspire pas confiance : là, les commandes n’ont pas accès à internet et vos connecteurs sont coupés. Vos autres sessions ne changent pas",
+  "protected.trust": "Claude Code demande une seule fois si vous faites confiance à ce dossier. C’est celui que votre AIOS a créé pour les sessions protégées : choisissez Yes.",
   "protected.failed": "La protection n’a pas pu être mise en place, aucune session n’a donc été ouverte. Vérifiez que votre AIOS est à jour, puis réessayez.",
   "protected.failedWhy": "La protection n’a pas pu être mise en place, aucune session n’a donc été ouverte. {why}",
-  "protected.failedReopen": "Cette session était protégée et la protection n’a pas pu être remise en place, elle reste donc fermée."
+  "protected.failedReopen": "Cette session était protégée et la protection n’a pas pu être remise en place, elle reste donc fermée.",
+  "protected.unknownReopen": "L’App ne peut pas savoir si cette session était protégée, elle reste donc fermée."
 }

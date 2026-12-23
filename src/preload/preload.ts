@@ -222,7 +222,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   designerBrief: (req: { kind: string; fields: { name: string; description: string; keywords?: string; tier?: string; body: string }; mode: string; templatePath?: string; targetPath?: string }): Promise<string> => ipcRenderer.invoke('designer:brief', req),
   shellConfig: (): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:config'),
   protectedOpen: (): Promise<{ cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string }> => ipcRenderer.invoke('protected:open'),
-  protectedReopen: (cmd: string): Promise<{ cmd: string; cwd: string } | { refused: true; why: string } | null> => ipcRenderer.invoke('protected:reopen', cmd),
+  protectedReopen: (cmd: string): Promise<{ cmd: string; cwd: string } | { refused: true; why: string; unknown?: true } | null> => ipcRenderer.invoke('protected:reopen', cmd),
   nameHolder: (cmd: string): Promise<{ name: string; pid: number } | null> => ipcRenderer.invoke('shell:nameHolder', cmd),
   quickBarStatus: (): Promise<{ available: boolean; shortcut: string; held: string; ok: boolean }> => ipcRenderer.invoke('quickBar:status'),
   setSetting: (key: string, value: unknown): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:setSetting', key, value),
