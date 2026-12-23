@@ -10,10 +10,11 @@ import * as path from 'path';
 import * as aios from './aios';
 import { grantBusCwd } from './busCwd';
 import { transcriptPath } from './transcriptSince';
+import { getLocale } from '../i18n';
 import { typedShellFor } from '../core/spawnShell';
-import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, resumedId, type ProtectedPlan } from '../core/protectedSession';
+import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId, type ProtectedPlan } from '../core/protectedSession';
 
-export type Launch = { cmd: string; cwd: string; asksTrust?: boolean } | { refused: true };
+export type Launch = { cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string };
 
 const PLAN_TIMEOUT_MS = 20_000;
 const HEAD_BYTES = 256 * 1024;
@@ -28,29 +29,33 @@ const within = (p: string, root: string): boolean => {
   return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
 };
 
-/** Whether this framework can open one: it ships the session's opening words. */
-export function hasProtectedSession(): boolean {
+/** Whether to offer one: the framework ships the session's opening words, and this is not Windows, where Claude Code has no
+ *  sandbox for commands and the script always refuses. A Windows AIOS inside WSL2 is a Linux one. */
+export function hasProtectedSession(platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32') return false;
   const r = aios.frameworkRoot();
   if (!r) return false;
   try { return fs.statSync(path.join(r, 'plugins', 'aios', 'commands', 'protected.md')).isFile(); } catch { return false; }
 }
 
-/** Ask the framework to prepare the folder, or null. Its folder must exist when it says it does. */
-async function askPlan(): Promise<ProtectedPlan | null> {
+/** Ask the framework to prepare the folder, or its reason for not doing it. The folder must exist when it says it does. */
+async function askPlan(): Promise<ProtectedPlan | string> {
   const root = aios.frameworkRoot();
   const py = aios.pythonRunner();
-  if (!root || !py) return null;
+  if (!root || !py) return '';
   const script = path.join(root, 'hooks', 'install', 'defenses.py');
+  let why = '';
   const out = await new Promise<string>((res) => {
-    execFile(py.bin, [...py.args, script, '--protected-session'], { cwd: root, timeout: PLAN_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20 },
+    execFile(py.bin, [...py.args, script, '--protected-session', '--lang', getLocale()], { cwd: root, timeout: PLAN_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20 },
       (err, stdout, stderr) => {
+        if (err) why = refusalReason(String(stderr));
         if (err) console.warn('[protected] the framework did not prepare a session: ' + String(stderr || err.message).trim().slice(0, 300));
         res(err ? '' : String(stdout));
       });
   });
   const plan = parseProtectedPlan(out);
-  if (!plan) return null;
-  try { if (!fs.statSync(plan.cwd).isDirectory()) return null; } catch { return null; }
+  if (!plan) return why;
+  try { if (!fs.statSync(plan.cwd).isDirectory()) return ''; } catch { return ''; }
   return plan;
 }
 
@@ -65,9 +70,9 @@ function remembered(dataDir: string): string {
   try { const c = (JSON.parse(fs.readFileSync(memo(dataDir), 'utf8')) as { cwd?: unknown }).cwd; return typeof c === 'string' ? c : ''; } catch { return ''; }
 }
 
-async function plan(dataDir: string): Promise<ProtectedPlan | null> {
+async function plan(dataDir: string): Promise<ProtectedPlan | string> {
   const p = await askPlan();
-  if (!p) return null;
+  if (typeof p === 'string') return p;
   remember(dataDir, p.cwd);
   grantBusCwd(real(p.cwd));   // it lives outside the explorer's roots, and pty:spawn starts nothing there without this
   return p;
@@ -88,7 +93,7 @@ const claudeUserJson = (): string => { try { return fs.readFileSync(aios.claudeJ
 /** A new protected session, or a refusal. */
 export async function openProtected(dataDir: string): Promise<Launch> {
   const p = await plan(dataDir);
-  return p ? { cmd: protectedOpenCmd(aios.shellSettings().claudeCmd, p, shell()), cwd: p.cwd, asksTrust: asksTrust(real(p.cwd), claudeUserJson()) } : { refused: true };
+  return typeof p !== 'string' ? { cmd: protectedOpenCmd(aios.shellSettings().claudeCmd, p, shell()), cwd: p.cwd, asksTrust: asksTrust(real(p.cwd), claudeUserJson()) } : { refused: true, why: p };
 }
 
 function startedIn(sessionId: string): string {
@@ -114,6 +119,6 @@ export async function protectReopen(cmd: string, dataDir: string): Promise<Launc
   const wasProtected = !!known && same(from, known);
   if (!wasProtected && !hasProtectedSession()) return null;
   const p = await plan(dataDir);
-  if (!p) return wasProtected ? { refused: true } : null;
+  if (typeof p === 'string') return wasProtected ? { refused: true, why: p } : null;
   return wasProtected || same(from, p.cwd) ? { cmd: protectedResumeCmd(cmd, p, shell()), cwd: p.cwd } : null;
 }

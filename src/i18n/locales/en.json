@@ -1294,7 +1294,7 @@
   "whatsnew.h5": "Chat view keeps up",
   "whatsnew.b5": "A message you sent with a pasted image leaves the Queued strip as soon as it arrives. If you use Claude Code's vim mode, a draft you moved around in the terminal stays a draft for Chat view; empty the prompt with Esc or Ctrl-U, and Chat view sends again.",
   "whatsnew.h6": "A protected session for what you don't trust",
-  "whatsnew.b6": "Open a protected session, in the Running card, is for a file, a project or a skill from someone you don't know. The commands Claude runs in that session have no internet, can't open the files where your connectors keep their keys, and can't change your AIOS. Your connectors are off there, and so is the web. Claude can still read the files on your computer. Your other sessions keep working as always, and when you're done you just close it. If you reopen it from the App, it comes back protected. Needs framework v0.8.27 or later.",
+  "whatsnew.b6": "Open a protected session, in the Running card, is for a file, a project or a skill from someone you don't know. The commands Claude runs in that session have no internet, can't open the files where your connectors keep their keys, and can't change your AIOS. Your connectors are off there, and so is the web. Claude can still read the files on your computer. Your other sessions keep working as always, and when you're done you just close it. If you reopen it from the App, it comes back protected. It isn't available on Windows yet, because Claude Code can't isolate commands there. Needs framework v0.8.27 or later.",
   "whatsnew.more": "Full release notes on GitHub →",
   "star.ask": "The AIOS App is free and open source. If it has been useful, a star helps other people find it.",
   "star.yes": "Star it on GitHub",
@@ -1767,5 +1767,6 @@
   "protected.openTip": "For something you don't trust: commands there have no internet and can't see your keys. Your other sessions aren't affected",
   "protected.trust": "Claude asks once if you trust this folder. It's the one AIOS just made for this session, so choose Yes.",
   "protected.failed": "The protection couldn't be set up, so no session was opened. Check that your AIOS is up to date, then try again.",
+  "protected.failedWhy": "The protection couldn't be set up, so no session was opened. {why}",
   "protected.failedReopen": "This session was protected, and the protection couldn't be set up again, so it stays closed."
 }

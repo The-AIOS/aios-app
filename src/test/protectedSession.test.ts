@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, resumedId } from '../core/protectedSession';
+import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId } from '../core/protectedSession';
 import { nameStartedBy } from '@the-aios/surface-core/nameHolder';
 
 const app = fs.readFileSync('renderer/app.js', 'utf8');
@@ -43,6 +43,12 @@ test('the commands: flags quoted, and closed off by --name or --resume', () => {
 test('which session a command reopens', () => {
   for (const c of [`claude --resume '${ID}'`, `claude --resume ${ID}`, `claude --resume=${ID}`, `claude --add-dir '/r' --resume "${ID}" --name 'x'`]) assert.equal(resumedId(c), ID, c);
   for (const c of ['claude --resume', "claude --name x 'hi'", '', "claude --resume --name 'x'"]) assert.equal(resumedId(c), '', c);
+});
+
+test('a refusal says why in one plain line, or nothing', () => {
+  assert.equal(refusalReason('warning\ndefenses: no protected session was prepared: a b.\r\nmore'), 'a b.');
+  assert.equal(refusalReason('Traceback: boom'), '', 'a crash is not a reason to show');
+  assert.equal(refusalReason('defenses: no protected session was prepared: ' + 'x'.repeat(900)).length, 240);
 });
 
 test('a transcript is judged by where it STARTED', () => {
@@ -88,21 +94,27 @@ after(() => {
 
 test('the button needs a framework that has the session', (t) => {
   if (!runnable) return t.skip('no stand-in framework here');
-  assert.equal(mod.hasProtectedSession(), false);
+  assert.equal(mod.hasProtectedSession('darwin'), false);
   fs.writeFileSync(path.join(fw, 'plugins', 'aios', 'commands', 'protected.md'), '# x');
-  assert.equal(mod.hasProtectedSession(), true);
+  assert.equal(mod.hasProtectedSession('darwin'), true);
+  assert.equal(mod.hasProtectedSession('linux'), true);
+  assert.equal(mod.hasProtectedSession('win32'), false, 'no sandbox for commands there: never a button that always fails');
 });
 
 test('opening: the framework is asked for one session, and any failure opens nothing', async (t) => {
   if (!runnable) return t.skip('no stand-in framework here');
   for (const [what, body] of [['it fails after printing a plan', `print(${JSON.stringify(JSON.stringify({ contract: 1, ...PLAN, cwd: folder }))})\nsys.exit(3)`],
     ['it prints nothing', ''], ['the folder is not there', `print(${JSON.stringify(JSON.stringify({ contract: 1, ...PLAN, cwd: path.join(tmp, 'nope') }))})`]]) {
-    answer(body); assert.deepEqual(await mod.openProtected(data), { refused: true }, what);
+    answer(body); assert.deepEqual(await mod.openProtected(data), { refused: true, why: '' }, what);
+  }
+  {
+    answer("sys.exit('defenses: no protected session was prepared: it needs Claude Code 9. Run: claude update')");
+    assert.deepEqual(await mod.openProtected(data), { refused: true, why: 'it needs Claude Code 9. Run: claude update' }, 'the reason reaches the operator');
   }
   good();
   const l = await mod.openProtected(data);
   assert.ok('cmd' in l); assert.equal(l.cwd, folder); assert.match(l.cmd, /strict-mcp-config.* --name protected /);
-  assert.deepEqual([...new Set(calls())], ['--protected-session'], 'never --set: the level of the computer is not the App\'s');
+  assert.deepEqual([...new Set(calls())], ['--protected-session --lang en'], 'never --set: the level of the computer is not the App\'s');
 });
 
 test('reopening: back in its folder with its flags, or not at all', async (t) => {
@@ -112,9 +124,9 @@ test('reopening: back in its folder with its flags, or not at all', async (t) =>
   const l = await mod.protectReopen(mine, data);
   assert.ok(l && 'cmd' in l); assert.equal(l.cwd, folder); assert.match(l.cmd, /strict-mcp-config.*--resume/);
   answer('sys.exit(1)');
-  assert.deepEqual(await mod.protectReopen(mine, data), { refused: true }, 'no answer: it stays closed');
+  assert.deepEqual(await mod.protectReopen(mine, data), { refused: true, why: '' }, 'no answer: it stays closed');
   fs.rmSync(path.join(fw, 'plugins', 'aios', 'commands', 'protected.md'));
-  assert.deepEqual(await mod.protectReopen(mine, data), { refused: true }, 'an older framework: it stays closed');
+  assert.deepEqual(await mod.protectReopen(mine, data), { refused: true, why: '' }, 'an older framework: it stays closed');
 });
 
 test('every other session opens as it always did, and one from the AIOS folder asks nothing', async (t) => {
@@ -150,13 +162,14 @@ test('the button: a live one is revealed, a restored one is replaced, a refusal 
   assert.deepEqual(await run(new Map([['5', { kind: 'term', name: 'protected', exited: true }]]), L), [NEW]);
   assert.deepEqual(await run(new Map([['r', { kind: 'restore', name: 'protected' }]]), L), ['close r', NEW]);
   for (const bad of [{ refused: true }, null, new Error('x')]) assert.deepEqual(await run(new Map([['r', { kind: 'restore', name: 'protected' }]]), bad), ['toast protected.failed'], 'and the old tab stays');
+  assert.deepEqual(await run(new Map(), { refused: true, why: 'x' }), ['toast protected.failedWhy'], 'with its reason, when there is one');
 });
 
 test('every start goes through the one check, and a protected one never falls back to another folder', () => {
   assert.equal(app.match(/glassShell\.ptySpawn\(/g)?.length, 1, 'a second way to start a session would skip the protection');
   const cp = grab(/^async function createPane\([\s\S]*?\n {2}oscPane = id;/m, 'createPane');
   assert.ok(cp.indexOf('protectedReopen(cmd)') > 0 && cp.indexOf('protectedReopen(cmd)') < cp.indexOf('ptySpawn('));
-  assert.match(cp, /if \(l && l\.refused\) \{ toast\(t\('protected\.failedReopen'\), PROTECTED_TOAST_MS\); return null; \}/);
+  assert.match(cp, /if \(l && l\.refused\) \{ toast\(t\('protected\.failedReopen'\) \+ \(l\.why \? ' ' \+ l\.why : ''\), PROTECTED_TOAST_MS\); return null; \}/);
   assert.match(cp, /ptySpawn\(\{[^}]*\bmustCwd\b/);
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
   const guard = main.indexOf("if (opts.mustCwd && !usable(requested)) throw");
@@ -176,6 +189,6 @@ test('it sits in the Running card, and the App holds no level, no rule and no ca
   }
   for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
-    assert.deepEqual(Object.keys(j).filter((k) => /^(?:defenses|protected)\./.test(k)), ['protected.open', 'protected.openTip', 'protected.trust', 'protected.failed', 'protected.failedReopen'], l);
+    assert.deepEqual(Object.keys(j).filter((k) => /^(?:defenses|protected)\./.test(k)), ['protected.open', 'protected.openTip', 'protected.trust', 'protected.failed', 'protected.failedWhy', 'protected.failedReopen'], l);
   }
 });

@@ -1120,7 +1120,7 @@ async function openProtected() {
   openingProtected = true;
   try {
     const l = await window.glassShell.protectedOpen().catch(() => null);
-    if (!l || l.refused) { toast(t('protected.failed'), PROTECTED_TOAST_MS); return; }
+    if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
     if (id != null && l.asksTrust) toast(t('protected.trust'), PROTECTED_TOAST_MS);
@@ -4924,7 +4924,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      through here, so this is the one place that puts the folder and the flags back. */
   if (cmd && !mustCwd) {
     const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true } : null));   // no answer is not a yes
-    if (l && l.refused) { toast(t('protected.failedReopen'), PROTECTED_TOAST_MS); return null; }
+    if (l && l.refused) { toast(t('protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
     if (l) { cmd = l.cmd; cwd = l.cwd; mustCwd = true; }
   }
   /* Issue 95: never start a second session under a name a live process outside the App

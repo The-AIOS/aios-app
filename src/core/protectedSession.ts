@@ -33,6 +33,12 @@ export function parseProtectedPlan(stdout: string): ProtectedPlan | null {
   return { cwd, args, prompt };
 }
 
+/** Why the framework refused, in its own words, or ''. It is shown to the operator, so one plain line and nothing else. */
+export function refusalReason(stderr: string): string {
+  const m = /no protected session was prepared: ([^\r\n]+)/.exec(String(stderr ?? ''));
+  return m ? m[1].replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 240) : '';
+}
+
 /** The session a command reopens, or '' when it reopens none by id (`--resume` alone is claude's own picker). */
 export function resumedId(cmd: string): string {
   const m = /(?:^|\s)--resume(?:=|\s+)(["']?)([A-Za-z0-9-]{8,})\1(?=\s|$)/.exec(String(cmd ?? ''));
