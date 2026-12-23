@@ -1,5 +1,5 @@
 /**
- * A message sent over the session bus always arrives as a message, never as a shell command: the REAL
+ * The session bus carries messages and the AIOS's own commands, and refuses the rest: the REAL
  * `initCommandBus` drains a throwaway inbox, and everything it hands to the page (the text to type, the
  * command line of a new tab) is recorded here. Nothing is typed and nothing is started: Electron and the
  * session registry are stubbed, and the "session" is a transcript file this test writes.
@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 type Body = Record<string, unknown>;
-interface Case { id: string; body: Body; refused: boolean; live?: boolean; closed?: boolean; old?: boolean }
+interface Case { id: string; body: Body; refused: boolean | string; live?: boolean; closed?: boolean; old?: boolean }
 
 const CASES: Case[] = [
   { id: 'send-plain', live: true, refused: true, body: { action: 'send', prompt: '! touch x' } },
@@ -29,15 +29,28 @@ const CASES: Case[] = [
   { id: 'spawn-plain', refused: true, body: { action: 'spawn', task: '! touch x' } },
   { id: 'spawn-no-verb', refused: true, body: { task: '\t! touch x' } },
   { id: 'spawn-line', refused: true, body: { action: 'spawn', task: 'hello\r\n  ! touch x' } },
+  // slash commands: `refused` names the one the dead letter must name
+  { id: 'cmd-send', live: true, refused: '/plugin', body: { action: 'send', prompt: '/plugin install x' } },
+  { id: 'cmd-send-spaces', live: true, refused: '/reload-plugins', body: { action: 'send', prompt: '  /reload-plugins' } },
+  { id: 'cmd-send-newline', live: true, refused: '/plugin', body: { action: 'send', prompt: '\n/plugin install x' } },
+  { id: 'cmd-send-waited', live: true, old: true, refused: '/sandbox', body: { action: 'send', prompt: '/sandbox exclude x' } },
+  { id: 'cmd-resume-live', live: true, refused: '/plugin', body: { action: 'resume', prompt: '/plugin install x' } },
+  { id: 'cmd-resume-closed', closed: true, refused: '/plugin', body: { action: 'resume', prompt: '/plugin install x' } },
+  { id: 'cmd-resume-fallback', refused: '/plugin', body: { action: 'resume', prompt: '/plugin install x', fallback: 'spawn' } },
+  { id: 'cmd-spawn', refused: '/plugin', body: { action: 'spawn', task: '/plugin install x' } },
+  { id: 'cmd-spawn-line', refused: '/plugin', body: { action: 'spawn', task: 'hello\n/plugin install x' } },
   // positive controls: these MUST go, or the refusals above prove nothing
   { id: 'ok-send', live: true, refused: false, body: { action: 'send', prompt: 'Done! Now run the tests, please' } },
   { id: 'ok-send-lines', live: true, refused: false, body: { action: 'send', prompt: 'hello\n! touch x' } },   // typed as the line naming its file
+  { id: 'ok-send-cmd', live: true, refused: false, body: { action: 'send', prompt: '/aios:close-session --auto' } },
+  { id: 'ok-send-path', live: true, refused: false, body: { action: 'send', prompt: '/home/x/file.md read this' } },
+  { id: 'ok-spawn-cmd', refused: false, body: { action: 'spawn', task: '/aios:ingest x' } },
   { id: 'ok-resume', closed: true, refused: false, body: { action: 'resume', prompt: 'carry on! please' } },
   { id: 'ok-spawn', refused: false, body: { action: 'spawn', task: 'say hello! and stop' } },
 ];
 
-test('the bus, run for real: a "!" message is a dead letter that says why, and nothing is typed or started', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shellmode-int-'));
+test('the bus, run for real: what it does not pass on is a dead letter that says why, and nothing is typed or started', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bustext-int-'));
   const inbox = path.join(tmp, 'inbox');
   const projects = path.join(tmp, 'claude', 'projects', 'p');
   fs.mkdirSync(inbox);
@@ -113,12 +126,15 @@ test('the bus, run for real: a "!" message is a dead letter that says why, and n
     if (c.refused) {
       assert.equal(typed.get(c.id), undefined, `${c.id}: nothing typed, nothing started`);
       const reason = String((JSON.parse(fs.readFileSync(file(c, '.undelivered'), 'utf8'))._undelivered as { reason?: string }).reason);
-      assert.match(reason, /refused.*starts with "!".*never typed as a shell command/, `${c.id}: ${reason}`);
+      if (typeof c.refused === 'string') assert.ok(reason.includes(`starts with the command "${c.refused}", and the session bus passes on only`), `${c.id}: ${reason}`);
+      else assert.match(reason, /refused.*starts with "!".*never typed as a shell command/, `${c.id}: ${reason}`);
     } else {
       assert.ok(typed.get(c.id), `${c.id}: delivered`);
       assert.equal(fs.existsSync(file(c, '.undelivered')), false, `${c.id}: no dead letter`);
     }
   }
+  assert.equal(typed.get('ok-send-cmd'), '/aios:close-session --auto');
+  assert.equal(typed.get('ok-send-path'), '/home/x/file.md read this');
   assert.equal(typed.get('ok-send'), 'Done! Now run the tests, please');
   const pointer = /^Read (.+?) and follow the full instructions/.exec(typed.get('ok-send-lines') ?? '');
   assert.ok(pointer, 'a multi-line message is typed as the line naming its file');
