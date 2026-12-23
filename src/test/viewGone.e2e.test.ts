@@ -16,7 +16,7 @@ import * as path from 'path';
 import { electronBinary, launchApp, waitFor, sleep, type App } from './appHarness';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
-const { bin, why } = electronBinary();
+const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 const WAIT_MS = 4000;   // AIOS_VIEW_WAIT_MS for these runs: the production two minutes, shortened
 
