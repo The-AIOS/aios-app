@@ -375,7 +375,9 @@ test('the question: on Next steps and after an update, two answers alike; only "
   assert.equal([...app.matchAll(/countSet\(/g)].length, 3, 'the Settings switch and the two answers; nothing else sets it');
   // closing by hand is the asked record; nothing else writes it
   const close = /async function requestClosePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
-  assert.match(close, /if \(p\.kind === 'view' && \(p\.path === '::count' \|\| p\.path === '::nextsteps'\)\) await window\.glassShell\.countClosed\(\)/, 'closing the question by hand');
+  assert.match(close, /if \(p\.kind === 'view' && \(p\.path === '::count' \|\| \(p\.path === '::nextsteps' && p\.countSeen\)\)\) await window\.glassShell\.countClosed\(\)/, 'closing the question by hand: its own tab, or Next steps once the question was in view');
+  assert.match(next, /countNoticeBody\(count, 'ns-b'\);\n\s+watchCountSeen\(count\);/, 'Next steps watches whether its question is in view');
+  assert.equal([...app.matchAll(/\.countSeen = true/g)].length, 1, 'one place says the question was seen (viewCountSeen.e2e.test.ts runs it)');
   assert.equal([...app.matchAll(/countClosed\(/g)].length, 1, 'only the hand close writes the asked record');
   assert.ok(!/countClosed|countSet/.test(/function closePane\(id\) \{[\s\S]*?\n\}/.exec(app)![0]), 'a programmatic close writes nothing, so a question never seen is asked again');
   assert.ok(!/countSet|countClosed/.test(tab.replace(/await countNoticeBody[^\n]*/, '')), 'opening the question writes nothing');

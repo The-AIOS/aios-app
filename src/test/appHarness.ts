@@ -51,7 +51,8 @@ export interface App {
   request(file: string, body: Record<string, unknown>): string;
   /** A DevTools session on the App's page. A new one each call: a crashed page drops the old one. */
   page(ms?: number): Promise<Cdp>;
-  stop(): Promise<void>;
+  /** `keep`: leave its HOME and settings, for a second launch (LaunchOpts.root). */
+  stop(keep?: boolean): Promise<void>;
 }
 
 export interface LaunchOpts {
@@ -59,6 +60,8 @@ export interface LaunchOpts {
   env?: Record<string, string>;
   /** The App exits by itself after this long, whatever the test does. */
   maxLifeMs?: number;
+  /** Launch again on what an earlier App left (its `root`, stopped with keep), instead of a fresh folder. */
+  root?: string;
   /** Called with the fresh HOME before the App starts (seed the inbox, the registry…). */
   before?: (home: string) => void;
 }
@@ -66,12 +69,13 @@ export interface LaunchOpts {
 const repoRoot = path.resolve(__dirname, '..', '..');
 
 export function launchApp(bin: string, opts: LaunchOpts = {}): App {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-e2e-'));
+  const root = opts.root ?? fs.mkdtempSync(path.join(os.tmpdir(), 'aios-e2e-'));
   const home = path.join(root, 'home');
   const ud = path.join(root, 'ud');
   const inbox = path.join(home, '.aios', 'spawn-inbox');
   fs.mkdirSync(inbox, { recursive: true });
   fs.mkdirSync(ud, { recursive: true });
+  fs.rmSync(path.join(ud, 'DevToolsActivePort'), { force: true });   // an earlier launch's port
   opts.before?.(home);
   /* A clean environment, not a copy of ours: a test run from inside a Claude session or an IDE carries markers
      (CLAUDE_*, the framework path, AIOS_*) that would point the App back at the real machine. */
@@ -113,14 +117,14 @@ export function launchApp(bin: string, opts: LaunchOpts = {}): App {
       }, ms);
       return Cdp.connect(target.webSocketDebuggerUrl);
     },
-    async stop() {
+    async stop(keep = false) {
       process.removeListener('exit', onExit);
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGTERM');
         const gone = await Promise.race([new Promise<boolean>((r) => child.once('exit', () => r(true))), sleep(5000).then(() => false)]);
         if (!gone) child.kill('SIGKILL');
       }
-      try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
+      if (!keep) try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
     },
   };
 }
