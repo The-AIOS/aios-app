@@ -67,6 +67,14 @@ export function frameworkRoot(): string | undefined {
   try { return fs.realpathSync(frameworkTarget()); } catch { return undefined; }
 }
 
+/** #199: whether this framework has `/aios:defenses` (0.8.27 or later). The App only opens a session on it: it reads no
+ *  level and writes no rule. */
+export function hasDefensesCommand(): boolean {
+  const r = frameworkRoot();
+  if (!r) return false;
+  try { return fs.statSync(path.join(r, 'plugins', 'aios', 'commands', 'defenses.md')).isFile(); } catch { return false; }
+}
+
 /** The folder the framework is meant to be in, whether or not it exists yet: what the operator set,
  *  the env override, or ~/aios. frameworkRoot() is this folder once it exists. */
 export function frameworkTarget(): string {

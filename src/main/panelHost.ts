@@ -227,8 +227,6 @@ export class PanelHost {
 
   /** Unconditional — every existing caller keeps exactly the behaviour it had (a renderer that
    *  just reloaded needs the state whether or not it changed). It also records what was sent. */
-  /** #199: the settings the defense switch reads changed; the sidebar asks the switch again. */
-  postDefensesChanged(): void { this.post({ type: 'defensesChanged' }); }
 
   postState(): void {
     const snap = this.stateSnapshot();
@@ -393,6 +391,8 @@ export class PanelHost {
     const paneOf = aios.paneOfSessions(aios.listRunningAgents().filter(aios.isOperatorSession));
     this.post({
       type: 'running',
+      /* #199: whether this framework has /aios:defenses (0.8.27 or later): the card's Edit defenses button opens it. */
+      defenses: aios.hasDefensesCommand(),
       /* Review blocker 6: liveness ("(ended)") is judged against EVERY registered session,
          never the filtered panel list — a session the panel hides is still alive in its tab. */
       alive: aios.listRunningAgents().map((a) => ({ id: a.sessionId, name: a.name })),

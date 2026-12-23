@@ -70,7 +70,6 @@ import * as starAsk from './starAsk';
 import { redactSecrets } from './redact';
 import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
 import * as connectors from './connectors';
-import * as defenses from './defenses';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
@@ -1337,7 +1336,6 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
 }
 
 let host: PanelHost | undefined;
-let stopDefensesWatch: (() => void) | undefined;   // #199: the settings folders the defense switch reads
 
 /* THE MENU-BAR ICON (macOS; docs/rfcs/menu-bar.md). Created after the window, fed by the panel's own
    2 s pulse, never under a smoke/shot/eval run. `syncMenuBar` is the one place that decides whether it
@@ -2151,29 +2149,6 @@ ipcMain.handle('shell:setPrimaryIdentity', (_e, name: string) => { const r = aio
 ipcMain.handle('accounts:list', () => aios.anthropicAccounts());
 ipcMain.handle('accounts:swap', (_e, email: string) => aios.swapAccount(String(email)));
 ipcMain.handle('rotation:get', () => aios.rotationSetting());
-/* #199: the defense level, only through the framework's switch (main/defenses.ts). The window asks for a lowering by kind;
-   the operator's yes is asked below, in main, never taken from the window. */
-ipcMain.handle('defenses:check', () => defenses.defensesCheck());
-ipcMain.handle('defenses:raise', () => defenses.defensesRaise());
-ipcMain.handle('defenses:lower', (_e, kind: unknown) => defenses.defensesLower(kind === 'update' ? 'update' : 'standard'));
-/* The yes for a lowering is asked here, in a native dialog that shows the switch's own list, never in the page: Cancel is the
-   default and the Escape answer. A long list is shown up to DEFENSES_LIST_MAX lines, then how many more. */
-const DEFENSES_LIST_MAX = 40;
-defenses.setLowerConfirm(async (kind, plan) => {
-  const shown = plan.slice(0, DEFENSES_LIST_MAX).map((l) => '· ' + l);
-  if (plan.length > DEFENSES_LIST_MAX) shown.push(t('defenses.lowerMore', { n: plan.length - DEFENSES_LIST_MAX }));
-  const opts: Electron.MessageBoxOptions = {
-    type: 'warning',
-    buttons: [t('modal.cancel'), t('defenses.lowerConfirm')],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-    message: t(kind === 'update' ? 'defenses.lowerUpdateTitle' : 'defenses.lowerTitle'),
-    detail: t(kind === 'update' ? 'defenses.lowerUpdateIntro' : 'defenses.lowerIntro') + '\n' + (plan.length ? shown.join('\n') : t('defenses.lowerNothing')),
-  };
-  const r = mainWin && !mainWin.isDestroyed() ? await dialog.showMessageBox(mainWin, opts) : await dialog.showMessageBox(opts);
-  return r.response === 1;
-});
 /* #313: the renderer says whether the self-update session main asked for opened; the run is marked only then, and only for
    this App's own version. */
 ipcMain.on('pair:opened', (_e, v: { appVersion?: unknown; opened?: unknown }) => {
@@ -2984,7 +2959,6 @@ app.whenReady().then(() => {
   applyQuickBar();
   app.on('will-quit', () => quickBar?.dispose());
   host = new PanelHost(win.webContents);
-  if (!stopDefensesWatch) stopDefensesWatch = defenses.watchDefenses(() => host?.postDefensesChanged());   // #199
   host.onRunning = (running) => menuBar?.update(running);
   host.start();
   syncMenuBar();
