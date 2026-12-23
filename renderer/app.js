@@ -1107,15 +1107,25 @@ window.addEventListener('focus', refreshSalutes);
    Focus is the right trigger because every path that changes a connector leaves this window: a
    guided session in a pane, a terminal, a browser consent screen. Coming back IS the signal. */
 window.addEventListener('focus', () => void refreshConnectors());
-/* ── #199: Edit defenses ── one button in the Running card, and nothing else in the App: it opens a session named `defenses`
-   whose first prompt is /aios:defenses (the framework's command, The-AIOS/aios#346), the way the update pill opens /aios:update.
-   That session says how guarded this AIOS is and asks what to do; the App reads no level and changes none. A live one is
-   revealed instead of opening a second; a restored one that was never resumed is closed, the new run replaces it. */
-function openDefenses() {
-  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'defenses' && !p.exited);
+/* ── #199: Open a protected session ── one button in the Running card. The session is for something the operator does not trust:
+   the framework prepares its folder and its rules (main/protectedSession), the App starts it there. The other sessions are not
+   touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
+   never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
+const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
+const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+let openingProtected = false;
+async function openProtected() {
+  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
   if (live) { setActive(live[0]); return; }
-  for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'defenses') closePane(id);
-  void createPane(ritual('defenses', '/aios:defenses'));
+  if (openingProtected) return;
+  openingProtected = true;
+  try {
+    const l = await window.glassShell.protectedOpen().catch(() => null);
+    if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
+    for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
+    const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
+    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+  } finally { openingProtected = false; }
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
@@ -2372,13 +2382,13 @@ function renderPulseRunning(m) {
     for (const [tid, p] of inOrder) { const r = terminalRow(tid, p); feedMark(r, 'term', tid); runIntoGroups(tid, r); }
     if (!terms.length) box.appendChild(el('div', 'psubempty', t('pulse.noTerminals')));
   });
-  /* #199: Edit defenses, last in the card. Only with a framework that has the command (0.8.27 or later). The card is rebuilt
+  /* #199: Open a protected session, last in the card. Only with a framework that can (0.8.27 or later). The card is rebuilt
      every 2 s, so it acts on the PRESS, as the hidden-sessions toggle does; the keyboard still clicks. */
-  if (data.defenses) {
-    const b = pbtn(R, { emoji: 'shield', label: t('defenses.edit'), onClick: () => { if (b.csPressed) { b.csPressed = false; return; } openDefenses(); } });
+  if (data.protectedSession) {
+    const b = pbtn(R, { emoji: 'shield', label: t('protected.open'), onClick: () => { if (b.csPressed) { b.csPressed = false; return; } void openProtected(); } });
     b.type = 'button';
-    b.title = t('defenses.editTip');
-    b.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; e.preventDefault(); b.csPressed = true; openDefenses(); });
+    b.title = t('protected.openTip');
+    b.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; e.preventDefault(); b.csPressed = true; void openProtected(); });
   }
   feedPrime('sess', 'term');
   // close-all is only offered when there's something to close (Glass hides it at 0)
@@ -4907,10 +4917,17 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false } = {}) {
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
+  /* #199: a session that started protected is reopened protected, whichever button, tab or message reopens it. Every start goes
+     through here, so this is the one place that puts the folder and the flags back. */
+  if (cmd && !mustCwd) {
+    const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true, unknown: true } : null));   // no answer is not a yes
+    if (l && l.refused) { toast(t(l.unknown ? 'protected.unknownReopen' : 'protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
+    if (l) { cmd = l.cmd; cwd = l.cwd; mustCwd = true; }
+  }
   /* Issue 95: never start a second session under a name a live process outside the App
      already holds. Two sessions with one name make the bus refuse both, and the copy reruns the
      startup routine. A holder inside the App is each caller's to reveal (byName). */
@@ -4928,10 +4945,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
   let oscPane = null;
   term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: mustCwd || paneIsClaude(cmd), plainShell: !mustCwd && !paneIsClaude(cmd), bornAt: Date.now() };
   /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
      later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);
@@ -13979,7 +13997,7 @@ async function planMyDay() {
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
    closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field.
+   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
    DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
@@ -13987,12 +14005,6 @@ function countSentLink(parent) {
   a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
   parent.appendChild(a);
   return a;
-}
-function countDisclosure(parent, cls) {
-  parent.appendChild(el('div', cls, t('settings.countFieldsLead')));
-  const list = el('ul', cls + ' count-fields');
-  for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
-  parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
 /** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
  *  the operator has chosen (the question's tab closes). */
@@ -14947,8 +14959,8 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. Off until the operator turns it on; the question's line and "What's sent" link, then every
-       field, written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    /* #366: the install count. Off until the operator turns it on; the question's line, two short sentences, and the "What's
+       sent" link to the privacy page, which lists every field (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     const cnStatus = await window.glassShell.countStatus().catch(() => null);
@@ -14968,8 +14980,6 @@ function openSettingsTab() {
       countSentLink(cnLabel.appendChild(el('div', 'thint')));
       /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
       if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
-      countDisclosure(cnLabel, 'thint');
-      cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')));
     }
 
     // explorer settings — apply live (no restart)
@@ -17219,13 +17229,13 @@ const TOAST_MAX = 4, TOAST_MS = 3200;
      • the oldest is retired past TOAST_MAX, so a burst cannot cover the window;
      • the container is created lazily and ignores pointer events, so it can never swallow a
        click meant for what is underneath it. */
-function toast(text) {
+function toast(text, ms = TOAST_MS) {
   let host = document.getElementById('toasts');
   if (!host) { host = document.createElement('div'); host.id = 'toasts'; document.body.appendChild(host); }
   const existing = [...host.children].find((c) => c.textContent === text);
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
-    existing.dataset.timer = String(setTimeout(() => retire(existing), TOAST_MS));
+    existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
     return;
   }
   const t = document.createElement('div');
@@ -17242,7 +17252,7 @@ function toast(text) {
     oldest.remove();
   }
   setTimeout(() => t.classList.add('show'), 10);
-  t.dataset.timer = String(setTimeout(() => retire(t), TOAST_MS));
+  t.dataset.timer = String(setTimeout(() => retire(t), ms));
 }
 function retire(t) {
   if (!t) return;

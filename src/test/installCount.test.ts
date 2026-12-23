@@ -1,5 +1,5 @@
 /**
- * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main 37c925e,
+ * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main eacc148,
  * byte for byte, pinned by sha256: a new contract fails here until the code, the disclosure and the pin follow.
  */
 import { test } from 'node:test';
@@ -46,7 +46,8 @@ test('the contract states the rules the App follows: off until turned on, the qu
     '**"Don\'t count"** leaves counting off. The surface keeps a plain "off" marker, with no secret and no id in it, and does not ask again.',
     'The surface keeps a plain "asked" marker with its version, asks once more after the next update at most, then only Settings turns it on.',
     'A question that was never seen, in a hidden window, or collapsed or silenced by the system or the editor, leaves counting off with no marker, and is asked again.',
-    '**Settings** shows the same words, the "What\'s sent" link and the switch at any time.',
+    '**Settings** says what the surface keeps and sends, that nothing from the vault is sent and what turning it off does, with the "What\'s sent" link and the switch at any time.',
+    'The page that "What\'s sent" links to, the-aios.com/privacy, says so.',
     '`DO_NOT_TRACK=1` in the environment, in the App and in Glass. While it is set, the surface does not ask and sends no ping.',
     'An operator who chose to count keeps that choice while a limit holds; the pings resume when the limit is lifted.',
   ]) assert.ok(c.includes(line), line);
@@ -303,32 +304,25 @@ test('LIVE: the probe snippet reads the variable from the environment a shell gi
   assert.equal(shellDoNotTrack([run({ PATH: process.env.PATH, DO_NOT_TRACK: '0' })]), false);
 });
 
-test('the disclosure, in every locale, names every field the contract sends, the endpoint, the User-Agent and the twice-in-a-week cost', () => {
-  const fields = contractFields();
+test('the words: Settings stays short and links to the page that lists every field; no locale promises or says anonymous', () => {
+  const en = JSON.parse(read('src/i18n/locales/en.json')) as Record<string, string>;
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
-    const text = ['count', 'countHint', 'countFieldsLead', 'countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName', 'countNot', 'countSecret', 'countDnt']
-      .map((k) => { assert.ok(d['settings.' + k], `${loc} settings.${k}`); return d['settings.' + k]; }).join('\n');
-    for (const f of fields) assert.match(text, new RegExp('(^|[^a-z_])' + f + '([^a-z_]|$)'), `${loc} names ${f}`);
-    assert.ok(text.includes('count.the-aios.com'), `${loc} names the endpoint`);
-    assert.ok(text.includes(COUNT_USER_AGENT), `${loc} names the User-Agent`);
+    assert.deepEqual(Object.keys(d).filter((k) => /^settings\.count/.test(k)), ['settings.count', 'settings.countHint', 'settings.countDntSet', 'settings.countOn', 'settings.countOff'], `${loc}: no field list in Settings`);
+    assert.equal(d['settings.countHint'].match(/[.](?= |$)/g)?.length, 4, `${loc}: four sentences`);
   }
-  const en = JSON.parse(read('src/i18n/locales/en.json')) as Record<string, string>;
-  assert.match(en['settings.countSecret'], /twice that week/);
   // the maintainer's words for the question (Sat 19 Dec), and legal's: Settings carries the same line beside its switch
   const LINE = 'Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week.';
   assert.equal(en['count.lead'], LINE + ' Change it anytime in Settings.');
-  assert.equal(en['settings.countHint'], LINE);
+  assert.equal(en['settings.countHint'], LINE + ' Nothing from your vault is sent. Turning this off deletes the code and stops sending.');
   assert.equal(en['count.sent'], 'What\'s sent');
   assert.equal(en['settings.countDntSet'], 'DO_NOT_TRACK is set: nothing is sent until it is unset.');
   for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', 'whatsnew.h2', 'whatsnew.b2'])
     assert.doesNotMatch(en[k], /\b(only|ever|never|anonymous|anonymously)\b/i, `${k}: says what happens, no reassurance`);
-  assert.match(en['settings.countSecret'], /keeps counting off/);
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
     for (const [k, v] of Object.entries(d)) if (/^(count\.|settings\.count|nextSteps\.count|whatsnew\.)/.test(k)) assert.doesNotMatch(v, /Glass/, `${loc} ${k}: Glass 0.7.0 does not count, so no count string says it does`);
   }
-  assert.equal(en['settings.countDnt'], 'DO_NOT_TRACK=1 keeps counting off, even after a yes: the App does not ask and sends nothing while it is set. The App reads it from its own environment and from your bash or zsh login shell; another shell (fish, for one) is not read.');
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
     for (const [k, v] of Object.entries(d)) if (/^(count\.|settings\.count|nextSteps\.count|whatsnew\.(sub|h2|b2)$)/.test(k)) assert.doesNotMatch(v, /anonym|anónim|anônim|ανώνυμ/i, `${loc} ${k}: pseudonymous, not anonymous`);
@@ -336,11 +330,6 @@ test('the disclosure, in every locale, names every field the contract sends, the
   assert.equal(en['count.title'], 'Count this install?');
   assert.equal(en['count.yes'], 'Count this install');
   assert.equal(en['count.no'], 'Don\'t count');
-  for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
-    const v = (JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>)['settings.countDnt'];
-    assert.ok(v.includes('DO_NOT_TRACK=1') && /bash/.test(v) && /zsh/.test(v) && /fish/.test(v) && !/launchctl/.test(v), `${loc}: names where it is read, and what is not`);
-  }
-  assert.ok(contract().includes('The App\'s and Glass\'s disclosure says so.'), 'the contract asks the disclosure for the cost');
 });
 
 test('the question: on Next steps and after an update, two answers alike; only "Count this install" turns it on; "Don\'t count" is off; a hand close is the asked record', () => {
@@ -356,8 +345,7 @@ test('the question: on Next steps and after an update, two answers alike; only "
   assert.match(settings, /if \(cnStatus && cnStatus\.dnt\) cnLabel\.appendChild\(el\('div', 'thint', t\('settings\.countDntSet'\)\)\);/, 'while DO_NOT_TRACK is set, the switch says so');
   assert.match(settings, /cnToggle\.disabled = !!\(cnStatus && cnStatus\.dnt && !cnStatus\.on\);/, 'and cannot turn counting on');
   assert.match(settings, /cnToggle\.disabled = !!\(st && st\.dnt && !st\.on\);/, 'nor after turning it off');
-  assert.ok(settings.includes('countDisclosure(cnLabel'), 'Settings lists every field');
-  assert.ok(settings.includes("cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')))"), 'Settings says where DO_NOT_TRACK is read');
+  assert.ok(!app.includes('countDisclosure'), 'the fields are on the privacy page, one click away');
   assert.match(app, /const COUNT_PRIVACY_URL = 'https:\/\/the-aios\.com\/privacy';/);
   assert.match(app, /a\.addEventListener\('click', \(\) => void window\.glassShell\.openExternal\(COUNT_PRIVACY_URL\)\);/, 'What\'s sent opens the privacy page');
   const next = /function openNextStepsTab\(\) \{[\s\S]*?\n\}/.exec(app)![0];

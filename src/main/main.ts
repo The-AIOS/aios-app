@@ -74,6 +74,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
+import * as protectedSession from './protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
@@ -402,8 +403,10 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean }) => {
-  const shell = defaultShell();
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
+  /* #199: a protected pane has its own shell, folder and environment (main/protectedSession). This throws rather than start it any other way. */
+  const held = opts.mustCwd ? protectedSession.protectedStart(opts.cwd) : null;
+  const shell = held?.shell ?? defaultShell();
   /* The working directory must EXIST, or node-pty exits immediately with code 1 and every
      terminal is born "[session ended]". The old fallback was ~/aios unconditionally, so on
      any machine without the framework — every newcomer — no terminal could ever open,
@@ -418,12 +421,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   /* A bus request's `cwd` is validated where it arrives (main/busCwd: absolute, a directory, inside
      home) and granted there; it may be outside the explorer's roots, which is the point of it. */
   const requested = opts.cwd && (inAllowed(opts.cwd) || isBusCwdGranted(opts.cwd)) ? opts.cwd : undefined;
-  const cwd = [requested, aios.frameworkRoot(), os.homedir()].find(usable) as string;
-  const p = pty.spawn(shell, loginArgs(shell, !!opts.noProfile), {
+  const cwd = held?.cwd ?? [requested, aios.frameworkRoot(), os.homedir()].find(usable) as string;
+  const p = pty.spawn(shell, held?.args ?? loginArgs(shell, !!opts.noProfile), {
     name: 'xterm-256color',
     cols: opts.cols, rows: opts.rows,
     cwd,
-    env: termEnv(opts.cmd, opts.name),
+    env: held?.env ?? termEnv(opts.cmd, opts.name),
   });
   const id = nextId++;
   ptys.set(id, p);
@@ -776,7 +779,7 @@ ipcMain.handle('chat:busFrom', (_e, text: unknown, ts: unknown) => {
   return busLabelFor(busSentCache.byFp.get(busFingerprint(text)), typeof ts === 'string' ? ts : undefined, Date.now());
 });
 /* Issue 87: busCwd needs to know where the AIOS folder is (the only folder a bus session starts in). */
-setBusRoots(() => ({ framework: aios.frameworkRoot() }));
+setBusRoots(() => ({ framework: aios.frameworkRoot(), protectedDir: protectedSession.remembered(app.getPath('userData')) }));
 ipcMain.handle('chat:voice', () => {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(aios.claudeConfigDir(), 'settings.json'), 'utf8')) as { voice?: { enabled?: unknown; mode?: unknown }; voiceEnabled?: unknown };
@@ -2000,6 +2003,9 @@ ipcMain.handle('shell:nameHolder', (_e, cmd: unknown) => {
   const h = heldElsewhere(name, all, aios.inAppSessionIds(all));
   return h ? { name, pid: h.pid } : null;
 });
+/* #199: a protected session, new or reopened (main/protectedSession). Reopen: null = nothing to protect, run it as it is. */
+ipcMain.handle('protected:open', () => protectedSession.openProtected(app.getPath('userData')));
+ipcMain.handle('protected:reopen', (_e, cmd: unknown) => protectedSession.protectReopen(String(cmd ?? ''), app.getPath('userData')));
 ipcMain.on('pty:programStatus', (_e, m: { sessionId?: string; data?: string; at?: number }) => {
   host?.setProgramStatus(String(m?.sessionId ?? ''), String(m?.data ?? ''), Number(m?.at) || Date.now());
 });

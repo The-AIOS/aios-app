@@ -35,7 +35,7 @@ const MAX_LEN = 4096;
  * Paths are compared on their on-disk spelling, case-folded on macOS and Windows (security review). A refusal names
  * the folder and why.
  */
-export interface BusRoots { framework?: string }
+export interface BusRoots { framework?: string; protectedDir?: string }
 let rootsOf: () => BusRoots = () => ({});
 /** Main wires where the framework is; tests pass their own. */
 export function setBusRoots(fn: () => BusRoots): void { rootsOf = fn; }
@@ -63,6 +63,8 @@ function placeProblem(dir: string, home: string, roots: BusRoots, start: boolean
   if (d === h) return 'it is the home folder itself';
   if (d.slice(h.length + 1).split('/').some((c) => c.startsWith('.'))) return 'it is inside a hidden folder (a name starting with a dot), where settings and keys live';
   if (/^(library|appdata)(\/|$)/i.test(d.slice(h.length + 1))) return 'it is inside ~/Library (or AppData), where apps keep their data and login items';   // review: ~/Library/LaunchAgents
+  const pd = roots.protectedDir ? real(roots.protectedDir) ?? norm(roots.protectedDir) : null;
+  if (pd && (d === pd || d.startsWith(pd + '/'))) return "it is the protected session's folder, which only a protected session works in";   // #199: what the operator does not trust lives there
   if (fw && (d === fw || d.startsWith(fw + '/'))) return 'it is the AIOS folder or inside it, which a bus session already starts in';
   if (fw && fw.startsWith(d + '/')) return 'it contains the AIOS folder, which would bring the vault back in through a side door';   // security review
   return '';
