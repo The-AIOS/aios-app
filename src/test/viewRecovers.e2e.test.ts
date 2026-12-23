@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { electronBinary, launchApp, waitFor, type App, type Cdp } from './appHarness';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
-const { bin, why } = electronBinary();
+const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 
 /** Everything a pane's terminal holds, as text (scrollback and screen). */
