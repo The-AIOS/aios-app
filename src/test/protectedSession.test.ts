@@ -65,7 +65,7 @@ let tmp = ''; let fw = ''; let folder = ''; let data = ''; let mod: typeof impor
 const answer = (body: string): void => fs.writeFileSync(path.join(fw, 'hooks', 'install', 'defenses.py'),
   `import sys\nopen(${JSON.stringify(path.join(tmp, 'calls'))}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n${body}\n`);
 const good = (): void => answer(`print(${JSON.stringify(JSON.stringify({ contract: 1, cwd: folder, args: ARGS, prompt: '/aios:protected' }))})`);
-const calls = (): string[] => { try { return fs.readFileSync(path.join(tmp, 'calls'), 'utf8').trim().split('\n'); } catch { return []; } };
+const calls = (): string[] => { try { return fs.readFileSync(path.join(tmp, 'calls'), 'utf8').trim().split(/\r?\n/); } catch { return []; } };
 const transcript = (id: string, cwd: string): string => {
   const d = path.join(tmp, 'claude', 'projects', 'p'); fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(d, `${id}.jsonl`), JSON.stringify({ cwd }) + '\n');

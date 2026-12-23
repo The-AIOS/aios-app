@@ -13995,7 +13995,7 @@ async function planMyDay() {
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
    closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line and link, then every field.
+   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
    DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
@@ -14003,12 +14003,6 @@ function countSentLink(parent) {
   a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
   parent.appendChild(a);
   return a;
-}
-function countDisclosure(parent, cls) {
-  parent.appendChild(el('div', cls, t('settings.countFieldsLead')));
-  const list = el('ul', cls + ' count-fields');
-  for (const k of ['countFieldWeek', 'countFieldVersion', 'countFieldFramework', 'countFieldWeekName']) list.appendChild(el('li', '', t('settings.' + k)));
-  parent.append(list, el('div', cls, t('settings.countNot')), el('div', cls, t('settings.countSecret')));
 }
 /** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
  *  the operator has chosen (the question's tab closes). */
@@ -14938,8 +14932,8 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
-    /* #366: the install count. Off until the operator turns it on; the question's line and "What's sent" link, then every
-       field, written from the count's privacy contract (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    /* #366: the install count. Off until the operator turns it on; the question's line, two short sentences, and the "What's
+       sent" link to the privacy page, which lists every field (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
     const cnToggle = document.createElement('input');
     cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
     const cnStatus = await window.glassShell.countStatus().catch(() => null);
@@ -14959,8 +14953,6 @@ function openSettingsTab() {
       countSentLink(cnLabel.appendChild(el('div', 'thint')));
       /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
       if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
-      countDisclosure(cnLabel, 'thint');
-      cnLabel.appendChild(el('div', 'thint', t('settings.countDnt')));
     }
 
     // explorer settings — apply live (no restart)

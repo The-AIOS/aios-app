@@ -73,7 +73,7 @@ async function plan(dataDir: string): Promise<ProtectedPlan | null> {
   return p;
 }
 
-const shell = (): ReturnType<typeof typedShellFor> => typedShellFor(process.platform, process.env.SHELL);
+const shell = (): ReturnType<typeof typedShellFor> => typedShellFor(process.platform);   // the App starts its own shell; $SHELL is whatever launched the App
 
 /** Will Claude Code ask "Trust this folder?" before the session starts? It does the first time it sees one. The App does not
  *  answer for the operator; it says what the question is about, because it reads alarming right after "I don't trust this". */

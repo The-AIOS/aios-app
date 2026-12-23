@@ -624,7 +624,7 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 /* Settings → the chat's reading font and size: a line drawn the way the chat will draw it (the same two custom properties the chat view reads). */
 .chat-pref-sample { margin: 10px 0 2px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--chat-out-bg); color: var(--ink);
                     font-family: var(--chat-font, inherit); font-size: calc(var(--chat-size, 14) * 1px); line-height: 1.6; }
-.ttoggle { width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }
+.ttoggle { flex: none; width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }
 .tpath { color: var(--subtle); font-size: 11.5px; font-family: var(--mono); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tacts { display: flex; gap: 8px; margin-top: 14px; }
 .tbrand { margin-bottom: 30px; }
