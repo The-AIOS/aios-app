@@ -313,7 +313,7 @@ test('the words: Settings stays short and links to the page that lists every fie
   // the maintainer's words for the question (Sat 19 Dec), and legal's: Settings carries the same line beside its switch
   const LINE = 'Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week.';
   assert.equal(en['count.lead'], LINE + ' Change it anytime in Settings.');
-  assert.equal(en['settings.countHint'], LINE + ' Nothing from your vault is sent. Turning this off deletes it and stops sending.');
+  assert.equal(en['settings.countHint'], LINE + ' Nothing from your vault is sent. Turning this off deletes the code and stops sending.');
   assert.equal(en['count.sent'], 'What\'s sent');
   assert.equal(en['settings.countDntSet'], 'DO_NOT_TRACK is set: nothing is sent until it is unset.');
   for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', 'whatsnew.h2', 'whatsnew.b2'])

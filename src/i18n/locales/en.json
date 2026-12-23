@@ -451,7 +451,7 @@
   "settings.autoUpdates": "Automatic updates",
   "settings.autoUpdatesHint": "Rituals auto-pull framework updates when behind",
   "settings.count": "Count this install",
-  "settings.countHint": "Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week. Nothing from your vault is sent. Turning this off deletes it and stops sending.",
+  "settings.countHint": "Help us know how many of us use the AIOS. If you say yes, the App keeps a random code on this computer and sends one ping a week. Nothing from your vault is sent. Turning this off deletes the code and stops sending.",
   "settings.countDntSet": "DO_NOT_TRACK is set: nothing is sent until it is unset.",
   "settings.countOn": "Counting on: one ping a week",
   "settings.countOff": "Counting off: the code is deleted",
