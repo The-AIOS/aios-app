@@ -1,5 +1,5 @@
 /**
- * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main 37c925e,
+ * #366: the install count, against its contract. The fixture is The-AIOS/forum COUNT-PRIVACY.md at forum main eacc148,
  * byte for byte, pinned by sha256: a new contract fails here until the code, the disclosure and the pin follow.
  */
 import { test } from 'node:test';

@@ -1,6 +1,6 @@
 /**
  * The install count (#366), written from the count service's privacy contract, The-AIOS/forum
- * COUNT-PRIVACY.md (forum main 37c925e). No file and no clock of its own, so every rule below is tested as it is
+ * COUNT-PRIVACY.md (forum main eacc148). No file and no clock of its own, so every rule below is tested as it is
  * written; the one network call, sendPing, takes its URL, so the tests read its exact bytes from a local stand-in.
  * The files and the timer are main's (src/main/installCount.ts).
  *
@@ -26,9 +26,9 @@ import * as https from 'https';
 export const COUNT_URL = 'https://count.the-aios.com/v1/ping';
 /** The one User-Agent the ping carries: no platform, version or machine detail. */
 export const COUNT_USER_AGENT = 'aios-count/1';
-/** The contract this code is written from: COUNT-PRIVACY.md at forum main 37c925e, by sha256. The test pins the
+/** The contract this code is written from: COUNT-PRIVACY.md at forum main eacc148, by sha256. The test pins the
  *  fixture copy to it, and the disclosure to the fixture's fields, so a new contract fails here until both follow. */
-export const COUNT_CONTRACT_SHA256 = 'ab8c7701428349d3a11f950658bc2ddb58152024a58c9d718d914fcd1004a0d1';
+export const COUNT_CONTRACT_SHA256 = '8c980a04dfbe87778a8b18e51e947e3b297398b657769c55f335ecc347dbcfd8';
 
 export const RETRY_MIN_MS = 60 * 60 * 1000;
 export const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
