@@ -74,6 +74,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
+import * as protectedSession from './protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
@@ -402,7 +403,7 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean }) => {
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
   const shell = defaultShell();
   /* The working directory must EXIST, or node-pty exits immediately with code 1 and every
      terminal is born "[session ended]". The old fallback was ~/aios unconditionally, so on
@@ -418,6 +419,8 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   /* A bus request's `cwd` is validated where it arrives (main/busCwd: absolute, a directory, inside
      home) and granted there; it may be outside the explorer's roots, which is the point of it. */
   const requested = opts.cwd && (inAllowed(opts.cwd) || isBusCwdGranted(opts.cwd)) ? opts.cwd : undefined;
+  /* #199: a protected session is protected BY its folder. The fallbacks below would start it in the AIOS folder, bare. */
+  if (opts.mustCwd && !usable(requested)) throw new Error('the protected folder cannot be used');
   const cwd = [requested, aios.frameworkRoot(), os.homedir()].find(usable) as string;
   const p = pty.spawn(shell, loginArgs(shell, !!opts.noProfile), {
     name: 'xterm-256color',
@@ -2000,6 +2003,9 @@ ipcMain.handle('shell:nameHolder', (_e, cmd: unknown) => {
   const h = heldElsewhere(name, all, aios.inAppSessionIds(all));
   return h ? { name, pid: h.pid } : null;
 });
+/* #199: a protected session, new or reopened (main/protectedSession). Reopen: null = nothing to protect, run it as it is. */
+ipcMain.handle('protected:open', () => protectedSession.openProtected(app.getPath('userData')));
+ipcMain.handle('protected:reopen', (_e, cmd: unknown) => protectedSession.protectReopen(String(cmd ?? ''), app.getPath('userData')));
 ipcMain.on('pty:programStatus', (_e, m: { sessionId?: string; data?: string; at?: number }) => {
   host?.setProgramStatus(String(m?.sessionId ?? ''), String(m?.data ?? ''), Number(m?.at) || Date.now());
 });

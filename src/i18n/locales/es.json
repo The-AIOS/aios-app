@@ -1290,7 +1290,7 @@
   "shortcut.save": "Guardar el archivo abierto",
   "whatsnew.tab": "Novedades",
   "whatsnew.title": "Novedades de AIOS {version}",
-  "whatsnew.sub": "Cuando una sesión se detiene por su límite de uso, la App pasa a tu siguiente cuenta y sigue, Editar defensas abre una sesión que te ayuda a elegir qué tan protegido está tu AIOS, hay un conteo de instalaciones que puedes encender, y las reconexiones de Remote Control ya no se dan por fallidas.",
+  "whatsnew.sub": "Cuando una sesión se detiene por su límite de uso, la App pasa a tu siguiente cuenta y sigue, lo que no te da confianza se puede abrir en una sesión protegida, aparte, hay un conteo de instalaciones que puedes encender, y las reconexiones de Remote Control ya no se dan por fallidas.",
   "whatsnew.h1": "¿Se detuvo por el límite? La App sigue",
   "whatsnew.b1": "Cuando una sesión se detiene por el límite de 5 horas o semanal de Claude Code, la App cambia a tu siguiente cuenta disponible y le dice a cada sesión detenida que continúe, una sola vez. Sigue tu ajuste de rotación, el mismo que muestran los Ajustes. Si la rotación está apagada o en pausa, o una cuenta cambió en los últimos 15 minutos, no cambia nada. Si no hay otra cuenta libre, te lo dice. Un mensaje de límite que solo aparece citado, en una respuesta o en un archivo, nunca lo activa.",
   "whatsnew.h2": "Un conteo de instalaciones que puedes encender",
@@ -1301,8 +1301,8 @@
   "whatsnew.b4": "Ayuda → Únete a la comunidad abre el Discord de AIOS en tu navegador, y los Próximos pasos de la configuración también terminan con eso. Solo abre la invitación: no se envía nada y no necesitas iniciar sesión.",
   "whatsnew.h5": "La vista de chat sigue el ritmo",
   "whatsnew.b5": "Un mensaje que enviaste con una imagen pegada sale de la franja En cola en cuanto llega. Si usas el modo vim de Claude Code, un borrador en el que moviste el cursor en la terminal sigue siendo un borrador para la vista de chat; vacía el prompt con Esc o Ctrl-U y la vista de chat vuelve a enviar.",
-  "whatsnew.h6": "Defensas que tú controlas",
-  "whatsnew.b6": "Editar defensas, en la tarjeta En ejecución, abre una sesión que te dice en palabras sencillas qué tan protegido está tu AIOS y te pregunta qué quieres hacer. Si las refuerzas, los comandos que Claude corre en tu computadora quedan en un sandbox, una cerca que limita lo que pueden tocar: no pueden cambiar los hooks, las conexiones ni los plugins de AIOS, abrir los archivos donde tus conexiones guardan sus claves ni llegar a internet, salvo para buscar actualizaciones. Con las conexiones propias de AIOS, Claude pregunta antes de enviar correos o compartir archivos desde tu cuenta de Google, y antes de publicar en Slack o en el Forum. Sus otras herramientas aún pueden leer y cambiar tus archivos, y abrir páginas web. Nada cambia hasta que tú eliges. Necesita el framework v0.8.27 o posterior.",
+  "whatsnew.h6": "Una sesión protegida para lo que no te da confianza",
+  "whatsnew.b6": "Abrir una sesión protegida, en la tarjeta En ejecución, es para un archivo, un proyecto o un skill de alguien que no conoces. Los comandos que Claude corre en esa sesión no tienen internet, no pueden abrir los archivos donde tus conexiones guardan sus claves ni cambiar tu AIOS. Ahí tus conexiones están apagadas, y la web también. Claude aún puede leer los archivos de tu computadora. Tus otras sesiones siguen funcionando como siempre y, al terminar, solo la cierras. Si la vuelves a abrir desde la App, regresa protegida. Necesita el framework v0.8.27 o posterior.",
   "whatsnew.more": "Notas completas en GitHub →",
   "star.ask": "La AIOS App es gratuita y de código abierto. Si te ha sido útil, una estrella ayuda a que otras personas la encuentren.",
   "star.yes": "Darle una estrella en GitHub",
@@ -1771,6 +1771,9 @@
   "limit.noAccount": "Una sesión llegó a su límite {kind} (se restablece {resets}). No hay otra cuenta disponible, así que no se cambió nada.",
   "limit.noAccountNoReset": "Una sesión llegó a su límite {kind}. No hay otra cuenta disponible, así que no se cambió nada.",
   "limit.switchFailed": "Una sesión llegó a su límite {kind} y no se pudo cambiar a la siguiente cuenta. Cámbiala a mano desde el menú de cuentas.",
-  "defenses.edit": "Editar defensas",
-  "defenses.editTip": "Abre una sesión que muestra qué tan protegido está tu AIOS y te pregunta qué quieres hacer"
+  "protected.open": "Abrir una sesión protegida",
+  "protected.openTip": "Para algo en lo que no confías: ahí los comandos no tienen internet ni pueden ver tus claves. Tus otras sesiones siguen igual",
+  "protected.trust": "Claude pregunta una sola vez si confías en esta carpeta. Es la que AIOS acaba de crear para esta sesión, así que elige Yes.",
+  "protected.failed": "No se pudo preparar la protección, así que no se abrió ninguna sesión. Revisa que tu AIOS esté actualizado e inténtalo de nuevo.",
+  "protected.failedReopen": "Esta sesión estaba protegida y no se pudo volver a preparar la protección, así que sigue cerrada."
 }

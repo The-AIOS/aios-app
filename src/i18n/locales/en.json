@@ -1290,7 +1290,7 @@
   "shortcut.save": "Save the open file",
   "whatsnew.tab": "What's new",
   "whatsnew.title": "What's new in AIOS {version}",
-  "whatsnew.sub": "When a session stops on its usage limit the App moves to your next account and carries on, Edit defenses opens a session that helps you choose how protected your AIOS is, there is an install count you can turn on, and Remote Control reconnects are no longer reported as failed.",
+  "whatsnew.sub": "When a session stops on its usage limit the App moves to your next account and carries on, something you don't trust can be opened in a protected session of its own, there is an install count you can turn on, and Remote Control reconnects are no longer reported as failed.",
   "whatsnew.h1": "Stopped on the limit? The App moves on",
   "whatsnew.b1": "When a session stops on Claude Code's 5-hour or weekly limit, the App switches to your next available account and tells each session that stopped to continue, once. It follows your rotation setting, the same one Settings shows. If rotation is off or paused, or an account changed in the last 15 minutes, it switches nothing. If no other account is free, it says so. A limit message that is only quoted, in a reply or a file, never sets it off.",
   "whatsnew.h2": "An install count you can turn on",
@@ -1301,8 +1301,8 @@
   "whatsnew.b4": "Help → Join the community opens the AIOS Discord in your browser, and setup's Next steps ends with it too. It only opens the invite: nothing is sent, and you do not need to sign in.",
   "whatsnew.h5": "Chat view keeps up",
   "whatsnew.b5": "A message you sent with a pasted image leaves the Queued strip as soon as it arrives. If you use Claude Code's vim mode, a draft you moved around in the terminal stays a draft for Chat view; empty the prompt with Esc or Ctrl-U, and Chat view sends again.",
-  "whatsnew.h6": "Defenses you control",
-  "whatsnew.b6": "Edit defenses, in the Running card, opens a session that tells you in plain words how protected your AIOS is and asks what you want to do. Raise them, and the commands Claude runs on your computer stay in a sandbox, a fence around what they can touch: they can't change the AIOS's hooks, connectors or plugins, open the files where your connectors keep their keys, or reach the internet, except to check for updates. With the AIOS's own connectors, Claude asks before it sends email or shares files from your Google account, or posts in Slack or the Forum. Its other tools can still read and change your files, and open web pages. Nothing changes until you choose. Needs framework v0.8.27 or later.",
+  "whatsnew.h6": "A protected session for what you don't trust",
+  "whatsnew.b6": "Open a protected session, in the Running card, is for a file, a project or a skill from someone you don't know. The commands Claude runs in that session have no internet, can't open the files where your connectors keep their keys, and can't change your AIOS. Your connectors are off there, and so is the web. Claude can still read the files on your computer. Your other sessions keep working as always, and when you're done you just close it. If you reopen it from the App, it comes back protected. Needs framework v0.8.27 or later.",
   "whatsnew.more": "Full release notes on GitHub →",
   "star.ask": "The AIOS App is free and open source. If it has been useful, a star helps other people find it.",
   "star.yes": "Star it on GitHub",
@@ -1771,6 +1771,9 @@
   "limit.noAccount": "A session hit its {kind} limit (resets {resets}). No other account is available, so nothing was switched.",
   "limit.noAccountNoReset": "A session hit its {kind} limit. No other account is available, so nothing was switched.",
   "limit.switchFailed": "A session hit its {kind} limit, and switching to the next account failed. Switch by hand from the account menu.",
-  "defenses.edit": "Edit defenses",
-  "defenses.editTip": "Opens a session that shows how protected your AIOS is and asks what you want to do"
+  "protected.open": "Open a protected session",
+  "protected.openTip": "For something you don't trust: commands there have no internet and can't see your keys. Your other sessions aren't affected",
+  "protected.trust": "Claude asks once if you trust this folder. It's the one AIOS just made for this session, so choose Yes.",
+  "protected.failed": "The protection couldn't be set up, so no session was opened. Check that your AIOS is up to date, then try again.",
+  "protected.failedReopen": "This session was protected, and the protection couldn't be set up again, so it stays closed."
 }

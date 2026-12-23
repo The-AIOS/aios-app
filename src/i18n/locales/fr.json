@@ -1290,7 +1290,7 @@
   "shortcut.save": "Enregistrer le fichier ouvert",
   "whatsnew.tab": "Nouveautés",
   "whatsnew.title": "Nouveautés d’AIOS {version}",
-  "whatsnew.sub": "Quand une session s’arrête sur sa limite d’usage, l’App passe à votre compte suivant et continue, Modifier les défenses ouvre une session qui vous aide à choisir le niveau de protection de votre AIOS, un comptage des installations s’active si vous le voulez, et les reconnexions Remote Control ne sont plus signalées comme échouées.",
+  "whatsnew.sub": "Quand une session s’arrête sur sa limite d’usage, l’App passe à votre compte suivant et continue, ce qui ne vous inspire pas confiance s’ouvre dans une session protégée, à part, un comptage des installations s’active si vous le voulez, et les reconnexions Remote Control ne sont plus signalées comme échouées.",
   "whatsnew.h1": "Arrêtée sur la limite ? L’App continue",
   "whatsnew.b1": "Quand une session s’arrête sur la limite de 5 heures ou hebdomadaire de Claude Code, l’App passe à votre compte disponible suivant et dit à chaque session arrêtée de continuer, une seule fois. Elle suit votre réglage de rotation, celui que montrent les Réglages. Si la rotation est désactivée ou en pause, ou si un compte a changé dans les 15 dernières minutes, elle ne change rien. S’il n’y a aucun autre compte libre, elle vous le dit. Un message de limite seulement cité, dans une réponse ou un fichier, ne la déclenche jamais.",
   "whatsnew.h2": "Un comptage des installations que vous pouvez activer",
@@ -1301,8 +1301,8 @@
   "whatsnew.b4": "Aide → Rejoindre la communauté ouvre le Discord d’AIOS dans votre navigateur, et les Prochaines étapes de la configuration se terminent aussi par là. Cela ouvre seulement l’invitation : rien n’est envoyé, et vous n’avez pas besoin de vous connecter.",
   "whatsnew.h5": "La vue conversation suit",
   "whatsnew.b5": "Un message envoyé avec une image collée quitte la bande En file d’attente dès qu’il arrive. Si vous utilisez le mode vim de Claude Code, un brouillon où vous avez déplacé le curseur dans le terminal reste un brouillon pour la vue conversation ; videz le prompt avec Échap ou Ctrl-U, et la vue conversation envoie de nouveau.",
-  "whatsnew.h6": "Des défenses que vous contrôlez",
-  "whatsnew.b6": "Modifier les défenses, dans la carte En cours, ouvre une session qui vous dit simplement à quel point votre AIOS est protégé et vous demande ce que vous voulez faire. Si vous les renforcez, les commandes que Claude exécute sur votre ordinateur restent dans un sandbox, une clôture autour de ce qu’elles peuvent toucher : elles ne peuvent ni modifier les hooks, les connecteurs ou les plugins d’AIOS, ni ouvrir les fichiers où vos connecteurs gardent leurs clés, ni atteindre internet, sauf pour vérifier les mises à jour. Avec les connecteurs propres à AIOS, Claude demande avant d’envoyer des e-mails ou de partager des fichiers depuis votre compte Google, et avant de publier dans Slack ou dans le Forum. Ses autres outils peuvent toujours lire et modifier vos fichiers, et ouvrir des pages web. Rien ne change tant que vous n’avez pas choisi. Nécessite le framework v0.8.27 ou ultérieur.",
+  "whatsnew.h6": "Une session protégée pour ce qui ne vous inspire pas confiance",
+  "whatsnew.b6": "Ouvrir une session protégée, dans la carte En cours, sert pour un fichier, un projet ou un skill de quelqu’un que vous ne connaissez pas. Les commandes que Claude exécute dans cette session n’ont pas internet, ne peuvent pas ouvrir les fichiers où vos connecteurs gardent leurs clés, ni modifier votre AIOS. Vos connecteurs y sont coupés, et le web aussi. Claude peut toujours lire les fichiers de votre ordinateur. Vos autres sessions fonctionnent comme d’habitude et, quand vous avez fini, il suffit de la fermer. Si vous la rouvrez depuis l’App, elle revient protégée. Nécessite le framework v0.8.27 ou ultérieur.",
   "whatsnew.more": "Notes de version complètes sur GitHub →",
   "star.ask": "L’AIOS App est gratuite et open source. Si elle vous a été utile, une étoile aide d’autres personnes à la trouver.",
   "star.yes": "Lui donner une étoile sur GitHub",
@@ -1771,6 +1771,9 @@
   "limit.noAccount": "Une session a atteint sa limite {kind} (réinitialisée {resets}). Aucun autre compte n’est disponible, rien n’a donc été changé.",
   "limit.noAccountNoReset": "Une session a atteint sa limite {kind}. Aucun autre compte n’est disponible, rien n’a donc été changé.",
   "limit.switchFailed": "Une session a atteint sa limite {kind} et le passage au compte suivant a échoué. Changez à la main depuis le menu des comptes.",
-  "defenses.edit": "Modifier les défenses",
-  "defenses.editTip": "Ouvre une session qui montre à quel point votre AIOS est protégé et vous demande ce que vous voulez faire"
+  "protected.open": "Ouvrir une session protégée",
+  "protected.openTip": "Pour ce qui ne vous inspire pas confiance : là, les commandes n’ont pas internet et ne voient pas vos clés. Vos autres sessions ne changent pas",
+  "protected.trust": "Claude demande une seule fois si vous faites confiance à ce dossier. C’est celui qu’AIOS vient de créer pour cette session : choisissez Yes.",
+  "protected.failed": "La protection n’a pas pu être mise en place, aucune session n’a donc été ouverte. Vérifiez que votre AIOS est à jour, puis réessayez.",
+  "protected.failedReopen": "Cette session était protégée et la protection n’a pas pu être remise en place, elle reste donc fermée."
 }
