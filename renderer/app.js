@@ -5370,9 +5370,10 @@ async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
   /* #366: closing the count's question by hand, its own tab or Next steps while it asks, is closing it without a choice: the
-     asked record (main writes it only while the App would ask). A programmatic close (a choice's own close, a restore, the
-     bus) goes to closePane and writes nothing, so a question never seen is asked again. */
-  if (p.kind === 'view' && (p.path === '::count' || p.path === '::nextsteps')) await window.glassShell.countClosed().catch(() => null);
+     asked record (main writes it only while the App would ask). On Next steps the question is far down the page, so closing
+     that page counts only once its answers were really in view (watchCountSeen). A programmatic close (a choice's own close,
+     a restore, the bus) goes to closePane and writes nothing, so a question never seen is asked again. */
+  if (p.kind === 'view' && (p.path === '::count' || (p.path === '::nextsteps' && p.countSeen))) await window.glassShell.countClosed().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -14038,8 +14039,32 @@ function openCountNoticeTab() {
     await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
   });
 }
+/** Whether the question's answers are on screen now: the window visible, and each button the top thing at its own place, near
+ *  its top and its bottom edge. A button scrolled away, in a tab behind, under a dialog or in a page still being built is not. */
+function countAnswersInView(parent) {
+  if (document.hidden) return false;
+  const answers = [...parent.querySelectorAll('.step-acts button')];
+  return answers.length > 0 && answers.every((b) => {
+    const r = b.getBoundingClientRect();
+    return r.height > 4 && [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+}
+/** Next steps only: marks its tab once the answers have been in view for about a second, so closing the page counts as closing
+ *  the question. Five looks in a row, never a time difference: a hidden window's timers slow down, and time spent hidden is
+ *  not time in view. */
+function watchCountSeen(parent) {
+  let looks = 0;
+  const timer = setInterval(() => {
+    if (!parent.isConnected) { clearInterval(timer); return; }   // the page was closed, or built again (which watches its own)
+    looks = countAnswersInView(parent) ? looks + 1 : 0;
+    if (looks < 5) return;
+    clearInterval(timer);
+    for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
+  }, 250);
+}
 /** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
- *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup. */
+ *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
+ *  if that question was never in view, it is asked here at the next launch. */
 async function maybeShowCountNotice() {
   if (PROFILE_WAS_EMPTY) return;
   const st = await window.glassShell.countStatus().catch(() => null);
@@ -14132,9 +14157,10 @@ function openNextStepsTab() {
     phone.appendChild(pActs);
 
     /* #366: counting is off until the operator turns it on, and a new install is asked here, at the end of setup, with the
-       same words as the question's own tab. Closing this page by hand while it asks is closing the question. */
+       same words as the question's own tab. Closing this page by hand while it asks is closing the question, once it was seen. */
     const count = section('', t('nextSteps.countTitle'), t('count.lead'));
     countNoticeBody(count, 'ns-b');
+    watchCountSeen(count);
 
     /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
     const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
