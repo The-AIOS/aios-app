@@ -20,16 +20,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { startHitServer, judgeProbe, type HostileFixture } from '../main/boardProbe';
+import { electronBinary } from './electronBinary';
 
 const STRICT = process.env.AIOS_BOARD_E2E_STRICT === '1';
-
-function electronBinary(): { bin?: string; why?: string } {
-  let p: unknown;
-  try { p = require('electron'); } catch (e) { return { why: `electron is not installed (${(e as Error).message.split('\n')[0]})` }; }
-  if (typeof p !== 'string' || !fs.existsSync(p)) return { why: 'the electron binary was not downloaded (npm ci --ignore-scripts)' };
-  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return { why: 'no display (run under xvfb-run)' };
-  return { bin: p };
-}
 
 interface Run { result: { mode: string; fx: HostileFixture; served: string[]; blocked: string[]; requested: string[] }; hits: string[] }
 
@@ -54,7 +47,7 @@ async function runHarness(bin: string, mode: 'guarded' | 'control'): Promise<Run
   return { result, hits: [...srv.hits] };
 }
 
-const { bin, why } = electronBinary();
+const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 
 test('a hostile board reaches no network, no file outside its folder, no other board, and cannot navigate', { skip }, async () => {
