@@ -19,14 +19,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn, type ChildProcess } from 'child_process';
+import { electronBinary as findElectron } from './electronBinary';
 
-export function electronBinary(): { bin?: string; why?: string } {
-  let p: unknown;
-  try { p = require('electron'); } catch (e) { return { why: `electron is not installed (${(e as Error).message.split('\n')[0]})` }; }
-  if (typeof p !== 'string' || !fs.existsSync(p)) return { why: 'the electron binary was not downloaded (npm ci --ignore-scripts)' };
+/** The binary, or why these tests can't run here. `download`: a strict lane, where a missing Electron is fetched. */
+export function electronBinary(download: boolean): { bin?: string; why?: string } {
   if (process.platform === 'win32') return { why: 'the test drives POSIX shells' };
-  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return { why: 'no display (run under xvfb-run)' };
-  return { bin: p };
+  return findElectron(download);
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
