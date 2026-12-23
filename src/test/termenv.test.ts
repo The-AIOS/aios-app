@@ -17,7 +17,7 @@ test('INVARIANT: termEnv clears CLAUDE_CODE_CHILD_SESSION + forces session persi
   const fn = /function termEnv\([\s\S]*?\n\}/.exec(src)?.[0] ?? '';
   assert.match(fn, /withSessionIdentity\(env, cmd, name\);\n\s*return env;/, 'must CLEAR the inherited session variables (sessionEnv.ts), last, on the env it returns');
   assert.match(src, /CLAUDE_CODE_FORCE_SESSION_PERSIST\s*=\s*'1'/, 'must FORCE session persistence');
-  assert.match(src, /env:\s*termEnv\(opts\.cmd,\s*opts\.name\)/, 'pty:spawn must route env through termEnv and pass the name EXPLICITLY — deriving it from the command string is what let resume ship unnamed');
+  assert.match(src, /env:\s*opts\.mustCwd \? protectedEnv\(termEnv\(opts\.cmd,\s*opts\.name\)\) : termEnv\(opts\.cmd,\s*opts\.name\),/, 'pty:spawn must route env through termEnv and pass the name EXPLICITLY — deriving it from the command string is what let resume ship unnamed');
 });
 
 test('INVARIANT: termEnv sets CLAUDE_AGENT_NAME so the session ritual runs', () => {

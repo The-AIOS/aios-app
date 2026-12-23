@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { firstCwd, parseProtectedPlan, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId } from '../core/protectedSession';
+import { firstCwd, parseProtectedPlan, protectedEnv, protectedOpenCmd, protectedResumeCmd, refusalReason, resumedId } from '../core/protectedSession';
 import { nameStartedBy } from '@the-aios/surface-core/nameHolder';
 
 const app = fs.readFileSync('renderer/app.js', 'utf8');
@@ -38,6 +38,13 @@ test('the commands: flags quoted, and closed off by --name or --resume', () => {
   assert.equal(nameStartedBy(open), 'protected', 'the name check still sees it');
   const re = protectedResumeCmd(`claude --add-dir '/r' --resume '${ID}' --name 'x' 'go on'`, PLAN, 'posix');
   assert.equal(re, `claude --add-dir '/r' '--settings' '/p q/s.json' '--tools' 'Bash,Read,Edit,Write' '--strict-mcp-config' '--no-chrome' --resume '${ID}' --name 'x' 'go on'`);
+});
+
+test('an inherited temporary folder does not reach a protected session; the rest of the environment does', () => {
+  const env = { PATH: '/bin', CLAUDE_TMPDIR: '/tmp/a', CLAUDE_CODE_TMPDIR: '/tmp/b', TMPDIR: '/tmp/c', CLAUDE_CODE_FORCE_SESSION_PERSIST: '1' };
+  assert.deepEqual(protectedEnv(env), { PATH: '/bin', TMPDIR: '/tmp/c', CLAUDE_CODE_FORCE_SESSION_PERSIST: '1' });
+  assert.equal(env.CLAUDE_TMPDIR, '/tmp/a', 'the App\'s own environment is left alone');
+  assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /env: opts\.mustCwd \? protectedEnv\(termEnv\(opts\.cmd, opts\.name\)\) : termEnv\(opts\.cmd, opts\.name\),/);
 });
 
 test('which session a command reopens', () => {

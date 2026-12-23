@@ -75,6 +75,7 @@ import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
+import { protectedEnv } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
@@ -426,7 +427,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
     name: 'xterm-256color',
     cols: opts.cols, rows: opts.rows,
     cwd,
-    env: termEnv(opts.cmd, opts.name),
+    env: opts.mustCwd ? protectedEnv(termEnv(opts.cmd, opts.name)) : termEnv(opts.cmd, opts.name),
   });
   const id = nextId++;
   ptys.set(id, p);

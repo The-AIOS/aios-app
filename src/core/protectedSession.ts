@@ -45,6 +45,14 @@ export function resumedId(cmd: string): string {
   return m ? m[2] : '';
 }
 
+/** The environment a protected session starts in. Its settings give it a temporary folder of its own, because the shared one holds
+ *  other sessions' files and is closed to it. An inherited setting wins over the settings file, and then every command fails;
+ *  the App has one when it was itself started from a Claude session. */
+export function protectedEnv(env: Record<string, string>): Record<string, string> {
+  const { CLAUDE_TMPDIR: _a, CLAUDE_CODE_TMPDIR: _b, ...rest } = env;
+  return rest;
+}
+
 /** The command that opens a new protected session. The flags come first: some take a list, and `--name` ends it. */
 export function protectedOpenCmd(claudeCmd: string, plan: ProtectedPlan, shell: TypedShell): string {
   const q = (w: string): string => quoteFor(w, shell);
