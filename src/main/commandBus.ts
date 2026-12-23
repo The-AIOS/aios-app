@@ -12,7 +12,7 @@ import { resolveBash } from './resolveBash';
 import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, firstPromptText, taskTransport, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell, type TaskTransport } from '../core/commandBus';
 import { typedShellFor } from '../core/spawnShell';
 import { batchSameDeliver } from '../core/batchDeliver';
-import { busTextRefusal } from '../core/busText';
+import { aiosPlugins, typedTextRefusal, firstPromptRefusal } from '../core/busText';
 import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
@@ -704,6 +704,9 @@ function resolveTier(tier: string): TierAnswer {
 }
 
 
+/** The plugins whose commands the bus passes on (core/busText), read when one is met: a plugin added today counts today. */
+const busPlugins = (): string[] => aiosPlugins(aios.frameworkRoot());
+
 function markUndelivered(fromPath: string, req: BusRequest | null, reason: string): void {
   log(`DEAD LETTER — a message to '${req?.name ?? '?'}' was never delivered: ${reason}`);
   const dest = undeliveredPathFor(fromPath);
@@ -927,7 +930,7 @@ async function runSendOnce(
   }
   /* What the bus may put into a session (core/busText): anything else is refused before it waits its turn, and the text as
      it is about to be typed is checked once more below. */
-  const refusal = busTextRefusal(req.prompt, deliverText);
+  const refusal = typedTextRefusal(req.prompt, deliverText, busPlugins);
   if (refusal) { markUndelivered(heldPath, req, `send to '${req.name}' refused: ${refusal}`); return; }
   let needle = safeNeedle(deliverText);
   /* The delivered text is fixed at the FIRST type — a message that queued gets its age
@@ -1236,7 +1239,7 @@ async function runSendOnce(
       continue;   // the target may have changed while the page was away: decide again from the top
     }
     /* The text exactly as it will be typed: stamped, merged with others, or a line naming its file. */
-    const refusedNow = busTextRefusal(deliverText);
+    const refusedNow = typedTextRefusal(deliverText, deliverText, busPlugins);
     if (refusedNow) { markUndelivered(heldPath, req, `send to '${req.name}' refused: ${refusedNow}`); return; }
     attempts++;
     const firstTry = !firstTypedAt;
@@ -1381,7 +1384,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
       req = { ...req, task: (req.task || 'Start session') + '\n' + ADVISOR_CONSULT_BLOCK };   // canonical's block, verbatim
     }
     /* Checked in its final form, with anything added above: a task is a message too (core/busText). */
-    const refusal = busTextRefusal(req.task);
+    const refusal = firstPromptRefusal(req.task, busPlugins);
     if (refusal) { markUndelivered(heldPath, req, `${req.action} '${req.name}' refused, no session was started: ${refusal}`); return; }
     /* On Windows the pane's shell is PowerShell. EVERY task goes through a temp file there: the
        command becomes `claude --name X 'Read <file>…'` and the worker reads the task verbatim, with
@@ -1472,7 +1475,7 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
           + 'It was not reopened under the old name: its terminal and its tab would carry different names, and bus messages to either would be lost.');
         return;
       }
-      const refusal = busTextRefusal(req.prompt);   // a resume's prompt is a message too (core/busText)
+      const refusal = firstPromptRefusal(req.prompt, busPlugins);   // a resume's prompt is a message too (core/busText)
       if (refusal) { markUndelivered(heldPath, req, `resume '${req.name}' refused, the session was not reopened: ${refusal}`); return; }
       const where = launchCwd(heldPath, req);
       if (!where) return;

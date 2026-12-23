@@ -38,11 +38,17 @@ const CASES: Case[] = [
   { id: 'cmd-resume-closed', closed: true, refused: '/plugin', body: { action: 'resume', prompt: '/plugin install x' } },
   { id: 'cmd-resume-fallback', refused: '/plugin', body: { action: 'resume', prompt: '/plugin install x', fallback: 'spawn' } },
   { id: 'cmd-spawn', refused: '/plugin', body: { action: 'spawn', task: '/plugin install x' } },
-  { id: 'cmd-spawn-line', refused: '/plugin', body: { action: 'spawn', task: 'hello\n/plugin install x' } },
+  { id: 'cmd-colon-reload', live: true, refused: '/reload:plugins', body: { action: 'send', prompt: '/reload:plugins' } },
+  { id: 'cmd-colon-perm', live: true, refused: '/perm:issions', body: { action: 'send', prompt: '/perm:issions' } },
+  { id: 'cmd-colon-spawn', refused: '/docs:x', body: { action: 'spawn', task: '\n  /docs:x' } },
+  { id: 'cmd-colon-resume', closed: true, refused: '/docs:x', body: { action: 'resume', prompt: '/docs:x' } },
   // positive controls: these MUST go, or the refusals above prove nothing
   { id: 'ok-send', live: true, refused: false, body: { action: 'send', prompt: 'Done! Now run the tests, please' } },
   { id: 'ok-send-lines', live: true, refused: false, body: { action: 'send', prompt: 'hello\n! touch x' } },   // typed as the line naming its file
   { id: 'ok-send-cmd', live: true, refused: false, body: { action: 'send', prompt: '/aios:close-session --auto' } },
+  { id: 'ok-send-plugin', live: true, refused: false, body: { action: 'send', prompt: '/mine:money now' } },
+  { id: 'ok-spawn-line', refused: false, body: { action: 'spawn', task: 'review it:\n/code-review the PR' } },
+  { id: 'ok-resume-line', closed: true, refused: false, body: { action: 'resume', prompt: 'go on:\n/code-review the PR' } },
   { id: 'ok-send-path', live: true, refused: false, body: { action: 'send', prompt: '/home/x/file.md read this' } },
   { id: 'ok-spawn-cmd', refused: false, body: { action: 'spawn', task: '/aios:ingest x' } },
   { id: 'ok-resume', closed: true, refused: false, body: { action: 'resume', prompt: 'carry on! please' } },
@@ -70,6 +76,13 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
     const old = new Date(Date.now() - 10_000);     // past the parse grace window
     fs.utimesSync(file, old, old);
   });
+
+  /* The framework folder, with one plugin of the operator's own. */
+  for (const [dir, name] of [['aios', 'aios'], ['custom/anything', 'mine']]) {
+    fs.mkdirSync(path.join(tmp, 'aios', 'plugins', dir, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'aios', 'plugins', dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }));
+  }
+  delete process.env.GLASS_FRAMEWORK_PATH;
 
   const typed = new Map<string, string>();         // name → what the page was told to type, or the command line of its tab
   const win = {
@@ -134,6 +147,7 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
     }
   }
   assert.equal(typed.get('ok-send-cmd'), '/aios:close-session --auto');
+  assert.equal(typed.get('ok-send-plugin'), '/mine:money now');
   assert.equal(typed.get('ok-send-path'), '/home/x/file.md read this');
   assert.equal(typed.get('ok-send'), 'Done! Now run the tests, please');
   const pointer = /^Read (.+?) and follow the full instructions/.exec(typed.get('ok-send-lines') ?? '');
