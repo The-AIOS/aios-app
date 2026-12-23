@@ -46,7 +46,8 @@ test('the contract states the rules the App follows: off until turned on, the qu
     '**"Don\'t count"** leaves counting off. The surface keeps a plain "off" marker, with no secret and no id in it, and does not ask again.',
     'The surface keeps a plain "asked" marker with its version, asks once more after the next update at most, then only Settings turns it on.',
     'A question that was never seen, in a hidden window, or collapsed or silenced by the system or the editor, leaves counting off with no marker, and is asked again.',
-    '**Settings** shows the same words, the "What\'s sent" link and the switch at any time.',
+    '**Settings** says what the surface keeps and sends, that nothing from the vault is sent and what turning it off does, with the "What\'s sent" link and the switch at any time.',
+    'The page that "What\'s sent" links to, the-aios.com/privacy, says so.',
     '`DO_NOT_TRACK=1` in the environment, in the App and in Glass. While it is set, the surface does not ask and sends no ping.',
     'An operator who chose to count keeps that choice while a limit holds; the pings resume when the limit is lifted.',
   ]) assert.ok(c.includes(line), line);
