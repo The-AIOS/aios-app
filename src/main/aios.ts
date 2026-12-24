@@ -501,7 +501,7 @@ export function countNotes(kind: 'declared' | 'observed' | 'projects'): number {
    which is why it is invisible on a machine whose sessions are all idle — that absence is the
    field working, not the field missing. `statusUpdatedAt` is when the CURRENT status was
    entered, so it answers "blocked longest" without us having to remember anything. */
-export interface RunningAgent { pid: number; name: string; status: string; sessionId: string; cwd: string; startedAt: number; updatedAt: number; waitingFor?: string; statusUpdatedAt?: number; kind: string; entrypoint: string; formerNames?: string[]; version?: string; }
+export interface RunningAgent { pid: number; name: string; status: string; sessionId: string; cwd: string; startedAt: number; updatedAt: number; waitingFor?: string; statusUpdatedAt?: number; kind: string; entrypoint: string; formerNames?: string[]; version?: string; remoteControl?: true; }
 
 /** app#65: `formerNames` as the registry writes it — strings, or `{ name }` objects; anything else ignored. */
 export function formerNamesOf(v: unknown): string[] {
@@ -522,7 +522,7 @@ export function listRunningAgents(): RunningAgent[] {
   try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
   const out: RunningAgent[] = [];
   for (const f of files) {
-    let d: { pid?: number; name?: string; status?: string; sessionId?: string; cwd?: string; startedAt?: number; updatedAt?: number; waitingFor?: string; statusUpdatedAt?: number; kind?: string; entrypoint?: string; formerNames?: unknown; procStart?: unknown; procStartFt?: unknown; version?: unknown };
+    let d: { pid?: number; name?: string; status?: string; sessionId?: string; cwd?: string; startedAt?: number; updatedAt?: number; waitingFor?: string; statusUpdatedAt?: number; kind?: string; entrypoint?: string; formerNames?: unknown; procStart?: unknown; procStartFt?: unknown; version?: unknown; bridgeSessionId?: unknown };
     try { d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
     const pid = Number(d?.pid ?? path.basename(f, '.json'));
     if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) continue;
@@ -552,6 +552,8 @@ export function listRunningAgents(): RunningAgent[] {
       entrypoint: String(d?.entrypoint ?? '').trim(),
       ...(formerNamesOf(d?.formerNames).length ? { formerNames: formerNamesOf(d?.formerNames) } : {}),
       ...(typeof d?.version === 'string' && d.version.trim() ? { version: (d.version as string).trim() } : {}),   // the Claude Code running it
+      /* #288: Remote Control is attached while the entry holds a bridgeSessionId. Only that it is there is kept, never the id. */
+      ...(typeof d?.bridgeSessionId === 'string' && d.bridgeSessionId.trim() ? { remoteControl: true as const } : {}),
     });
   }
   const seen = new Set<number>();
@@ -1470,6 +1472,12 @@ export async function setRotation(change: RotationChange): Promise<{ ok: boolean
   if (next) { rotationCache = next; rotationView = next; }
   swapTriedAt = 0;   // the swap button follows the new numbers on the next tick, not in a minute
   return next ? { ok: true, setting: next, message: '' } : { ok: false, setting: rotationCache, message: 'unreadable answer' };
+}
+
+/** #357: what the limit rule reads, from the last account answer (anthropicAccounts refreshes it): the rows, the stored
+ *  rotation setting's `enabled` (null when the framework does not send it) and the watcher's pause. */
+export function rotationRuleNow(): { rows: AccountRow[]; enabled: boolean | null; pausedUntil: number | null } {
+  return { rows: swapCache.rows, enabled: rotationCache ? rotationCache.enabled.value : null, pausedUntil: swapCache.rule ? swapCache.rule.pausedUntil : null };
 }
 
 export async function anthropicAccounts(): Promise<AccountsAnswer> {
@@ -3323,9 +3331,10 @@ function writeClaudeUserJson(mutate: (j: Record<string, unknown>) => void): void
    carries account extras and the operator's own pinned value, neither of which can be ranked —
    and one caller needs a ranking. */
 const MODEL_LADDER = [
-  /* The current generation, each id VERIFIED in Claude Code 2.1.296's own model
-     catalog first, because an id the catalog does not know is refused outright rather than
-     falling back: claude-fable-5-1, claude-opus-5-5[1m], claude-sonnet-5-5[1m], claude-haiku-5-5.
+  /* The current generation. An id Claude Code cannot run is refused outright rather than falling
+     back, so each one is VERIFIED before it is listed: claude-opus-5-6, claude-opus-5-6[1m],
+     claude-sonnet-5-6 and claude-sonnet-5-6[1m] each answered a real request (2026-12-21, Claude
+     Code 2.1.354); claude-haiku-5-5 is in the model catalog of 2.1.296.
      Ordered as MODEL-ROUTING's ladder (frontier → judgment → scale → fast); the setup step does
      not read index 0 (it recommends an alias, RECOMMENDED_SETUP_MODEL), so Fable at the top is a
      ranking, not a recommendation. Fable has no 1M variant in the catalog. The previous generation
@@ -3334,14 +3343,19 @@ const MODEL_LADDER = [
      framework has answered, still offers it. The framework's list decides (mergeLadder): once it names a newer one,
      this entry drops to the previous generations. */
   { label: 'Fable 5.2', value: 'claude-fable-5-2' },
-  { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
-  { label: 'Opus 5.5', value: 'claude-opus-5-5' },
-  { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
-  { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
+  { label: 'Opus 5.6 — 1M context', value: 'claude-opus-5-6[1m]' },
+  { label: 'Opus 5.6', value: 'claude-opus-5-6' },
+  { label: 'Sonnet 5.6 — 1M context', value: 'claude-sonnet-5-6[1m]' },
+  { label: 'Sonnet 5.6', value: 'claude-sonnet-5-6' },
   { label: 'Haiku 5.5', value: 'claude-haiku-5-5' },
   /* #211: the current frontier model is the framework's (the fallback at the top only stands in until it answers);
      Fable 5.1 stays only as a previous generation, so an operator pinned to it sees a name. */
   { label: 'Fable 5.1', value: 'claude-fable-5-1' },
+  /* With a framework that still names 5.5, mergeLadder keeps these current and lists 5.6 after them. */
+  { label: 'Opus 5.5 — 1M context', value: 'claude-opus-5-5[1m]' },
+  { label: 'Opus 5.5', value: 'claude-opus-5-5' },
+  { label: 'Sonnet 5.5 — 1M context', value: 'claude-sonnet-5-5[1m]' },
+  { label: 'Sonnet 5.5', value: 'claude-sonnet-5-5' },
   { label: 'Opus 5 — 1M context', value: 'claude-opus-5[1m]' },
   { label: 'Opus 5', value: 'claude-opus-5' },
   { label: 'Sonnet 5', value: 'claude-sonnet-5' },

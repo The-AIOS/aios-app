@@ -57,7 +57,7 @@ test('#44: only setup terminals start PowerShell with -NoProfile; macOS/Linux an
   assert.deepEqual(shellArgs('/bin/bash', 'linux', false), ['-l']);
   assert.match(app, /bypassReady: true, noProfile: true \}\);/, 'the setup fix panes ask for it');
   const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'main.ts'), 'utf8');
-  assert.match(main, /pty\.spawn\(shell, loginArgs\(shell, !!opts\.noProfile\),/);
+  assert.match(main, /pty\.spawn\(shell, held\?\.args \?\? loginArgs\(shell, !!opts\.noProfile\),/);
 });
 
 test('EVERY command-bus path that opens a terminal does it in the background (#47) — a fresh spawn included', () => {

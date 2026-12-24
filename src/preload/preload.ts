@@ -54,7 +54,7 @@ contextBridge.exposeInMainWorld('glassShell', {
     return ipcRenderer.invoke('fs:grantDropped', paths);
   },
   addFolderPath: (p: string): Promise<string | { refused: string; path: string } | null> => ipcRenderer.invoke('fs:addFolderPath', p),
-  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
+  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
   /* App self-update. `updater.ts` has emitted on `shell:updater` since it was written and
      NOTHING listened — its own comment called the renderer surface a "future" one. These
      three lines are that surface's whole cost. */
@@ -221,6 +221,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   designerRead: (relPath: string): Promise<{ description: string; body: string } | null> => ipcRenderer.invoke('designer:read', relPath),
   designerBrief: (req: { kind: string; fields: { name: string; description: string; keywords?: string; tier?: string; body: string }; mode: string; templatePath?: string; targetPath?: string }): Promise<string> => ipcRenderer.invoke('designer:brief', req),
   shellConfig: (): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:config'),
+  protectedOpen: (): Promise<{ cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string }> => ipcRenderer.invoke('protected:open'),
+  protectedReopen: (cmd: string): Promise<{ cmd: string; cwd: string } | { refused: true; why: string; unknown?: true } | null> => ipcRenderer.invoke('protected:reopen', cmd),
   nameHolder: (cmd: string): Promise<{ name: string; pid: number } | null> => ipcRenderer.invoke('shell:nameHolder', cmd),
   quickBarStatus: (): Promise<{ available: boolean; shortcut: string; held: string; ok: boolean }> => ipcRenderer.invoke('quickBar:status'),
   setSetting: (key: string, value: unknown): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:setSetting', key, value),
@@ -244,6 +246,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   addFrequent: (task: { label: string; kind: string; target: string; hint?: string; assignment?: string }): Promise<unknown[]> => ipcRenderer.invoke('aios:addFrequent', task),
   removeFrequent: (id: string): Promise<unknown[]> => ipcRenderer.invoke('aios:removeFrequent', id),
   setAutoUpdates: (on: boolean): Promise<boolean> => ipcRenderer.invoke('shell:setAutoUpdates', on),
+  countStatus: (): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:status'),   // #366
+  countSet: (on: boolean): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:set', on === true),
+  countClosed: (): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:closed'),
   permissionModes: (): Promise<string[]> => ipcRenderer.invoke('claude:permissionModes'),
   frameworkPath: (): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:frameworkPath'),
   setFrameworkPath: (v: string): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:setFrameworkPath', v),
@@ -257,6 +262,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   fsIndex: (): Promise<{ name: string; path: string; root: string }[]> => ipcRenderer.invoke('fs:index'),
   aiosPlugins: (): Promise<{ catalog: unknown[]; installed: unknown[]; marketplaces: unknown[] }> => ipcRenderer.invoke('aios:plugins'),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url),
+  openCommunity: (): Promise<boolean> => ipcRenderer.invoke('shell:openCommunity'),   // #367
   sessionSignal: (pid: number, sig: string): Promise<boolean> => ipcRenderer.invoke('session:signal', { pid, sig }),
   notesGet: (name: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:get', name),
   notesCounts: (): Promise<Record<string, number>> => ipcRenderer.invoke('notes:counts'),

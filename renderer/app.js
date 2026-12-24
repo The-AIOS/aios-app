@@ -1107,6 +1107,26 @@ window.addEventListener('focus', refreshSalutes);
    Focus is the right trigger because every path that changes a connector leaves this window: a
    guided session in a pane, a terminal, a browser consent screen. Coming back IS the signal. */
 window.addEventListener('focus', () => void refreshConnectors());
+/* ── #199: Open a protected session ── one button in the Running card. The session is for something the operator does not trust:
+   the framework prepares its folder and its rules (main/protectedSession), the App starts it there. The other sessions are not
+   touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
+   never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
+const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
+const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+let openingProtected = false;
+async function openProtected() {
+  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
+  if (live) { setActive(live[0]); return; }
+  if (openingProtected) return;
+  openingProtected = true;
+  try {
+    const l = await window.glassShell.protectedOpen().catch(() => null);
+    if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
+    for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
+    const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
+    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+  } finally { openingProtected = false; }
+}
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
   const b = el('button', 'pbtn' + (accent ? ' accent' : ''));
@@ -2362,6 +2382,14 @@ function renderPulseRunning(m) {
     for (const [tid, p] of inOrder) { const r = terminalRow(tid, p); feedMark(r, 'term', tid); runIntoGroups(tid, r); }
     if (!terms.length) box.appendChild(el('div', 'psubempty', t('pulse.noTerminals')));
   });
+  /* #199: Open a protected session, last in the card. Only with a framework that can (0.8.27 or later). The card is rebuilt
+     every 2 s, so it acts on the PRESS, as the hidden-sessions toggle does; the keyboard still clicks. */
+  if (data.protectedSession) {
+    const b = pbtn(R, { emoji: 'shield', label: t('protected.open'), onClick: () => { if (b.csPressed) { b.csPressed = false; return; } void openProtected(); } });
+    b.type = 'button';
+    b.title = t('protected.openTip');
+    b.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; e.preventDefault(); b.csPressed = true; void openProtected(); });
+  }
   feedPrime('sess', 'term');
   // close-all is only offered when there's something to close (Glass hides it at 0)
   const cab = document.getElementById('railCloseAll');
@@ -4889,10 +4917,17 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false } = {}) {
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
+  /* #199: a session that started protected is reopened protected, whichever button, tab or message reopens it. Every start goes
+     through here, so this is the one place that puts the folder and the flags back. */
+  if (cmd && !mustCwd) {
+    const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true, unknown: true } : null));   // no answer is not a yes
+    if (l && l.refused) { toast(t(l.unknown ? 'protected.unknownReopen' : 'protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
+    if (l) { cmd = l.cmd; cwd = l.cwd; mustCwd = true; }
+  }
   /* Issue 95: never start a second session under a name a live process outside the App
      already holds. Two sessions with one name make the bus refuse both, and the copy reruns the
      startup routine. A holder inside the App is each caller's to reveal (byName). */
@@ -4910,10 +4945,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
   let oscPane = null;
   term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: mustCwd || paneIsClaude(cmd), plainShell: !mustCwd && !paneIsClaude(cmd), bornAt: Date.now() };
   /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
      later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
   panes.set(id, p);
@@ -5146,7 +5182,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
      the drag over the tab for a moment switches to it, so the operator can drop into its pane instead (0.17). */
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
-  term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
+  term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5264,6 +5300,9 @@ function noteOperatorKeys(p, d) {
   const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
   let moved = -1;
   for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  /* #389: in vim normal mode (noteVimMode) a key moves or edits around the caret instead of typing, whichever key it is (h, 0,
+     b, I, x…): the chunk counts as a move at its last key. An Enter or Ctrl-C there still ends the draft (`ended`, below). */
+  if (p.vimNormal && keys) moved = keys.length - 1;
   const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
   if (click || moved > ended) p.caretMoved = true;
   else if (ended >= 0) p.caretMoved = false;
@@ -5330,6 +5369,11 @@ function submitToPty(id, text, stillWaiting, opts) {
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: closing the count's question by hand, its own tab or Next steps while it asks, is closing it without a choice: the
+     asked record (main writes it only while the App would ask). On Next steps the question is far down the page, so closing
+     that page counts only once its answers were really in view (watchCountSeen). A programmatic close (a choice's own close,
+     a restore, the bus) goes to closePane and writes nothing, so a question never seen is asked again. */
+  if (p.kind === 'view' && (p.path === '::count' || (p.path === '::nextsteps' && p.countSeen))) await window.glassShell.countClosed().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -9166,7 +9210,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'chat'], [2, 'inbox'], [3, 'file'], [4, 'layout'], [5, 'stack']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.20.1: Chat view sends again, then 0.20.0's four, since most operators reach 0.20.0 through this update: nothing lost on the bus, a session shows a file, the window comes back, one set of rules with Glass)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, Edit defenses)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9259,7 +9303,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -11487,6 +11531,32 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
    have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
    last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
    it sits, #386). */
+/* #389: Claude Code's vim mode draws "-- INSERT --" (or "-- VISUAL --") just below its prompt box, and nothing there in normal
+   mode. A pane that has shown the indicator is in vim mode; while its box is on screen without the indicator, it is in normal
+   mode. Read before each key the terminal sends (noteOperatorKeys uses p.vimNormal). A setting can hide the indicator: then
+   no vim mode is ever seen, and keys are read as they always were. */
+const VIM_MODE_LINE = /-- (?:INSERT|VISUAL) --/;
+function noteVimMode(p) {
+  try {
+    const b = p.term.buffer.active;
+    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+    let bottom = -1;
+    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+    if (bottom < 1) { p.vimNormal = false; return; }
+    let shown = false;
+    for (let y = bottom + 1; y < Math.min(b.length, bottom + 4); y++) if (VIM_MODE_LINE.test(text(y))) shown = true;
+    if (shown) p.vimSeen = true;
+    p.vimNormal = !!p.vimSeen && !shown;
+  } catch { p.vimNormal = false; }
+}
+/* #389: Esc or Ctrl-U after a caret move can empty the prompt box with no Enter. The box is read shortly after the key, and the
+   note clears only when the box reads empty. While the note is set, chatSkinPromptEmpty reads by the dim rule alone (the
+   caret rule is off), so an undimmed suggestion left in the box keeps the note: the safe side. */
+const CARET_CLEAR_READ_MS = 300;
+function watchCaretClear(p, d) {
+  if (!p || !p.caretMoved || typeof d !== 'string' || (d !== '\x1b' && !d.includes('\x15'))) return;
+  setTimeout(() => { if (p.caretMoved && !p.exited && chatSkinPromptEmpty(p)) p.caretMoved = false; }, CARET_CLEAR_READ_MS);
+}
 function chatSkinCaretAtStart(p, b, top) {
   if (p.chatSkin && p.chatSkin.framing) return false;
   if (p.caretMoved) return false;
@@ -13454,13 +13524,22 @@ function chatSkinSendNow(id, p, retried) {
 }
 /* ── the queue: what was sent during a turn and is not in the transcript yet ── */
 const chatQueueKey = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+/* #392: an image pasted in the chat box is sent as its path, and Claude Code writes the message into the transcript as
+   "[Image #1] <text>", with the image as its own block. So a queued message is keyed by its text WITHOUT its image paths,
+   plus how many images it carries; an arrived message is read without its "[Image #N]" marks, plus how many it has. */
+const CHAT_IMAGE_MARK = /\[Image #\d+\]/g;
+function chatQueueEntryKey(text) {
+  const parts = chatSkinImageParts(text);
+  if (!parts) return { key: chatQueueKey(text), images: 0 };
+  return { key: chatQueueKey(parts.filter((x) => typeof x === 'string').join(' ')), images: parts.length - parts.filter((x) => typeof x === 'string').length, raw: chatQueueKey(text) };
+}
 function chatSkinQueueAdd(cs, text) {
   if (!cs.queueEl) return;
   const node = el('div', 'cq-item');
   node.append(el('span', 'cq-tag', t('chat.queued')), el('span', 'cq-text', text));   // textContent via el(): never parsed
   cs.queueEl.appendChild(node);
   cs.queueEl.hidden = false;
-  cs.queued.push({ key: chatQueueKey(text), node, at: Date.now() });
+  cs.queued.push({ ...chatQueueEntryKey(text), node, at: Date.now() });
   cs.queueIdleSince = 0;
 }
 function chatSkinQueueDrop(cs, entry) {
@@ -13471,9 +13550,21 @@ function chatSkinQueueDrop(cs, entry) {
 /* A user message reached the transcript: it settles the queued entries it carries. Claude Code may join several queued
    messages into one, so an entry whose text is INSIDE the arrived message settles too. */
 function chatSkinQueueSettle(cs, text) {
-  const got = chatQueueKey(text);
-  if (!got || !cs.queued || !cs.queued.length) return;
-  for (const q of [...cs.queued]) if (q.key && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  if (!cs.queued || !cs.queued.length) return;
+  let marks = (String(text || '').match(CHAT_IMAGE_MARK) || []).length;   // #392: images the arrived message carries
+  const got = chatQueueKey(String(text || '').replace(CHAT_IMAGE_MARK, ' '));
+  if (!got && !marks) return;
+  for (const q of [...cs.queued]) {
+    if (q.images) {
+      /* An entry with images settles on a message that carries images: its text matched as below, or, with no text of its
+         own, by one image mark each, oldest first. A path Claude Code did not attach arrives as written, and settles as
+         before, on the whole text. */
+      const whole = chatQueueKey(text);
+      if (q.raw && whole && (q.raw === whole || whole.includes(q.raw))) { chatSkinQueueDrop(cs, q); continue; }
+      if (!marks) continue;
+      if (q.key ? (q.key === got || got.includes(q.key)) : true) { marks = Math.max(0, marks - q.images); chatSkinQueueDrop(cs, q); }
+    } else if (q.key && got && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  }
 }
 /* The backstop: a queued line that never matched (a format the transcript writes differently) must not sit there forever.
    Once the session has been idle for a few seconds, whatever is left was taken in or dropped; either way it is not waiting. */
@@ -13901,6 +13992,85 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
+/* ── #366: the install count's question ──────────────────────────────────────────────────────────
+   Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
+   install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
+   "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
+   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
+   DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
+const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
+function countSentLink(parent) {
+  const a = el('button', 'maskhintlink', t('count.sent'));
+  a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
+  parent.appendChild(a);
+  return a;
+}
+/** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
+ *  the operator has chosen (the question's tab closes). */
+async function countNoticeBody(parent, cls, after) {
+  const link = el('div', cls);
+  countSentLink(link);
+  const acts = el('div', 'step-acts');
+  const state = el('div', cls);
+  parent.append(link, state, acts);
+  const paint = (st) => {
+    acts.textContent = '';
+    const on = !!(st && st.on), ask = !!(st && st.ask), dnt = !!(st && st.dnt);
+    state.textContent = dnt ? t('settings.countDntSet') : on ? t('count.isOn') : ask ? '' : t('count.isOff');
+    if (!on && !ask) return;
+    const yes = el('button', 'vbtn', t('count.yes'));
+    yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
+    const no = el('button', 'vbtn', t('count.no'));
+    no.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); if (after) after(); });
+    if (!on) acts.appendChild(yes);
+    acts.appendChild(no);
+  };
+  paint(await window.glassShell.countStatus().catch(() => null));
+}
+function openCountNoticeTab() {
+  openToolTab('::count', t('count.tab'), async (body) => {
+    const wrap = el('div', 'tool home');
+    body.appendChild(wrap);
+    wrap.appendChild(el('div', 'tbig', t('count.title')));
+    wrap.appendChild(el('div', 'tsub', t('count.lead')));
+    const box = el('section', 'ns-sect');
+    wrap.appendChild(box);
+    await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
+  });
+}
+/** Whether the question's answers are on screen now: the window visible, and each button the top thing at its own place, near
+ *  its top and its bottom edge. A button scrolled away, in a tab behind, under a dialog or in a page still being built is not. */
+function countAnswersInView(parent) {
+  if (document.hidden) return false;
+  const answers = [...parent.querySelectorAll('.step-acts button')];
+  return answers.length > 0 && answers.every((b) => {
+    const r = b.getBoundingClientRect();
+    return r.height > 4 && [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+}
+/** Next steps only: marks its tab once the answers have been in view for about a second, so closing the page counts as closing
+ *  the question. Five looks in a row, never a time difference: a hidden window's timers slow down, and time spent hidden is
+ *  not time in view. */
+function watchCountSeen(parent) {
+  let looks = 0;
+  const timer = setInterval(() => {
+    if (!parent.isConnected) { clearInterval(timer); return; }   // the page was closed, or built again (which watches its own)
+    looks = countAnswersInView(parent) ? looks + 1 : 0;
+    if (looks < 5) return;
+    clearInterval(timer);
+    for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
+  }, 250);
+}
+/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+ *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
+ *  if that question was never in view, it is asked here at the next launch. */
+async function maybeShowCountNotice() {
+  if (PROFILE_WAS_EMPTY) return;
+  const st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.ask) openCountNoticeTab();
+}
+
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
    Opens on its own the moment the setup stepper reaches done, and from the done screen after.
    It answers the question every newcomer asks right then ("…and now what?") in four plain
@@ -13985,6 +14155,18 @@ function openNextStepsTab() {
     const pActs = el('div', 'step-acts');
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
+
+    /* #366: counting is off until the operator turns it on, and a new install is asked here, at the end of setup, with the
+       same words as the question's own tab. Closing this page by hand while it asks is closing the question, once it was seen. */
+    const count = section('', t('nextSteps.countTitle'), t('count.lead'));
+    countNoticeBody(count, 'ns-b');
+    watchCountSeen(count);
+
+    /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
+    const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
+    const cActs = el('div', 'step-acts');
+    btn(cActs, t('nextSteps.communityGo'), () => void window.glassShell.openCommunity());
+    community.appendChild(cActs);
   }, { rebuild: true });
 }
 
@@ -14007,6 +14189,7 @@ const TOOL_TAB_ICONS = {
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
+  '::count': 'chart',
   '::plugins': 'plug',
   '::designer': 'design',
 };
@@ -14776,6 +14959,28 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
+    /* #366: the install count. Off until the operator turns it on; the question's line, two short sentences, and the "What's
+       sent" link to the privacy page, which lists every field (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    const cnToggle = document.createElement('input');
+    cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
+    const cnStatus = await window.glassShell.countStatus().catch(() => null);
+    cnToggle.checked = !!(cnStatus && cnStatus.on);
+    /* DO_NOT_TRACK=1 keeps counting off, even after a yes: the switch cannot turn it on while it is set (main refuses too),
+       and still turns it off. */
+    cnToggle.disabled = !!(cnStatus && cnStatus.dnt && !cnStatus.on);
+    cnToggle.addEventListener('change', async () => {
+      const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
+      cnToggle.checked = !!(st && st.on);
+      cnToggle.disabled = !!(st && st.dnt && !st.on);
+      toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
+    });
+    const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
+    const cnLabel = cnRow.querySelector('.tlabel');
+    if (cnLabel) {
+      countSentLink(cnLabel.appendChild(el('div', 'thint')));
+      /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
+      if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
+    }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
@@ -17024,13 +17229,13 @@ const TOAST_MAX = 4, TOAST_MS = 3200;
      • the oldest is retired past TOAST_MAX, so a burst cannot cover the window;
      • the container is created lazily and ignores pointer events, so it can never swallow a
        click meant for what is underneath it. */
-function toast(text) {
+function toast(text, ms = TOAST_MS) {
   let host = document.getElementById('toasts');
   if (!host) { host = document.createElement('div'); host.id = 'toasts'; document.body.appendChild(host); }
   const existing = [...host.children].find((c) => c.textContent === text);
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
-    existing.dataset.timer = String(setTimeout(() => retire(existing), TOAST_MS));
+    existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
     return;
   }
   const t = document.createElement('div');
@@ -17047,7 +17252,7 @@ function toast(text) {
     oldest.remove();
   }
   setTimeout(() => t.classList.add('show'), 10);
-  t.dataset.timer = String(setTimeout(() => retire(t), TOAST_MS));
+  t.dataset.timer = String(setTimeout(() => retire(t), ms));
 }
 function retire(t) {
   if (!t) return;
@@ -17136,7 +17341,7 @@ void initLocale().then(async () => {
     /* Logged, not swallowed. The first build caught this silently, so a failure here would have
        looked exactly like "nothing was saved" — two different bugs with one symptom. */
     try { await offerRestore(); } catch (e) { console.error('[restore] launch offer failed', e); }
-    void maybeShowWhatsNew();
+    void (async () => { try { await maybeShowWhatsNew(); } finally { await maybeShowCountNotice(); } })();   // #366: the count's notice after What's New, so it is the tab in front
   } catch { /* if we cannot even ask, the Setup tab is still reachable by hand */ }
 });
 

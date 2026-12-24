@@ -199,3 +199,14 @@ test('issue 87 addDirs: any folder inside home (the bus form of spawn --add-dir)
     assert.match(err(s.home), /home folder itself/);
   } finally { s.done(); }
 });
+
+test('addDirs: the protected session\'s folder is refused, and so is anything in it (#199)', () => {
+  const s = sandbox();
+  try {
+    const p = path.join(s.home, 'aios-protected'); fs.mkdirSync(path.join(p, 'in'), { recursive: true });
+    for (const d of [p, path.join(p, 'in')]) assert.match((resolveBusAddDirs([d], s.home, process.platform, { protectedDir: p }) as { error: string }).error, /only a protected session/, d);
+    const repo = path.join(s.home, 'dev', 'repo');
+    assert.deepEqual(resolveBusAddDirs([repo], s.home, process.platform, { protectedDir: p }), { dirs: [repo] });
+    assert.deepEqual(resolveBusAddDirs([p], s.home, process.platform, { protectedDir: '' }), { dirs: [p] }, 'none was ever opened on this computer');
+  } finally { s.done(); }
+});

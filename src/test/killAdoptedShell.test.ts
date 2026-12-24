@@ -64,7 +64,7 @@ test('the wiring: main sends the session id with the kill; a pane launched as a 
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
   assert.match(bus, /emit\(w, 'closeByName', \{ name: t \? t\.name : req\.name, id: t \? t\.sessionId : undefined, ask \}\);/);
   /* Moved from adoptUnidentified (review): decided by what the tab was launched with, so the title path is covered too. */
-  assert.match(app, /isSession: paneIsClaude\(cmd\), plainShell: !paneIsClaude\(cmd\),/);
+  assert.match(app, /isSession: mustCwd \|\| paneIsClaude\(cmd\), plainShell: !mustCwd && !paneIsClaude\(cmd\),/);
   assert.doesNotMatch(app, /adoptedShell/, 'no second, path-dependent flag left');
 });
 

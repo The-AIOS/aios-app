@@ -1,4 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { unusedSpills, writeUniquePayload, type SendSpills } from '../core/sendSpills';
+import { payloadDirFor } from '../core/sendSpills';   // #361
 import { findHook, hookCandidates } from '../core/hookPaths';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -9,6 +11,9 @@ import * as aios from './aios';
 import { resolveBash } from './resolveBash';
 import { parseRequest, buildSpawnCmd, buildResumeCmd, needsTaskFile, firstPromptText, taskTransport, fallbackSpawnRequest, paneShellKind, type BusRequest, type PaneShell, type TaskTransport } from '../core/commandBus';
 import { typedShellFor } from '../core/spawnShell';
+import { batchSameDeliver } from '../core/batchDeliver';
+import { aiosPlugins, typedTextRefusal, firstPromptRefusal } from '../core/busText';
+import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
@@ -367,7 +372,7 @@ function emit(win: BrowserWindow | undefined, kind: string, payload: Record<stri
 }
 
 /** Live session by sanitized name, from the authoritative registry. */
-function targetByName(name: string): (SendTarget & { version?: string }) | undefined {
+function targetByName(name: string): (SendTarget & { version?: string; remoteControl?: true }) | undefined {
   /* Exact first, else the ONE live session whose name cleans to the same handle (core/nameMatch,
      app#58's idea): `--name Market-desk` is reachable as `market-desk`. Ambiguous → none, and that
      includes two sessions registered under the very same name: the first one the registry lists
@@ -381,6 +386,7 @@ function targetByName(name: string): (SendTarget & { version?: string }) | undef
     name: hit.name, pid: hit.pid,
     status: String(hit.status || ''), sessionId: String(hit.sessionId || ''),
     ...(hit.version ? { version: hit.version } : {}),
+    ...(hit.remoteControl ? { remoteControl: true as const } : {}),
   };
 }
 
@@ -540,9 +546,11 @@ async function awaitSendVerdict(name: string, since: number): Promise<{ ok: bool
 /* Payload store for spilled prompts. NOT inside the inbox: that directory is watched for
    `*.json` requests and a stray file there is a request-shaped question nobody wants to
    answer. Files are aged out on every write — they hold arbitrary prompt text, which can be
-   anything the operator has been discussing, so they must not accumulate forever. */
+   anything the operator has been discussing, so they must not accumulate forever.
+   #361: beside the inbox this App serves (core/sendSpills payloadDirFor): ~/.aios/bus-payloads for the installed App, and a
+   dev run's own folder under its user data, never the operator's real one. */
 function payloadDir(): string {
-  return path.join(os.homedir(), '.aios', 'bus-payloads');
+  return payloadDirFor(inboxDir());
 }
 function sweepPayloads(): void {
   const dir = payloadDir();
@@ -560,10 +568,7 @@ function writePayload(name: string, prompt: string): string {
     const dir = payloadDir();
     fs.mkdirSync(dir, { recursive: true });
     sweepPayloads();
-    const safe = String(name || 'session').replace(/[^a-z0-9-]/gi, '-').slice(0, 40);
-    const file = path.join(dir, `${safe}-${Date.now()}.md`);
-    fs.writeFileSync(file, prompt, { mode: 0o600 });   // arbitrary prompt text: owner-only
-    return file;
+    return writeUniquePayload(dir, name, prompt);   // a name no other spill can share, never overwritten (core/sendSpills)
   } catch { return ''; }
 }
 
@@ -607,9 +612,9 @@ function currentNameIfStale(sessionId: string, want: string): string {
 }
 
 /** Every send currently held by any surface (both surfaces' `.holding` files). */
-function heldSends(): QueuedSend[] {
+function heldSends(): (QueuedSend & { deliver?: string })[] {
   const dir = inboxDir();
-  const out: QueuedSend[] = [];
+  const out: (QueuedSend & { deliver?: string })[] = [];
   let names: string[] = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json.holding')); } catch { return out; }
   for (const n of names) {
@@ -626,6 +631,7 @@ function heldSends(): QueuedSend[] {
         replaces: normalizeVerb(b.action) === 'send' && typeof b.replaces === 'string' ? b.replaces : undefined,
         batchable: normalizeVerb(b.action) === 'send' && typeof b.prompt === 'string' && !!b.prompt && !/^\s*\//.test(b.prompt),
         bytes: typeof b.prompt === 'string' ? Buffer.byteLength(b.prompt, 'utf8') : 0,
+        ...(b.deliver === DELIVER_WHEN_TURN_IDLE ? { deliver: DELIVER_WHEN_TURN_IDLE } : {}),   // #349: a batch stops where this differs
       });
     } catch { /* mid-write or gone */ }
   }
@@ -697,6 +703,9 @@ function resolveTier(tier: string): TierAnswer {
   });
 }
 
+
+/** The plugins whose commands the bus passes on (core/busText), read when one is met: a plugin added today counts today. */
+const busPlugins = (): string[] => aiosPlugins(aios.frameworkRoot());
 
 function markUndelivered(fromPath: string, req: BusRequest | null, reason: string): void {
   log(`DEAD LETTER — a message to '${req?.name ?? '?'}' was never delivered: ${reason}`);
@@ -870,11 +879,30 @@ function otherSurfaceRunning(): boolean {
  * hold → deliver → verify lifecycle. The file on disk IS the queue, so a crash mid-hold
  * leaves a recoverable artifact rather than a lost message.
  */
+/**
+ * #365: a send writes its payload file when it is claimed, before it knows whether it will go out alone. If it then goes
+ * out inside a batch (a new payload file), or is batched into an older one, superseded or dead-lettered, the file it wrote
+ * is never pointed to. So each send records the payload files it wrote and the ones whose pointer it emitted, and on the
+ * way out removes every file it wrote and never pointed to. A file whose pointer went out stays (the aging sweep removes it).
+ */
+
 async function runSend(
   win: () => BrowserWindow | undefined,
   heldPath: string,
   req: BusRequest,
   claimedAt: number,
+): Promise<void> {
+  const spills: SendSpills = { written: [], pointed: new Set() };
+  try { await runSendOnce(win, heldPath, req, claimedAt, spills); }
+  finally { for (const f of unusedSpills(spills)) { try { fs.rmSync(f, { force: true }); } catch { /* the aging sweep */ } } }
+}
+
+async function runSendOnce(
+  win: () => BrowserWindow | undefined,
+  heldPath: string,
+  req: BusRequest,
+  claimedAt: number,
+  spills: SendSpills,
 ): Promise<void> {
   if (!req.prompt) { markUndelivered(heldPath, req, "send request carried no 'prompt'"); return; }
   if (req.fieldError) { markUndelivered(heldPath, req, req.fieldError.reason); return; }
@@ -889,8 +917,10 @@ async function runSend(
      whereas verifying a needle from the long form would confirm a message we never sent.
      If the spill itself fails we mark undelivered. Loud beats a partial prompt. */
   let deliverText = req.prompt;
+  let curSpill = '';   // the payload file deliverText points to, if any
   if (needsPointer(req.prompt)) {
     const spilled = writePayload(req.name, req.prompt);
+    if (spilled) { spills.written.push(spilled); curSpill = spilled; }
     if (!spilled) {
       markUndelivered(heldPath, req, `prompt is ${byteLength(req.prompt)} bytes (inline limit ${INLINE_LIMIT}) and the payload file could not be written`);
       return;
@@ -898,12 +928,20 @@ async function runSend(
     deliverText = pointerText(spilled);
     log(`send → '${req.name}' ${hasControlChar(req.prompt) ? 'holds a control character, which is never typed' : `is ${byteLength(req.prompt)} bytes`}; delivering a pointer to ${spilled}`);
   }
+  /* What the bus may put into a session (core/busText): anything else is refused before it waits its turn, and the text as
+     it is about to be typed is checked once more below. */
+  const refusal = typedTextRefusal(req.prompt, deliverText, busPlugins);
+  if (refusal) { markUndelivered(heldPath, req, `send to '${req.name}' refused: ${refusal}`); return; }
   let needle = safeNeedle(deliverText);
   /* The delivered text is fixed at the FIRST type — a message that queued gets its age
      stamped on, so the needle and baseline are taken from that text, then. */
   const rawDeliver = deliverText;
   let stampDropLogged = false;   // said once per send, not on every pass of a hold
   let replaceRefusalLogged = false;   // #266: said once per send
+  /* #407: what a taken batch types, built once. Its parts are archived the moment it is taken, so
+     a later pass of this loop (a hold on an open draft, on background subagents) finds none of
+     them held and must not fall back to this request's own prompt. */
+  let batchTaken: string | undefined;
   /* When this request FIRST queued (not when this surface claimed it) — the queue order,
      the age stamp and the 24 h ceiling all read it, so an adopted hold keeps its place. */
   let queuedAt = claimedAt;
@@ -972,9 +1010,27 @@ async function runSend(
     markUndelivered(heldPath, req, firstTypedAt ? ambiguousAfterTypedReason(req.name, clash) : ambiguousReason(req.name, clash));
     return true;
   };
+  /* #288: a `/remote-control` send is settled by the target's registry entry (core/remoteControl). Before it is typed, a
+     target that has Remote Control again needs nothing, and typing it would open the panel: the request is done, untyped,
+     with no dead letter. After it is typed, Remote Control attached is the proof of delivery, because Claude Code 2.1.347
+     and later writes no transcript record for the command. Checked on every pass, so a held request ends as soon as the
+     registry answers. */
+  const rcPrompt = req.prompt ?? '';
+  const isRc = isRemoteControlSend(rcPrompt);
+  const settledByRegistry = (t: { remoteControl?: true } | undefined): boolean => {
+    const settle = remoteControlSettle(rcPrompt, !!firstTypedAt, t ? t.remoteControl === true : undefined);
+    if (settle === 'none') return false;
+    if (!fs.existsSync(heldPath)) return true;   // no longer ours to end
+    try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
+    log(settle === 'delivered'
+      ? `delivered → '${req.name}' (verified in the registry: Remote Control is attached)`
+      : `send → '${req.name}' done without typing: Remote Control is already attached (registry), and typing ${rcPrompt.trim().split(/\s/)[0]} would open its panel`);
+    return true;
+  };
   for (;;) {
     const target = targetByName(req.name);
     if (!target && stoppedByAmbiguity()) return;
+    if (isRc && settledByRegistry(target)) return;
     /* A live but busy target is waited on until its next idle (QUEUE_CEILING_MS), not
        30 min. Text is never typed into a running turn; a target busy only on background agents is
        told apart from one by its transcript, just below. */
@@ -1065,7 +1121,8 @@ async function runSend(
          request's own file (`_batch`), so a dead letter for it carries every part, then archived as
          `.batched`. A batch is spilled to a payload file like any long prompt. */
       const heldNow = heldSends();
-      const batchKeys = batchFor(me, heldNow);
+      /* #349: one turn per run of the same `deliver`. #407: one batch per carrier; newer sends wait their turn. */
+      const batchKeys = batchTaken === undefined ? batchSameDeliver(batchFor(me, heldNow), heldNow, req.deliver) : [];
       /* A carried part that replaces a held send never runs its own turn: retire what it replaces here, first. */
       for (const r of batchRetires(heldNow.filter((h) => batchKeys.includes(h.key)), heldNow)) {
         archiveSuperseded(path.join(path.dirname(heldPath), r.old.key), r.by);
@@ -1080,9 +1137,13 @@ async function runSend(
         if (batchDelivery(batch.length + 1, combined) === 'payload') {
           const spilled = writePayload(req.name, combined);
           if (!spilled) { markUndelivered(heldPath, req, `a batch of ${batch.length + 1} messages is ${byteLength(combined)} bytes and the payload file could not be written`); return; }
+          spills.written.push(spilled); curSpill = spilled;
           deliverText = pointerText(spilled);
-        } else deliverText = combined;
+        } else { deliverText = combined; curSpill = ''; }
+        batchTaken = deliverText;
         log(`send → '${req.name}' carries ${batch.length} newer message(s) from '${req.from}' in one prompt: ${batch.map((b) => b.key).join(', ')}`);
+      } else if (batchTaken !== undefined) {
+        deliverText = batchTaken;   // #407: held after the batch was taken; the same text, every part
       } else {
         /* The inline-or-pointer decision is made once, above. A stamp that would push an inline
            message past the limit is left off (and said), so what is typed is what was measured. */
@@ -1177,6 +1238,9 @@ async function runSend(
       if (!(await waitForView(heldPath, req, 'send'))) return;
       continue;   // the target may have changed while the page was away: decide again from the top
     }
+    /* The text exactly as it will be typed: stamped, merged with others, or a line naming its file. */
+    const refusedNow = typedTextRefusal(deliverText, deliverText, busPlugins);
+    if (refusedNow) { markUndelivered(heldPath, req, `send to '${req.name}' refused: ${refusedNow}`); return; }
     attempts++;
     const firstTry = !firstTypedAt;
     if (!firstTypedAt) firstTypedAt = Date.now();
@@ -1185,6 +1249,7 @@ async function runSend(
        retired by a newer message) between attempts was typed anyway — the "re-send from memory". */
     if (!fs.existsSync(heldPath)) return;
     noteHold(null);   // no longer waiting: being typed, then verified
+    if (curSpill) spills.pointed.add(curSpill);   // #365: this file's pointer may now be typed: it stays
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
     emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
@@ -1220,6 +1285,7 @@ async function runSend(
     const until = Date.now() + VERIFY_WINDOW_MS;
     while (Date.now() < until) {
       await new Promise((r) => setTimeout(r, VERIFY_TICK_MS));
+      if (isRc && settledByRegistry(targetByName(req.name))) return;   // #288
       const now = count(sessionId);
       if (now === null) { finishUnverifiable(); return; }
       if (now <= before && landedInSubagent(sessionId)) return;
@@ -1317,6 +1383,9 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     if (needsConsultBlock(model, advisorModelFor(req.advisor, req.advisorRung))) {
       req = { ...req, task: (req.task || 'Start session') + '\n' + ADVISOR_CONSULT_BLOCK };   // canonical's block, verbatim
     }
+    /* Checked in its final form, with anything added above: a task is a message too (core/busText). */
+    const refusal = firstPromptRefusal(req.task, busPlugins);
+    if (refusal) { markUndelivered(heldPath, req, `${req.action} '${req.name}' refused, no session was started: ${refusal}`); return; }
     /* On Windows the pane's shell is PowerShell. EVERY task goes through a temp file there: the
        command becomes `claude --name X 'Read <file>…'` and the worker reads the task verbatim, with
        nothing of the operator's text on the typed line. The line itself is quoted in the pane's
@@ -1406,6 +1475,8 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
           + 'It was not reopened under the old name: its terminal and its tab would carry different names, and bus messages to either would be lost.');
         return;
       }
+      const refusal = firstPromptRefusal(req.prompt, busPlugins);   // a resume's prompt is a message too (core/busText)
+      if (refusal) { markUndelivered(heldPath, req, `resume '${req.name}' refused, the session was not reopened: ${refusal}`); return; }
       const where = launchCwd(heldPath, req);
       if (!where) return;
       const addDirs = launchAddDirs(heldPath, req);
@@ -1425,7 +1496,7 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
       }
       const c4 = contract4Args(req);
       if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
-      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform) });
+      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform), name: req.name });
       const typed = firstPromptText(req.prompt, taskFile, taskVia);
       if (typed) recordTyped(typed, req.name, 'resume', req.from);
       // background: the new session opens as a tab with an activity mark; the operator's
@@ -1477,7 +1548,7 @@ function launchAddDirs(heldPath: string, req: BusRequest): string[] | null {
  * `--settings {"advisorModel":…}`). A rung names a fixed model from the contract's table.
  */
 function contract4Args(req: BusRequest): { args: string[] } | { error: string } {
-  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-5),
+  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-6),
      never hooks/resolve-tier, which answers judgment with '' ("inherit the default"). */
   return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
 }

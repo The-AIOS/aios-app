@@ -10,22 +10,26 @@ import * as path from 'path';
  * click, starts on whatever npm published that morning.
  */
 
-/** The fallback when the framework does not pin: the version aios#357 pins. Never `@latest`. */
-export const OBSIDIAN_FALLBACK_VERSION = '0.8.2';
-export const OBSIDIAN_PACKAGE = '@mauricio.wolff/mcp-obsidian';
+/** The fallback when the framework does not pin: the version the framework pins since 0.8.25. Never `@latest`. */
+export const OBSIDIAN_FALLBACK_VERSION = '0.19.0';
+export const OBSIDIAN_PACKAGE = '@bitbonsai/mcpvault';
 
-const PKG = /^@mauricio\.wolff\/mcp-obsidian(?:@(.*))?$/;
+const PKG = /^@bitbonsai\/mcpvault(?:@(.*))?$/;
+/* The name the package had before (the framework's manifest says which one it replaces). A framework that still names
+   it gets the fallback above. */
+const FORMER = /^@mauricio\.wolff\/mcp-obsidian(?:@(.*))?$/;
 const CONCRETE = /^\d+\.\d+\.\d+$/;   // strict x.y.z: no range, tag, pre-release, URL, git or file spec
 
 /**
  * The registration args with the Obsidian package pinned: a concrete version in the manifest stays; a
- * missing version, `@latest` or any range is replaced by the fallback, with a note saying why. Args
- * with no Obsidian package are returned untouched (a custom connector).
+ * missing version, `@latest` or any range is replaced by the fallback, with a note saying why; so is the
+ * package's former name without an exact version. Args with no Obsidian package are returned untouched
+ * (a custom connector).
  */
 export function pinObsidianArgs(args: readonly string[]): { args: string[]; note?: string } {
   const out = [...args];
   for (let i = 0; i < out.length; i++) {
-    const m = PKG.exec(out[i]);
+    const m = PKG.exec(out[i]) ?? FORMER.exec(out[i]);
     if (!m) continue;
     if (m[1] && CONCRETE.test(m[1])) return { args: out };
     out[i] = `${OBSIDIAN_PACKAGE}@${OBSIDIAN_FALLBACK_VERSION}`;
@@ -36,7 +40,7 @@ export function pinObsidianArgs(args: readonly string[]): { args: string[]; note
 
 /**
  * The ONE registration the framework's Obsidian manifest may describe, exactly:
- *   command `npx`, args `['-y', '@mauricio.wolff/mcp-obsidian@x.y.z', <the operator's configured vault>]`.
+ *   command `npx`, args `['-y', '@bitbonsai/mcpvault@x.y.z', <the operator's configured vault>]`.
  * The package name must be the one the App knows, the version a strict x.y.z, the vault the configured
  * vault (after {framework} substitution). Anything else is not typed: it gets the pinned fallback, and
  * the log says which part did not match. The framework is trusted, but the line is typed into a shell.

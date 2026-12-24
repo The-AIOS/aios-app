@@ -16,7 +16,7 @@ import * as path from 'path';
 import { electronBinary, launchApp, waitFor, sleep, type App } from './appHarness';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
-const { bin, why } = electronBinary();
+const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 const WAIT_MS = 4000;   // AIOS_VIEW_WAIT_MS for these runs: the production two minutes, shortened
 
@@ -54,7 +54,7 @@ test('a spawn claimed while the page is gone is held, and goes out only once the
       const body = JSON.parse(fs.readFileSync(dead, 'utf8')) as { _undelivered?: { reason?: string } };
       const reason = String(body._undelivered?.reason || '');
       assert.match(reason, /^spawn 'e2e-vista': the App's window could not take it/);
-      assert.match(reason, /view process ended/);
+      assert.match(reason, /view process ended|the window is loading its page/);   // #353: either state the page was in when the wait ran out
       assert.match(reason, /Nothing was typed and no tab was opened/);
     }
   } finally { await app.stop(); }

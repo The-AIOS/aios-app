@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, nativeTheme, protocol, screen } from 'electron';
 import { typedLine } from './typedLine';
+import { PtyOwners } from '../core/ptyOwner';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
@@ -71,6 +72,10 @@ import { resolveOne, resolveMany, RESOLVE_PATHS_LIMIT } from './pathResolve';
 import * as connectors from './connectors';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
+import { COMMUNITY_URL } from '../core/community';
+import * as installCount from './installCount';
+import * as protectedSession from './protectedSession';
+import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
 /**
@@ -173,6 +178,14 @@ if (CHAT_SHOT) {
   }
 }
 const ptys = new Map<number, pty.IPty>();
+/* #163, step 1: each terminal belongs to the window that opened it (core/ptyOwner). The actions that act on one are
+   refused, and logged, for an id main never made or another window owns. */
+const ptyOwners = new PtyOwners();
+function ownsPty(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, id: unknown, action: string): boolean {
+  if (ptyOwners.owns(id, e.sender.id) && ptys.has(id as number)) return true;
+  if (ptyOwners.shouldLog(action, id, Date.now())) console.warn(`[pty] refused ${action} for terminal ${String(id)}: not one this window opened`);
+  return false;
+}
 /* The last few KB of every pty's raw output. The chat skin's dialog detector only learns about a
    dialog from output it SEES, and a dialog is drawn once: a chat view opened (or a session that
    is still unidentified, like a folder-trust prompt before any transcript exists) after it was
@@ -390,8 +403,10 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean }) => {
-  const shell = defaultShell();
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
+  /* #199: a protected pane has its own shell, folder and environment (main/protectedSession). This throws rather than start it any other way. */
+  const held = opts.mustCwd ? protectedSession.protectedStart(opts.cwd) : null;
+  const shell = held?.shell ?? defaultShell();
   /* The working directory must EXIST, or node-pty exits immediately with code 1 and every
      terminal is born "[session ended]". The old fallback was ~/aios unconditionally, so on
      any machine without the framework — every newcomer — no terminal could ever open,
@@ -406,15 +421,16 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   /* A bus request's `cwd` is validated where it arrives (main/busCwd: absolute, a directory, inside
      home) and granted there; it may be outside the explorer's roots, which is the point of it. */
   const requested = opts.cwd && (inAllowed(opts.cwd) || isBusCwdGranted(opts.cwd)) ? opts.cwd : undefined;
-  const cwd = [requested, aios.frameworkRoot(), os.homedir()].find(usable) as string;
-  const p = pty.spawn(shell, loginArgs(shell, !!opts.noProfile), {
+  const cwd = held?.cwd ?? [requested, aios.frameworkRoot(), os.homedir()].find(usable) as string;
+  const p = pty.spawn(shell, held?.args ?? loginArgs(shell, !!opts.noProfile), {
     name: 'xterm-256color',
     cols: opts.cols, rows: opts.rows,
     cwd,
-    env: termEnv(opts.cmd, opts.name),
+    env: held?.env ?? termEnv(opts.cmd, opts.name),
   });
   const id = nextId++;
   ptys.set(id, p);
+  ptyOwners.claim(id, e.sender.id);
   ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
   const modes = new ModeTracker();
   ptyModes.set(id, modes);
@@ -448,7 +464,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
     const sk = skins.get(id);
     if (sk && !sk.screenFed) sk.monitor.push(data);   // chat skin only: is the TUI waiting on a dialog? Until the renderer sends real screens, the raw stream is the best guess
   });
-  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
+  p.onExit(({ exitCode }) => { endRecording(id, 'exit'); ptys.delete(id); ptyOwners.release(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, true); if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:exit', { id, exitCode }); });
   /* THE COMMAND IS NOT WRITTEN HERE ANY MORE — see `pty:run`.
      It used to run right at spawn, while the pty was still at the hardcoded 80×24 the renderer
      passes before it has measured anything. A shell prompt survives that (it reflows), but a
@@ -460,7 +476,8 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
 /* Run a pane's opening command AFTER the renderer has fitted the terminal and pushed the real
    geometry. Stays in main because spillLongCommand needs userData + fs (the 1024-byte MAX_CANON
    spill), and that protection must not be bypassable from the renderer. */
-ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
+ipcMain.handle('pty:run', (e, { id, cmd }: { id: number; cmd: string }) => {
+  if (!ownsPty(e, id, 'run')) return false;
   const p = ptys.get(id);
   if (!p || !cmd) return false;
   /* Nothing typed into a pane carries a control character (typedLine): a name or command read from a
@@ -470,8 +487,9 @@ ipcMain.handle('pty:run', (_e, { id, cmd }: { id: number; cmd: string }) => {
   p.write(line + '\r');
   return true;
 });
-ipcMain.on('pty:write', (_e, { id, data }: { id: number; data: string }) => ptys.get(id)?.write(data));
-ipcMain.on('pty:resize', (_e, { id, cols, rows }: { id: number; cols: number; rows: number }) => {
+ipcMain.on('pty:write', (e, { id, data }: { id: number; data: string }) => { if (ownsPty(e, id, 'write')) ptys.get(id)?.write(data); });
+ipcMain.on('pty:resize', (e, { id, cols, rows }: { id: number; cols: number; rows: number }) => {
+  if (!ownsPty(e, id, 'resize')) return;
   ptys.get(id)?.resize(cols, rows);
   if (recordings.has(id)) recordWrite(id, resizeLine(Date.now() - recordings.get(id)!.t0, cols, rows));
 });
@@ -506,6 +524,7 @@ function recordWrite(id: number, line: string): void {
   endRecording(id, 'size');
 }
 ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on: boolean; name?: string; cols?: number; rows?: number }) => {
+  if (!ownsPty(e, id, 'record')) return { file: '' };
   if (!on) return { file: stopRecording(id) };
   if (!ptys.has(id)) return { file: '' };
   if (recordings.has(id)) return { file: recordings.get(id)!.file };
@@ -521,12 +540,12 @@ ipcMain.handle('pty:record', (e, { id, on, name, cols, rows }: { id: number; on:
     return { file };
   } catch { return { file: '' }; }
 });
-ipcMain.on('pty:kill', (_e, { id }: { id: number }) => { ptys.get(id)?.kill(); ptys.delete(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
+ipcMain.on('pty:kill', (e, { id }: { id: number }) => { if (!ownsPty(e, id, 'kill')) return; ptys.get(id)?.kill(); ptys.delete(id); ptyOwners.release(id); ptyTails.delete(id); ptyMeta.delete(id); ptyModes.delete(id); void endSkin(id, false); });
 /* The terminals still running, for a page that starts while main holds some: one that came back after its process died
    (main/viewRecovery.ts). Each with what it was opened as, the last output it printed, so the new tab shows something
    before the program repaints, and its size, so the new tab starts at it. Empty at a normal launch and after a Reload,
    which ends the terminals first. */
-ipcMain.handle('pty:live', () => [...ptys].map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '', cols: p.cols, rows: p.rows })));
+ipcMain.handle('pty:live', (e) => [...ptys].filter(([id]) => ptyOwners.owns(id, e.sender.id)).map(([id, p]) => ({ id, pid: p.pid, ...(ptyMeta.get(id) ?? { name: '', cmd: '', cwd: '' }), modes: ptyModes.get(id)?.replay() ?? '', tail: ptyTails.get(id) ?? '', cols: p.cols, rows: p.rows })));
 
 /* ── CHAT SKIN ───────────────────────────────────────────────────────────────────────────────────
    The chat view is a SKIN over a terminal pane, not a second session. The pty and the `claude`
@@ -760,7 +779,7 @@ ipcMain.handle('chat:busFrom', (_e, text: unknown, ts: unknown) => {
   return busLabelFor(busSentCache.byFp.get(busFingerprint(text)), typeof ts === 'string' ? ts : undefined, Date.now());
 });
 /* Issue 87: busCwd needs to know where the AIOS folder is (the only folder a bus session starts in). */
-setBusRoots(() => ({ framework: aios.frameworkRoot() }));
+setBusRoots(() => ({ framework: aios.frameworkRoot(), protectedDir: protectedSession.remembered(app.getPath('userData')) }));
 ipcMain.handle('chat:voice', () => {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(aios.claudeConfigDir(), 'settings.json'), 'utf8')) as { voice?: { enabled?: unknown; mode?: unknown }; voiceEnabled?: unknown };
@@ -1984,6 +2003,9 @@ ipcMain.handle('shell:nameHolder', (_e, cmd: unknown) => {
   const h = heldElsewhere(name, all, aios.inAppSessionIds(all));
   return h ? { name, pid: h.pid } : null;
 });
+/* #199: a protected session, new or reopened (main/protectedSession). Reopen: null = nothing to protect, run it as it is. */
+ipcMain.handle('protected:open', () => protectedSession.openProtected(app.getPath('userData')));
+ipcMain.handle('protected:reopen', (_e, cmd: unknown) => protectedSession.protectReopen(String(cmd ?? ''), app.getPath('userData')));
 ipcMain.on('pty:programStatus', (_e, m: { sessionId?: string; data?: string; at?: number }) => {
   host?.setProgramStatus(String(m?.sessionId ?? ''), String(m?.data ?? ''), Number(m?.at) || Date.now());
 });
@@ -2071,6 +2093,8 @@ ipcMain.handle('shell:openExternal', (_e, url: string) => {
   if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   return true;
 });
+/* #367: Next steps' Join the community button. The renderer names no URL: main opens the one constant the Help menu uses. */
+ipcMain.handle('shell:openCommunity', () => { void shell.openExternal(COMMUNITY_URL); return true; });
 /* "Reveal in browser" — hand a LOCAL file to the desktop, outside the app.
    Deliberately NOT routed through shell:openExternal above, and the reason is worth stating:
    that handler accepts http(s) ONLY and silently drops everything else **while returning true**,
@@ -2450,6 +2474,10 @@ ipcMain.handle('aios:removeFrequent', (_e, id: string) => {
 });
 // AIOS's own auto-update preference (USER.md), deliberately NOT on the claude:* channel
 ipcMain.handle('shell:setAutoUpdates', (_e, on: boolean) => { aios.setAutoUpdates(!!on); return aios.claudeConfig().autoUpdates; });
+/* #366: the install count's switch. Only a boolean crosses; the secret never leaves main. */
+ipcMain.handle('count:status', () => installCount.statusSettled());
+ipcMain.handle('count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true));
+ipcMain.handle('count:closed', () => installCount.closedSettled());
 /* Is a command running in a pane's shell? The renderer asks before it closes a tab a finished session
    left behind: an idle shell is closed, a shell with something running in it is not. Answer by pane
    handle: `{ shell, child }`, where `child` is a process running under the shell (0 when idle); or
@@ -2919,6 +2947,9 @@ app.whenReady().then(() => {
   aios.applyLocale();            // load the resolved UI locale before building the menu
   const win = createWindow();
   mainWin = win;
+  installCount.start();   // #366: off by default; with no switch on, each check reads one missing file and stops
+  /* #357: a session that stops on the usage limit switches the account by the watcher's rule and is resumed. */
+  limitRotate.start((text) => { const w = mainWin; if (w && !w.isDestroyed()) w.webContents.send('shell:intent', { text, kind: 'toast' }); });
   if (E2E_HIDDEN) lockWindowHidden(win);
   /* macOS: THE RED BUTTON HIDES, IT DOES NOT QUIT. The Mac convention, and here it protects work:
      the terminals live in this window and the App answers the spawn-inbox, so a reflexive close

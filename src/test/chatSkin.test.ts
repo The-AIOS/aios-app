@@ -4086,13 +4086,19 @@ test('a pasted picture is found in files, in items, or on the system clipboard; 
   for (const l of ['en', 'es', 'pt-br', 'el']) assert.ok(read(`src/i18n/locales/${l}.json`).includes('"chat.send.draftShown"'), l);
 });
 
+/* #392: what the queue's key is built from, as the app defines it: the image mark, the entry key, and the image split. */
+const queueImageSrc = (): string => {
+  const line = (start: string): string => { const at = app.indexOf(start); return app.slice(at, app.indexOf('\n', at) + 1); };
+  const fn = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
+  return line('const CHAT_IMAGE_MARK') + line('const CHAT_IMAGE_EXT') + fn('chatQueueEntryKey') + fn('chatSkinImageParts');
+};
 test('a message sent during a turn shows at once as queued, and leaves when the transcript takes it in (operator-reported)', () => {
   const fnSrc = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
   const keyLine = app.slice(app.indexOf('const chatQueueKey'), app.indexOf('\n', app.indexOf('const chatQueueKey')) + 1);
   type N = { kids: N[]; text?: string; removed?: boolean; remove: () => void; append: (...k: N[]) => void; appendChild: (k: N) => void; hidden?: boolean };
   const node = (text?: string): N => { const n: N = { kids: [], text, remove() { n.removed = true; }, append(...k) { n.kids.push(...k); }, appendChild(k) { n.kids.push(k); } }; return n; };
   let working = true;
-  const api = new Function('el', 't', 'chatSkinWorking', keyLine + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle') + fnSrc('chatSkinQueueSweep')
+  const api = new Function('el', 't', 'chatSkinWorking', keyLine + queueImageSrc() + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle') + fnSrc('chatSkinQueueSweep')
     + 'return { add: chatSkinQueueAdd, settle: chatSkinQueueSettle, sweep: chatSkinQueueSweep };')(
     (_tag: string, _cls: string, text?: string) => node(text), (k: string) => k, () => working);
   const cs = { queueEl: node(), queued: [] as { node: N }[], queueIdleSince: 0 };
@@ -4120,6 +4126,59 @@ test('a message sent during a turn shows at once as queued, and leaves when the 
   assert.match(app, /if \(rec\.role !== 'user' && animate\) cs\.lastReplyAt = Date\.now\(\);/, 'news from Claude answers it; loading history does not');
   assert.match(app, /chatSkinBusLabel\(rec, text, item\.ts\); if \(cs\.queued && cs\.queued\.length\) chatSkinQueueSettle\(cs, text\);/, 'every user row from the transcript settles the queue');
   for (const l of ['en', 'es', 'pt-br', 'el']) assert.ok(read(`src/i18n/locales/${l}.json`).includes('"chat.queued"'), l);
+});
+
+test('#392: a queued message with a pasted image leaves when the transcript shows it as [Image #N]', () => {
+  const fnSrc = (name: string): string => { const at = app.indexOf('function ' + name + '('); return app.slice(at, app.indexOf('\n}\n', at) + 2); };
+  const keyLine = app.slice(app.indexOf('const chatQueueKey'), app.indexOf('\n', app.indexOf('const chatQueueKey')) + 1);
+  type N = { kids: N[]; text?: string; removed?: boolean; remove: () => void; append: (...k: N[]) => void; appendChild: (k: N) => void; hidden?: boolean };
+  const node = (text?: string): N => { const n: N = { kids: [], text, remove() { n.removed = true; }, append(...k) { n.kids.push(...k); }, appendChild(k) { n.kids.push(k); } }; return n; };
+  const api = new Function('el', 't', 'chatSkinWorking', keyLine + queueImageSrc() + fnSrc('chatSkinQueueAdd') + fnSrc('chatSkinQueueDrop') + fnSrc('chatSkinQueueSettle')
+    + 'return { add: chatSkinQueueAdd, settle: chatSkinQueueSettle };')(
+    (_tag: string, _cls: string, text?: string) => node(text), (k: string) => k, () => true);
+  const fresh = () => { const cs = { queueEl: node(), queued: [] as { node: N; key: string; images: number; raw?: string }[], queueIdleSince: 0 }; cs.queueEl.hidden = true; return cs; };
+  /* The card shows the message as sent, path and all; the transcript writes it as Claude Code does (measured, 2.1.351). */
+  let cs = fresh();
+  api.add(cs, '"/Users/me/Library/Caches/shot 1.png" What is in this screenshot?');
+  assert.equal(cs.queueEl.kids[0].kids[1].text, '"/Users/me/Library/Caches/shot 1.png" What is in this screenshot?', 'the card still shows what was sent');
+  api.settle(cs, 'What is in this screenshot?');
+  assert.equal(cs.queued.length, 1, 'control: the same words with no image do not settle an image message');
+  api.settle(cs, '[Image #1] What is in this screenshot?');
+  assert.equal(cs.queued.length, 0, 'the transcript shows it as [Image #1] <text>: it leaves at once');
+  assert.equal(cs.queueEl.hidden, true);
+  cs = fresh();   // Windows: a drive path, bare
+  api.add(cs, 'C:\\Users\\me\\AppData\\Local\\Temp\\shot.png describe it');
+  api.settle(cs, '[Image #1] describe it');
+  assert.equal(cs.queued.length, 0, 'a Windows path settles the same way');
+  cs = fresh();   // an image on its own
+  api.add(cs, '"/tmp/a.png"');
+  api.settle(cs, 'hello');
+  assert.equal(cs.queued.length, 1, 'control: a message with no image does not settle an image-only card');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 0, 'an image-only message settles on an image mark');
+  cs = fresh();   // two image-only cards, one arrives: only the oldest leaves
+  api.add(cs, '"/tmp/a.png"'); api.add(cs, '"/tmp/b.png"');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 1, 'one mark settles one image-only card, the oldest');
+  assert.equal(cs.queueEl.kids[0].removed, true);
+  api.settle(cs, '[Image #2]');
+  assert.equal(cs.queued.length, 0);
+  cs = fresh();   // a joined arrival: text card + image card
+  api.add(cs, 'first'); api.add(cs, '"/tmp/a.png" second');
+  api.settle(cs, 'first\n[Image #1] second');
+  assert.equal(cs.queued.length, 0, 'two queued messages joined into one arrival settle both');
+  cs = fresh();   // a path Claude Code did not attach arrives as written: still settles
+  api.add(cs, '"/tmp/a.png" look');
+  api.settle(cs, '"/tmp/a.png" look');
+  assert.equal(cs.queued.length, 0, 'no image mark: the whole text, path included, still settles it, as before');
+  cs = fresh();   // plain messages behave as before
+  api.add(cs, 'plain words');
+  api.settle(cs, '[Image #1] plain words');
+  assert.equal(cs.queued.length, 0, 'a text card settles on its words even when the arrival also carries an image');
+  cs = fresh();   // the marks are not words: a card that reads like one is not settled by an image arriving
+  api.add(cs, 'Image #1');
+  api.settle(cs, '[Image #1]');
+  assert.equal(cs.queued.length, 1, 'an image-only arrival settles no text card');
 });
 
 test('an image path in a chat message is PASTED, so Claude Code attaches it as [Image #N]; the text around it is pasted too (#155)', () => {
@@ -5013,4 +5072,110 @@ test('0.17.0 hand test: an agent\'s mark is a robot on its colour, not its initi
   const body = /function chatHatAvatar\([^)]*\) \{[\s\S]*?\n\}/.exec(app)![0];
   assert.match(body, /csIcon\('robot', size === 'big' \? 22 : 15\)/);
   assert.doesNotMatch(body, /charAt\(0\)/, 'negative control: the initial is gone');
+});
+
+test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U that empties the box clears the note', () => {
+  const line1 = (head: string): string => app.slice(app.indexOf(head), app.indexOf('\n', app.indexOf(head)) + 1);
+  const fn = (name: string): string => app.slice(app.indexOf('function ' + name + '('), app.indexOf('\n}\n', app.indexOf('function ' + name + '(')) + 2);
+  const timers: (() => void)[] = [];
+  const api = new Function('window', 'setTimeout',
+    line1('const BUS_COMPOSE_STALE_MS') + line1('const TERM_REPLY') + line1('const CARET_MOVE') + line1('const CARET_CLICK') + line1('const chatSkinLookBack')
+    + line1('const VIM_MODE_LINE') + line1('const CARET_CLEAR_READ_MS')
+    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+    + 'return { note: noteOperatorKeys, vim: noteVimMode, watch: watchCaretClear, empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft };')(
+    { glassShell: { busComposing: () => {} } }, (f: () => void, ms: number) => { assert.equal(ms, 300); timers.push(f); }) as {
+      note: (p: object, d: string) => void; vim: (p: object) => void; watch: (p: object, d: string) => void;
+      empty: (p: object) => boolean; draft: (p: object) => string;
+    };
+  /* A Mac-shaped screen as Claude Code draws it: the box, then the line under it, which in vim mode reads "-- INSERT --". */
+  const buf = (o: { prompt?: string; dim?: boolean; caretX?: number; footer?: string; box?: boolean }) => {
+    const prompt = o.prompt ?? '';
+    const screen = o.box === false ? ['⏺ ok', '', 'Do you want to proceed?'] : ['⏺ ok', '', '─'.repeat(80), '❯\u00a0' + prompt, '─'.repeat(80), o.footer ?? '  ⏵⏵ auto mode on'];
+    const top = 3;
+    const line = (s: string, y: number) => ({
+      length: s.length,
+      translateToString: (trim?: boolean) => (trim ? s.replace(/\s+$/, '') : s),
+      getCell: (x: number, c: { ch: string; dim: boolean }) => { c.ch = s[x] || ''; c.dim = !!o.dim && y === top && x >= 2 && x < 2 + prompt.length; },
+    });
+    return {
+      length: screen.length, baseY: 0, cursorY: top, cursorX: o.caretX ?? 2 + prompt.length,
+      getLine: (y: number) => (screen[y] === undefined ? undefined : line(screen[y], y)),
+      getNullCell: () => ({ ch: '', dim: false, getChars() { return this.ch; }, isDim() { return this.dim; } }),
+    };
+  };
+  type P = { term: { rows: number; buffer: { active: object } }; chatSkin: { framing: boolean }; vimSeen?: boolean; vimNormal?: boolean; caretMoved?: boolean; composing?: boolean; exited?: boolean };
+  const pane = (o: Parameters<typeof buf>[0]): P => ({ term: { rows: 24, buffer: { active: buf(o) } }, chatSkin: { framing: false } });
+  const show = (p: P, o: Parameters<typeof buf>[0]) => { p.term.buffer.active = buf(o); };
+
+  /* Reading the mode: seen once, then normal whenever the indicator is gone; never vim without it. */
+  const p = pane({ prompt: 'parked draft', footer: '  -- INSERT --' });
+  api.vim(p);
+  assert.equal(p.vimSeen, true); assert.equal(p.vimNormal, false, 'insert mode');
+  show(p, { prompt: 'parked draft' }); api.vim(p);
+  assert.equal(p.vimNormal, true, 'the indicator gone after it was seen: normal mode');
+  show(p, { prompt: 'parked draft', footer: '  -- VISUAL --' }); api.vim(p);
+  assert.equal(p.vimNormal, false, 'visual mode draws its own indicator');
+  show(p, { box: false }); api.vim(p);
+  assert.equal(p.vimNormal, false, 'no box on screen: no normal mode');
+  const plain = pane({ prompt: 'draft' }); api.vim(plain);
+  assert.equal(plain.vimNormal, false, 'control: a pane that never showed the indicator is not in vim mode');
+
+  /* The keys: in normal mode every key but Enter or Ctrl-C is a move; in insert mode and outside vim, letters are typing. */
+  const q: P = pane({ prompt: 'x' });
+  q.vimNormal = true;
+  for (const k of ['h', '0', '^', '$', 'b', 'w', 'e', 'I', 'x', 'fz']) { q.caretMoved = false; api.note(q, k); assert.equal(q.caretMoved, true, `normal mode: ${k}`); }
+  api.note(q, '\r'); assert.equal(q.caretMoved, false, 'Enter ends the draft');
+  api.note(q, 'h\r'); assert.equal(q.caretMoved, false, 'a move then Enter in one chunk: ended');
+  api.note(q, '\rh'); assert.equal(q.caretMoved, true, 'Enter then a move: noted');
+  api.note(q, '\x03'); assert.equal(q.caretMoved, false, 'Ctrl-C ends it too');
+  q.vimNormal = false;
+  for (const k of ['h', '0', 'b', 'w', 'I']) { q.caretMoved = false; api.note(q, k); assert.equal(q.caretMoved, false, `typing, not a move: ${k}`); }
+
+  /* Done when (1): a vim motion to the start of a draft keeps the draft a draft, its caret at the start or not. */
+  const d1 = pane({ prompt: 'parked draft', footer: '  -- INSERT --' });
+  api.vim(d1); api.note(d1, 'parked draft'); api.note(d1, '\x1b');   // typed in insert mode, then Esc to normal mode
+  show(d1, { prompt: 'parked draft', caretX: 2 + 'parked draft'.length - 1 }); api.vim(d1); api.note(d1, '0');   // 0: to the start
+  show(d1, { prompt: 'parked draft', caretX: 2 });
+  assert.equal(d1.caretMoved, true);
+  assert.equal(api.empty(d1), false, 'caret at the start after a vim motion: still a draft');
+  assert.equal(api.draft(d1), 'parked draft', 'and quoted');
+  const c1 = pane({ prompt: 'parked draft', caretX: 2 });
+  assert.equal(api.empty(c1), true, 'control: the same screen with no move noted reads as a suggestion (#382)');
+
+  /* Done when (2): a caret move, then Ctrl-U or Esc that empties the box, clears the note, so a later undimmed suggestion sends. */
+  for (const key of ['\x15', '\x1b']) {
+    timers.length = 0;
+    const d2 = pane({ prompt: 'parked draft', caretX: 2 });
+    api.note(d2, 'parked draft'); api.note(d2, '\x01');   // Ctrl-A: to the start
+    assert.equal(d2.caretMoved, true);
+    api.watch(d2, key);
+    assert.equal(timers.length, 1, 'the box is read once, shortly after the key');
+    show(d2, { prompt: 'Try "fix lint errors"', dim: true });   // emptied: Claude Code's dim placeholder
+    timers[0]();
+    assert.equal(d2.caretMoved, false, `${JSON.stringify(key)} emptied the box: the note clears`);
+    show(d2, { prompt: 'yes, run the tests', caretX: 2 });   // later: an UNDIMMED suggestion, the caret in front of it
+    d2.composing = false;
+    assert.equal(api.empty(d2), true, 'the caret rule reads the undimmed suggestion again: it sends');
+  }
+  /* Not emptied: the note stays. Text left in the box (Ctrl-U at the start clears nothing), or an undimmed suggestion right
+     after, read by the dim rule alone: the safe side. */
+  for (const left of [{ prompt: 'parked draft', caretX: 2 }, { prompt: 'yes, run the tests', caretX: 2 }]) {
+    timers.length = 0;
+    const d3 = pane(left);
+    d3.caretMoved = true;
+    api.watch(d3, '\x15'); timers[0]();
+    assert.equal(d3.caretMoved, true, `box still reads ${left.prompt}: the note stays`);
+  }
+  /* Only Esc (alone) and Ctrl-U, and only while a note is set. */
+  timers.length = 0;
+  const d4 = pane({ prompt: '' });
+  api.watch(d4, '\x15'); assert.equal(timers.length, 0, 'no note: nothing to read');
+  d4.caretMoved = true;
+  for (const k of ['a', '\r', '\x1b[D', '\x1b\r', '\x1bb']) api.watch(d4, k);
+  assert.equal(timers.length, 0, 'other keys, an arrow, Alt-Enter, Alt-B: nothing to read');
+  d4.exited = true; api.watch(d4, '\x1b'); timers[0]();
+  assert.equal(d4.caretMoved, true, 'a pane that exited is left alone');
+
+  /* The wiring: the mode is read before the key is noted, and the clear is watched after it, for every key the terminal sends. */
+  assert.match(app, /term\.onData\(\(d\) => \{ noteVimMode\(p\); noteOperatorKeys\(p, d\); watchCaretClear\(p, d\); window\.glassShell\.ptyWrite\(id, d\); \}\);/);
 });
