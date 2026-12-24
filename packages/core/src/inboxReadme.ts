@@ -35,7 +35,7 @@ export { INBOX_CONTRACT };
 const MARK = 'aios-spawn-inbox: contract';
 
 /** Bumped whenever the body below changes. A test pins the body to it, so the two cannot part. */
-export const README_TEXT_REVISION = 7;
+export const README_TEXT_REVISION = 8;
 
 export interface ReadmeWriter {
   surface: 'app' | 'glass';
@@ -165,9 +165,9 @@ Why this exists: Claude's auto-mode classifier gates agent-invoked \`spawn\`/\`s
 
 - \`from\` (send, resume) — the registry name of the session that wrote the request. A claim, never an identity: it is recorded with the delivery so the receiver can see who sent it, and an unusable value is ignored.
 - \`effort\` (spawn, resume) — \`low\` · \`medium\` · \`high\` · \`xhigh\` · \`max\` → \`claude --effort <value>\`. Any other value is dead-lettered naming the field.
-- \`advisor\` (spawn, resume) — a rung (\`frontier\` Fable 5.2 · \`judgment\` Opus 5.6 · \`scale\` Sonnet 5.6 · \`fast\` Haiku 5.5) or a model id. Passed as a settings file; the advisor must be at least as capable as the worker's model or Claude silently does not use it.
+- \`advisor\` (spawn, resume) — accepted, with no effect: Claude Code turns its advisor off on 5 January 2027. Leave it out of new requests.
 
-      { "name": "researcher", "task": "…", "tier": "scale", "effort": "high", "advisor": "judgment" }
+      { "name": "researcher", "task": "…", "tier": "scale", "effort": "high" }
       { "action": "send", "name": "researcher", "from": "buddai", "prompt": "…" }
 
 **resume** (contract 3) — reopen a session you already had, as the SAME someone:
