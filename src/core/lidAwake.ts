@@ -185,6 +185,42 @@ export function sudoersRule(user: string): string {
     + `${user} ALL=(root) NOPASSWD: ${GUARD_PATH} hold *, ${GUARD_PATH} release\n`;
 }
 
+/**
+ * Is the helper in place, and is it this build's, for this user? (aios-app#430)
+ *
+ *  · 'absent': none of the three files is there.
+ *  · 'stale':  something is there and cannot be relied on: a file is missing, the guard is another build's, or the
+ *    sudoers rule is not the one this user needs (written for another user name, for example after an account moved
+ *    to this Mac). Closing the lid may then sleep the Mac, whatever the setting says.
+ *  · 'ready':  all three match.
+ *
+ * The rule is readable by root only, but its size is not a secret: a stat needs only the directory. Its text differs
+ * between users by the name alone, so a different size is a different rule. A name of the same length passes here
+ * and is caught when sudo refuses it (LidState.broken in the driver).
+ */
+export type LidHelper = 'absent' | 'stale' | 'ready';
+export function lidHelper(f: { guard: string | null; ruleSize: number | null; daemon: boolean }, user: string): LidHelper {
+  if (f.guard === null && f.ruleSize === null && !f.daemon) return 'absent';
+  let ruleOk = false;
+  try { ruleOk = f.ruleSize === Buffer.byteLength(sudoersRule(user), 'utf8'); } catch { /* a name the rule cannot carry */ }
+  return f.guard === guardScript() && ruleOk && f.daemon ? 'ready' : 'stale';
+}
+
+/**
+ * How long to wait before asking for the hold again after a guard ended without being told to (aios-app#430).
+ *
+ * A hold that lasted is asked for again at once: something ended it from outside, and a closed lid sleeps meanwhile.
+ * One that never started, or ended within LID_SETTLED_MS, will most likely end the same way, so each one in a row
+ * waits twice as long, up to ten minutes. The driver starts over when something that could change the answer
+ * happens: an install, a removal, or the power cable going in.
+ */
+export const LID_SETTLED_MS = 60_000;
+const LID_RETRY_FIRST_MS = 30_000;
+const LID_RETRY_MAX_MS = 600_000;
+export function lidRetryDelay(shortHoldsInARow: number): number {
+  return shortHoldsInARow <= 0 ? 0 : Math.min(LID_RETRY_FIRST_MS * 2 ** (shortHoldsInARow - 1), LID_RETRY_MAX_MS);
+}
+
 /** At every boot, put sleep back — `disablesleep` survives a reboot and the App may never reopen. */
 export function daemonPlist(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>

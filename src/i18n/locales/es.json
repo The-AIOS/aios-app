@@ -1317,6 +1317,8 @@
   "caffeinate.lidOn": "Siempre — seguir trabajando con la tapa cerrada",
   "caffeinate.lidRemove": "Quitar",
   "caffeinate.lidFailed": "No se pudo instalar:",
+  "caffeinate.lidBroken": "Esto no funciona: hay que volver a instalar el ayudante. Hasta entonces, cerrar la tapa puede dormir la computadora.",
+  "caffeinate.lidAgain": "Volver a instalar",
   "caffeinate.lidPrompt": "AIOS quiere instalar un pequeño ayudante para que tus sesiones sigan trabajando con la tapa cerrada.",
   "caffeinate.lidAsk": "¿Seguir trabajando también con la tapa cerrada?\n\nMientras la taza esté encendida, cerrar la tapa no dormirá la computadora; cuando tus sesiones terminen, se duerme. Se te pedirá tu contraseña una vez.\n\nAceptar = Sí, siempre · Cancelar = No. En Ajustes puedes elegir \"Mientras esté conectada\".",
   "caffeinate.lidPromptRemove": "AIOS quiere quitar su ayudante de tapa cerrada.",

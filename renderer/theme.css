@@ -618,6 +618,8 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .trow { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 2px; border-bottom: 1px solid var(--line); }
 .tlabel { font-size: 13.5px; }
 .thint { color: var(--subtle); font-size: 11.5px; margin-top: 3px; }
+.lidproblem:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink); margin-top: 6px; }
+.lidproblem > span { flex: 1 1 260px; }
 .tinput { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: 12.5px;
           font-family: var(--mono); width: 210px; outline: none; transition: border-color .15s; }
 .tinput:focus { border-color: var(--accent); }
