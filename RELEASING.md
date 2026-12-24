@@ -169,9 +169,12 @@ listed digest). Record the pin with the hand check.
 **Rehearse an update on Windows** (#437), while the release is still a draft: **Actions → Rehearse an update (Windows) →
 Run workflow** from `main`, with the tag and the number of its *Release (Windows)* run. On a new GitHub computer it
 installs that run's signed installer, offers it the same file as the next version, and looks at what Windows has
-afterwards. It needs no approval, because it signs and publishes nothing. Compare the `sha256` it prints with
-`AIOS-x64.exe` on the draft. It does not cover the real download page, Windows' own warnings, an everyday account or
-open sessions. The Mac has its own: `scripts/rehearse-update.mjs`.
+afterwards. It needs no approval, because it signs and publishes nothing. The release run keeps its installer for 7
+days, so run it within that time. Compare the `sha256` it prints with `AIOS-x64.exe` on the draft.
+
+If it doesn't end with `PASS`, don't publish yet: find out why first. The maintainer decides what it means for the
+release. It does not cover the real download page, Windows' own warnings, an everyday account or open sessions. The
+Mac has its own: `scripts/rehearse-update.mjs`.
 
 After the hand check passes, start **Actions → Publish release → Run workflow** from `main`, with the tag and
 the pin. It runs in the `release` environment, so approve it like the lanes. Then the gate:
