@@ -113,6 +113,8 @@ export async function tick(): Promise<void> {
   const ids = aios.inAppSessionIds(all);
   const names = new Map(all.map((a) => [a.sessionId, a.name]));
   const current = aios.claudeConfig().account || '';
+  /* No account to be read just now: leave everything for the next look, or a stop read here would belong to none. */
+  if (!current) return;
   /* Sessions stop seconds apart. A stop first read together with a new account happened before the change, so it counts under
      the old one and is told to continue. If it did come after, that `continue` meets the limit again and is then read right. */
   const under = lastAccount || current;
@@ -141,7 +143,7 @@ export async function tick(): Promise<void> {
   /* A stop under the current account: ask the rule once for the whole wave, and again every few minutes while it stays
      stopped (a cooldown or a pause ends; another account's window rolls over). The operator is told once per wave. */
   const waiting = [...stopped.values()].filter((s) => s.account === current && now - s.askedAt >= ASK_AGAIN_MS);
-  if (waiting.length && current && !deciding) {
+  if (waiting.length && !deciding) {
     for (const s of waiting) s.askedAt = now;
     const tell = waiting.some((s) => !s.told);
     deciding = true;

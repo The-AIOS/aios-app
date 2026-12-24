@@ -110,3 +110,13 @@ test('a session that stops between a look and the account change continues with 
     assert.equal(e.sent().length, 1, 'a stop under the new account is then read as one');
   } finally { e.end(); }
 });
+
+test('a stop while the account cannot be read is taken up once it can (#466)', async () => {
+  const w = app(['one'], { rows: [{ email: 'b@example.com', state: 'available', rotation: true }], enabled: true, pausedUntil: null });
+  try {
+    await w.step(); w.account = ''; await w.step(); w.add('one', LIMIT); await w.step(2);
+    assert.deepEqual([w.switches, w.sent()], [[], []]);
+    w.account = 'a@example.com'; await w.step(3);
+    assert.deepEqual([w.switches, w.sent()], [['b@example.com'], ['one: continue']]);
+  } finally { w.end(); }
+});
