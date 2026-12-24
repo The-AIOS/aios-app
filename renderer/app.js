@@ -5399,6 +5399,8 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
   term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
+  /* #382: an input method holds text the terminal has not been given yet. */
+  if (term.textarea) term.textarea.addEventListener('compositionstart', () => { const inp = window.glassShell.ptyInput(id); if (inp) p.imeAt = inp.n; });
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5752,6 +5754,7 @@ window.glassShell.onPtyData((m) => {
   if (!p || p.kind !== 'term') return;
   p.lastPtyAt = Date.now();   // the chat view's "working" indicator and stalled-transcript check read this
   p.term.write(m.data, p.chatSkin && p.view === 'chat' ? () => { chatSkinFrameState(p.chatSkin, m.data); chatSkinScreenSoon(m.id, p); } : undefined);   // the callback fires once xterm has PARSED the bytes
+  boxLookSoon(m.id, p);   // #382
   if (UNATTENDED !== 'off' && p.isSession && !p.uaDone && RESUME_CMD.test(p.cmd || '')) unattendedScan(m.id, p, m.data);
   if (p.scheduleAtlasClear) p.scheduleAtlasClear((m.data || '').length);   // volume-gated; see its definition
   // pty-grade theater: tail the latest meaningful output line into the ticker
@@ -11863,21 +11866,83 @@ function promptBoxAt(p) {
    dim cells, or any text with the caret still in front of it, chatSkinCaretAtStart), or 'unknown' (no box on screen).
    Only the LIVE box counts: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last ❯
    anywhere could be a stale row above a dialog, read as an empty prompt), or with ! (its shell mode, never an empty box). */
+/* #382: is the text in the box known to be Claude Code's own, whatever its colour and wherever the cursor is? Only on proof, for
+   the last Enter this window sent to that terminal:
+    · nothing was put there after it (preload ptyInput: no key, paste, drop or text the App types; and no input method open);
+    · the box was then seen blank while the turn ran, so the Enter took what was in it;
+    · that turn ended by itself, in a session that runs here only (main session:turnEnded);
+    · and it is still the text that was there when all of that was checked.
+   Anything else keeps the answer the rest of promptBoxState gives. */
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8;
+const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
+/* What is drawn after the ❯: 'text', 'grey' (all of it dim), or '' when there is nothing. */
+function boxInk(at) {
+  const { b, top, bottom } = at;
+  const c = b.getNullCell();
+  let grey = false;
+  for (let y = top; y < bottom; y++) {
+    const line = b.getLine(y);
+    for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
+  }
+  return grey ? 'grey' : '';
+}
+function boxLookSoon(id, p) {
+  if (!p.isSession || p.boxLook) return;
+  p.boxLook = setTimeout(() => { p.boxLook = 0; try { boxLook(id, p); } catch { p.boxSeen = null; } }, BOX_LOOK_MS);
+}
+/* The input this look is about, or null when there is nothing to follow. */
+function boxInput(id, p) {
+  const inp = window.glassShell.ptyInput(id);
+  return inp && inp.enterAt && p.imeAt !== inp.n && !p.attached && !p.exited && p.sessionId ? inp : null;
+}
+function boxLook(id, p) {
+  const inp = boxInput(id, p);
+  if (!inp) { p.boxSeen = null; return; }
+  let s = p.boxSeen;
+  if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, not: false };
+  if (s.not) return;
+  const at = promptBoxAt(p);
+  if (chatSkinSpinnerLine(p)) {
+    /* Working again after it had stopped: another turn, which this Enter did not start. Its own end is what counts now. A frame
+       drawn without the spinner is no stop. */
+    if (s.own || (s.quietAt && Date.now() - s.quietAt > BOX_SETTLE_MS)) Object.assign(s, { since: Date.now(), blank: false, own: false });
+    s.text = null; s.quietAt = 0;
+    if (at && (at.cut || !/^❯/.test(at.first) || boxInk(at) === 'text')) s.not = true;   // no suggestion shows during a turn: this was put there
+    else s.blank = !!at && Date.now() - s.since > BOX_SETTLE_MS;
+    /* In the background Claude Code draws a working turn once and then nothing until it ends: look again without waiting for it. */
+    if (!s.not && !s.blank) setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, BOX_SETTLE_MS);
+    return;
+  }
+  if (!s.quietAt) s.quietAt = Date.now();
+  if (!s.blank || !at || at.cut || !/^❯/.test(at.first)) return;
+  const text = boxShows(at);
+  if (s.text !== text) Object.assign(s, { text, own: false, asks: 0 });
+  if (s.own || s.asking || s.asks >= BOX_ASKS) return;
+  s.asks++; s.asking = true;
+  window.glassShell.turnEnded(id, s.sid, s.since).then((ok) => {
+    s.asking = false;
+    if (p.boxSeen !== s) return;
+    if (ok && s.text === text && s.blank) s.own = true;
+    else setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, BOX_ASK_AGAIN_MS);   // the end of a turn is written a moment after it shows
+  }, () => { s.asking = false; });
+}
+function boxIsClaudes(p, at) {
+  const s = p.boxSeen;
+  if (!s || !s.own || s.not || at.cut) return false;
+  const inp = boxInput(s.id, p);
+  const alive = (pulse.lastRunning && pulse.lastRunning.alive) || [];
+  return !!inp && inp.n === s.n && p.sessionId === s.sid && alive.filter((a) => a.id === s.sid).length === 1 && boxShows(at) === s.text;
+}
 function promptBoxState(p) {
   try {
     const at = promptBoxAt(p);
     if (!at) return 'unknown';
-    const { b, top, bottom } = at;
-    const c = b.getNullCell();
     if (!at.above && /^!/.test(at.first)) return 'text';
     if (!at.above && !/^❯/.test(at.first)) return 'unknown';
-    if (!at.cut && chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
-    let grey = false;
-    for (let y = top; y < bottom; y++) {
-      const line = b.getLine(y);
-      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
-    }
-    return !at.cut ? 'empty' : grey ? 'unknown' : 'text';
+    if (!at.cut && chatSkinCaretAtStart(p, at.b, at.top)) return 'empty';   // #382: a suggestion, however it is coloured
+    if (p.boxSeen && boxIsClaudes(p, at)) return 'empty';
+    const ink = boxInk(at);
+    return ink === 'text' ? 'text' : !at.cut ? 'empty' : ink ? 'unknown' : 'text';
   } catch { return 'unknown'; }
 }
 /* Whether the prompt box is known to hold nothing typed. No box on screen, or unreadable → not empty. */
@@ -11892,6 +11957,7 @@ function chatSkinPromptDraft(p, part = false) {
     const { b, top, bottom } = at;
     const c = b.getNullCell();
     if (!at.cut && chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
+    if (p.boxSeen && boxIsClaudes(p, at)) return '';
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
