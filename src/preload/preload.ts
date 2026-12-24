@@ -54,7 +54,7 @@ contextBridge.exposeInMainWorld('glassShell', {
     return ipcRenderer.invoke('fs:grantDropped', paths);
   },
   addFolderPath: (p: string): Promise<string | { refused: string; path: string } | null> => ipcRenderer.invoke('fs:addFolderPath', p),
-  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
+  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
   /* App self-update. `updater.ts` has emitted on `shell:updater` since it was written and
      NOTHING listened — its own comment called the renderer surface a "future" one. These
      three lines are that surface's whole cost. */
@@ -201,8 +201,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   routineHealth: (): Promise<Array<{ name: string; status: string; state?: string; detail?: string; writtenAt?: number; validUntil?: number; why?: string }>> => ipcRenderer.invoke('health:routines'),
   // #91 — sidebar boards (~/.aios/boards/<name>/index.html), rendered through the aios-board: protocol
   listBoards: (): Promise<Array<{ name: string; title: string; url: string; mtimeMs: number; validForS: number; status: 'fresh' | 'stale'; configError?: string }>> => ipcRenderer.invoke('boards:list'),
-  // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
+  // #424 — whether the framework has /aios:card
   canAddCard: (): Promise<boolean> => ipcRenderer.invoke('boards:canAdd'),
+  // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
   avatarInvite: (): Promise<string> => ipcRenderer.invoke('boards:avatarInvite'),
   // Connectors card: list / connect / disconnect / add one the framework does not bundle
   connectorsList: (): Promise<{ rows: ConnRow[]; foreign: { id: string }[]; other: { id: string; custom: boolean; tracked: boolean }[] }> => ipcRenderer.invoke('connectors:list'),

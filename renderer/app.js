@@ -1517,11 +1517,16 @@ function paintAvatarInvite(panel, name) {
 /* #424: "Add your own card", after the last card. A session named `card` runs the framework's /aios:card, which brings the ideas
    and makes the card there. A live one is brought back; a restored tab that was never reopened gives way to a new one, as with
    the protected session. It has no title, so it is not a card: it stays last wherever the cards are moved. */
-function openAddCard() {
+let openingAddCard = false;
+async function openAddCard() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'card' && !p.exited);
   if (live) { setActive(live[0]); return; }
-  for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'card') closePane(id);
-  void createPane({ name: 'card', cmd: CLAUDE + ' --name card ' + shq('/aios:card') });
+  if (openingAddCard) return;   // a second click while the first one starts
+  openingAddCard = true;
+  try {
+    for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'card') closePane(id);
+    await createPane({ name: 'card', cmd: CLAUDE + ' --name card ' + shq('/aios:card') });
+  } finally { openingAddCard = false; }
 }
 async function paintAddCard(panel) {
   const show = !addCardHidden && await window.glassShell.canAddCard().catch(() => false);
@@ -5120,7 +5125,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
   let oscPane = null;
   term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, behind: background, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
   if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
