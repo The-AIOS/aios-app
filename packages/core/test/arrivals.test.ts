@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { countCommandRuns, countDeliveries, safeNeedle, verifyVerdict } from '../src/sendQueue';
 import { landedBeforeRetype } from '../src/sendGuards';
+import { midTurnMessage } from '../src/midTurn';
 
 /* What proves that a typed message arrived (aios-app#436, aios-app#414). The records have the shape Claude Code
    2.1.352 writes them in. */
@@ -71,4 +72,11 @@ test('a command sent without arguments counts as it always has', () => {
   assert.equal(landed(user(command('/effort', '')), '/effort'), 1);
   assert.equal(landed('', '/help'), 0, 'a command that writes no record proves nothing');
   assert.equal(countCommandRuns(user(MSG), MSG, T0), 0, 'and a message is not a command');
+});
+
+test('one rule says whose message it is, and hands it over as written', () => {
+  const blocks = [{ type: 'text', text: MSG }, { type: 'image', source: {} }];
+  assert.equal(midTurnMessage(JSON.parse(midTurn(MSG))), MSG);
+  assert.deepEqual(midTurnMessage(JSON.parse(midTurn(blocks))), blocks);
+  for (const none of [null, undefined, 7, 'text', {}, { type: 'attachment' }, { type: 'attachment', attachment: 'x' }, JSON.parse(user(MSG)), JSON.parse(midTurn(null)), JSON.parse(midTurn(7))]) assert.equal(midTurnMessage(none), null, j(none));
 });

@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 import { needsPointer } from './busPayload';
+import { midTurnMessage } from './midTurn';
 /**
  * Spawn-inbox send queue — the pure decisions, ported from the Glass extension's
  * src/core/sendQueue.ts so the two fulfillers provably agree. Names and semantics are
@@ -137,25 +138,6 @@ const contentText = (c: unknown): string => {
 };
 
 /**
- * The text of a message Claude Code took in the MIDDLE of a turn, or null for any other record.
- *
- * Such a message never becomes a user record: it is an `attachment` of type `queued_command`, and that is all the
- * evidence there is that it arrived. Counting user records alone read it as missing and typed it again once the target
- * was idle: measured over 60 transcripts, 12 of 29 such messages were typed twice, all 12 by the bus (aios-app#436).
- *
- * The same record type carries what nobody typed (a background task's notification, another agent's message). Only
- * `commandMode: "prompt"` counts, from the person at the prompt (`origin.kind: "human"`, which is also what a typed bus
- * message is; older versions wrote no origin), and never a meta one.
- */
-const midTurnText = (rec: unknown): string | null => {
-  const r = rec as { type?: unknown; isMeta?: unknown; attachment?: { type?: unknown; commandMode?: unknown; isMeta?: unknown; origin?: { kind?: unknown } | null; prompt?: unknown } | null } | null;
-  const a = r?.type === 'attachment' ? r.attachment : null;
-  if (!a || a.type !== 'queued_command' || a.commandMode !== 'prompt' || a.isMeta === true || r?.isMeta === true) return null;
-  if (a.origin !== undefined && a.origin?.kind !== 'human') return null;
-  return contentText(a.prompt);
-};
-
-/**
  * The record's own wall-clock, used to bound counting to OUR attempt.
  *
  * Measured 2026-08-14: 11,152 of 11,152 user records across twelve transcripts carried a
@@ -171,7 +153,8 @@ const recordTimeMs = (rec: unknown): number | undefined => {
 
 /**
  * Count user turns containing `needle` — optionally only those at or after `sinceMs`. A message taken in the middle of
- * a turn (midTurnText) is one of them.
+ * a turn (./midTurn) is one of them. Counting user records alone read it as missing and typed it again once the target was
+ * idle: measured over 60 transcripts, 12 of 29 such messages were typed twice, all 12 by the bus (aios-app#436).
  *
  * WHY `sinceMs` EXISTS, and why its absence was a correctness bug rather than noise.
  *
@@ -210,8 +193,9 @@ export function countUserTurnsContaining(jsonl: string, needle: string, sinceMs?
     if (!line.includes(needle)) continue;   // cheap prefilter before JSON.parse
     let rec: unknown;
     try { rec = JSON.parse(line); } catch { continue; }
-    const text = isUserRecord(rec) ? recordText(rec) : midTurnText(rec);
-    if (text === null) continue;            // assistant echoes must not count
+    const midTurn = isUserRecord(rec) ? null : midTurnMessage(rec);
+    if (midTurn === null && !isUserRecord(rec)) continue;   // assistant echoes must not count
+    const text = midTurn === null ? recordText(rec) : contentText(midTurn);
     if (sinceMs !== undefined) {
       const t = recordTimeMs(rec);
       if (t === undefined || t < sinceMs) continue;   // not ours, or unplaceable in time
