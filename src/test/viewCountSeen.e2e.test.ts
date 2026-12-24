@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { electronBinary, launchApp, sleep, waitFor, type App, type Cdp } from './appHarness';
+import { electronBinary, launchApp, removeTemp, sleep, waitFor, type App, type Cdp } from './appHarness';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
 const { bin, why } = electronBinary(STRICT);
@@ -93,7 +93,7 @@ async function run(hidden: boolean, act: (page: Cdp) => Promise<void>, want: { c
       fs.writeFileSync(file, JSON.stringify({ ...rec, day: new Date(Date.now() - 8 * 86_400_000).toISOString().slice(0, 10) }));
       assert.equal(await askedAtNextLaunch(app.root), true, 'asked once more after 7 days');
     }
-  } finally { if (!kept) await app.stop(); fs.rmSync(app.root, { recursive: true, force: true }); }
+  } finally { if (!kept) await app.stop(); removeTemp(app.root); }
 }
 const toAnswers = `ans.scrollIntoView({ block: 'center' }); 0`;
 
