@@ -19,6 +19,12 @@ export function boardsDir(): string {
   return process.env.AIOS_BOARDS_DIR || path.join(os.homedir(), '.aios', 'boards');
 }
 
+/** The text of a regular file. Anything else is refused before it is opened: these reads run in the main process, on a timer. */
+function readRegular(file: string): string {
+  if (!fs.statSync(file).isFile()) throw new Error('not a regular file');
+  return fs.readFileSync(file, 'utf8');
+}
+
 function readEntries(dir: string): BoardEntry[] {
   let names: string[] = [];
   try { names = fs.readdirSync(dir); } catch { return []; }   // no folder → no boards
@@ -34,7 +40,7 @@ function readEntries(dir: string): BoardEntry[] {
     } catch { /* not a board */ }
     const cfg = path.join(folder, 'board.json');
     if (fs.existsSync(cfg)) {
-      try { e.boardJson = fs.readFileSync(cfg, 'utf8'); } catch (err) { e.boardJsonError = `board.json: ${(err as Error).message}`.slice(0, 160); }
+      try { e.boardJson = readRegular(cfg); } catch (err) { e.boardJsonError = `board.json: ${(err as Error).message}`.slice(0, 160); }
     }
     out.push(e);
   }
@@ -50,7 +56,7 @@ export function listBoards(now = Date.now()): BoardRow[] {
 export function avatarInvite(primary: string, root: string | undefined, home = os.homedir()): string {
   if (!root || !isBoardName(primary)) return '';
   let choice: string | undefined;
-  try { choice = fs.readFileSync(path.join(home, '.aios', 'avatar.json'), 'utf8'); } catch { /* nobody has chosen yet */ }
+  try { choice = readRegular(path.join(home, '.aios', 'avatar.json')); } catch { /* nobody has chosen yet */ }
   return avatarInviteShows({
     primary, choice,
     hasCard: fs.existsSync(path.join(boardsDir(), primary, 'index.html')),

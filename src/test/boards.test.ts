@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import {
   boardRows, parseBoardJson, boardRelPath, boardCsp, boardId, boardUrl, boardOrigin,
   boardNavigationAllowed, isBoardName, DEFAULT_VALID_FOR_S,
@@ -263,6 +264,21 @@ test('the avatar placeholder: shows without a card, goes with one, and needs the
     if (prev === undefined) delete process.env.AIOS_BOARDS_DIR; else process.env.AIOS_BOARDS_DIR = prev;
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('a pipe or a folder where a small JSON should be is never opened', { skip: process.platform === 'win32' ? 'no named pipes in a folder' : false }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-pipe-'));
+  try {
+    for (const d of ['.aios', 'framework/skills/aios/avatar', 'boards/pipe', 'boards/folder/board.json']) fs.mkdirSync(path.join(home, d), { recursive: true });
+    fs.writeFileSync(path.join(home, 'framework/skills/aios/avatar/SKILL.md'), '');
+    for (const b of ['pipe', 'folder']) fs.writeFileSync(path.join(home, 'boards', b, 'index.html'), 'x');
+    execFileSync('mkfifo', [path.join(home, '.aios/avatar.json'), path.join(home, 'boards/pipe/board.json')]);
+    /* In a process of its own with a limit: an open that never returns would otherwise hang the whole suite. */
+    const out = execFileSync(process.execPath, ['-e', `const b = require(${JSON.stringify(path.join(__dirname, '..', 'main', 'boards.js'))});
+      console.log(JSON.stringify([b.avatarInvite('nova', ${JSON.stringify(path.join(home, 'framework'))}, ${JSON.stringify(home)}), b.listBoards().map((r) => [r.name, r.configError])]))`],
+    { env: { ...process.env, AIOS_BOARDS_DIR: path.join(home, 'boards') }, timeout: 20_000, encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(out), ['nova', [['folder', 'board.json: not a regular file'], ['pipe', 'board.json: not a regular file']]]);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('the avatar placeholder in the panel: the avatar\'s own card id, /avatar in the primary session, and a way to hide it', () => {
