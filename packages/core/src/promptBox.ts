@@ -1,0 +1,68 @@
+/**
+ * Claude Code's prompt box, read from a terminal's screen: does it hold text that was not sent, and which text (#433)?
+ *
+ * The screen is an xterm buffer. The App has one on its page (renderer/app.js, `promptBoxAt` and the functions around it; a
+ * plain script, which cannot import this module: promptBoxPage.test.ts runs both over the same screens). An editor's terminal
+ * shows no screen to its extensions, only what a command writes, so Glass feeds that to a headless xterm and reads this buffer.
+ * The types below are the few members used, so this package needs no xterm.
+ *
+ * Only the LIVE box counts: the rows between its two rules, the first starting with ❯ (or !, its shell mode). The last ❯
+ * anywhere could be a stale row above a dialog, read as an empty box.
+ */
+import type { PromptBox } from './sendGuards';
+
+export interface ScreenCell { getChars(): string; isDim(): number | boolean }
+export interface ScreenLine { readonly length: number; translateToString(trimRight?: boolean): string; getCell(x: number, cell?: never): ScreenCell | undefined }
+export interface ScreenBuffer { readonly length: number; getLine(y: number): ScreenLine | undefined }
+
+/** `text`: what was typed, on one line, without the ❯ and without Claude Code's grey suggestion. '' unless state is 'text'. */
+export interface PromptBoxRead { state: PromptBox; text: string }
+
+const NO_BOX: PromptBoxRead = { state: 'unknown', text: '' };
+
+/**
+ * `rows`: the terminal's height; the box is looked for in that many rows from the end, 40 at least.
+ * Only grey text counts as a suggestion. The App also knows the keys pressed, and so can tell a suggestion that lost its grey
+ * (#382) from a draft whose caret was moved back to its start; here that text counts as typed, and a message waits.
+ */
+export function readPromptBox(b: ScreenBuffer, rows: number): PromptBoxRead {
+  const row = (y: number): string => b.getLine(y)?.translateToString(true) ?? '';
+  const least = Math.max(0, b.length - Math.max(40, rows || 0));
+  let bottom = -1;
+  for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$/.test(row(y))) { bottom = y; break; }
+  if (bottom < 1) return NO_BOX;
+  let top = bottom - 1;
+  while (top > least && !/^─{3,}/.test(row(top - 1))) top--;   // a long text makes a tall box
+  const first = row(top);
+  const shell = /^!/.test(first);
+  if (!shell && !/^❯/.test(first)) return NO_BOX;
+  const typed: string[] = [];
+  for (let y = top; y < bottom; y++) {
+    const line = b.getLine(y);
+    let s = '';
+    for (let x = y === top ? 2 : 0; line && x < line.length; x++) {
+      const c = line.getCell(x);
+      s += !c || c.isDim() ? ' ' : c.getChars() || ' ';
+    }
+    typed.push(s.replace(/\s+$/, '').replace(/^ {2}/, ''));
+  }
+  const text = typed.join(' ').replace(/\s+/g, ' ').trim();
+  return shell || text ? { state: 'text', text } : { state: 'empty', text: '' };
+}
+
+/**
+ * Is what the box shows the message a surface typed there, whole and unsent (its Enter was lost)? Then it needs its Enter, not a
+ * second copy. Compared without spaces, because the box wraps a long line.
+ *
+ * Over 800 characters Claude Code draws "[Pasted text #1]" (or "#1 +5 lines") in place of the text, with whatever arrived after
+ * that read behind it: "[Pasted text #2]ND" (measured, 2.1.358). A label says nothing about whose text it is, so it counts only
+ * when the rest fits and `untouched`: the surface knows that nobody else changed the box since it typed.
+ */
+export function boxHoldsMessage(box: string, message: string, untouched: boolean): boolean {
+  const seen = box.replace(/\s+/g, ''), sent = message.replace(/\s+/g, '');
+  if (!sent) return false;
+  if (seen === sent) return true;
+  const shown = seen.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
+  if (shown.length < 2 || sent.length < 400 || !untouched) return false;
+  return new RegExp('^' + shown.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$').test(sent);
+}
