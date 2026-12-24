@@ -113,13 +113,16 @@ export async function tick(): Promise<void> {
   const ids = aios.inAppSessionIds(all);
   const names = new Map(all.map((a) => [a.sessionId, a.name]));
   const current = aios.claudeConfig().account || '';
+  /* Sessions stop seconds apart. A stop first read together with a new account happened before the change, so it counts under
+     the old one and is told to continue. If it did come after, that `continue` meets the limit again and is then read right. */
+  const under = lastAccount || current;
   if (current !== lastAccount) { if (lastAccount) changedAt = now; lastAccount = current; }
   for (const id of ids) {
     const text = appended(id);
     if (!text) continue;
     const s = afterAppended(text, stopped.has(id));
     if (s === 'movedOn') stopped.delete(id);
-    else if (s) stopped.set(id, { hit: s, account: current, at: now, name: names.get(id) || '', askedAt: 0, told: false });
+    else if (s) stopped.set(id, { hit: s, account: under, at: now, name: names.get(id) || '', askedAt: 0, told: false });
   }
   for (const id of [...stopped.keys()]) if (!ids.has(id)) stopped.delete(id);   // the session ended
   for (const id of [...offsets.keys()]) if (!ids.has(id)) offsets.delete(id);

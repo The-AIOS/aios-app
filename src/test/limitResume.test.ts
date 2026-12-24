@@ -37,38 +37,76 @@ const TABLE: [string, object[], boolean][] = [
   ['a-subagents-answer', [said({ isSidechain: true })], true],
 ];
 
-test('once the account changes, a session still stopped is told to continue, once; one that moved on is not', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-resume-')), inbox = path.join(dir, 'inbox');
+type Aios = { account: string; switches: string[]; step: (n?: number) => Promise<void>; add: (id: string, ...recs: unknown[]) => void; sent: () => string[]; end: () => void };
+/** The App's own loop, started fresh over throwaway transcripts and a throwaway inbox; the sessions, the accounts and the clock are stand-ins. */
+function app(ids: string[], rule: { rows: object[]; enabled: boolean; pausedUntil: null } = { rows: [], enabled: false, pausedUntil: null }, asked: () => void = () => undefined): Aios {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-resume-')), inbox = path.join(dir, 'inbox'), file = (id: string) => path.join(dir, `${id}.jsonl`);
   fs.mkdirSync(inbox);
-  const ids = TABLE.flatMap(([n]) => [`${n}-1`, `${n}-2`]), file = (id: string) => path.join(dir, `${id}.jsonl`);   // read in one look, and in two
-  const add = (id: string, ...recs: unknown[]) => fs.appendFileSync(file(id), recs.map((r) => JSON.stringify(r) + '\n').join(''));
-  for (const id of ids) add(id, prompt);
-  let account = 'a@example.com';
   const stub = (name: string, exports: Record<string, unknown>) => {
     const id = require.resolve(path.join(MAIN, name));
     require.cache[id] = { id, filename: id, loaded: true, exports } as unknown as NodeModule;
   };
+  const real = Date.now;
+  let now = real();
+  const w: Aios = {
+    account: 'a@example.com', switches: [],
+    add: (id, ...recs) => fs.appendFileSync(file(id), recs.map((r) => JSON.stringify(r) + '\n').join('')),
+    step: async (n = 1) => { for (let i = 0; i < n; i++) { now += 15_000; await tick(); } },
+    sent: () => fs.readdirSync(inbox).map((f) => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')) as { name: string; prompt: string }).map((s) => `${s.name}: ${s.prompt}`).sort(),
+    end: () => { Date.now = real; fs.rmSync(dir, { recursive: true, force: true }); },
+  };
   stub('aios', {
-    listRunningAgents: () => ids.map((id) => ({ sessionId: id, name: id })), inAppSessionIds: () => new Set(ids), claudeConfig: () => ({ account }), claudeConfigDir: () => dir,
-    anthropicAccounts: async () => [], rotationRuleNow: () => ({ rows: [], enabled: false, pausedUntil: null }), swapAccount: async () => { throw new Error('rotation is off: nothing may switch'); },
+    listRunningAgents: () => ids.map((id) => ({ sessionId: id, name: id })), inAppSessionIds: () => new Set(ids), claudeConfig: () => ({ account: w.account }), claudeConfigDir: () => dir,
+    anthropicAccounts: async () => { asked(); return []; }, rotationRuleNow: () => rule,
+    swapAccount: async (to: string) => {
+      if (!rule.enabled) throw new Error('rotation is off: nothing may switch');
+      w.switches.push(to); w.account = to;
+      fs.appendFileSync(path.join(dir, 'swap-log.jsonl'), JSON.stringify({ action: 'rotate', rc: 0, ts: Math.floor(now / 1000) }) + '\n');
+      return { ok: true };
+    },
   });
   stub('commandBus', { inboxDir: () => inbox });
   stub('transcriptSince', { transcriptPath: file });
-  const real = Date.now;
-  let now = real();
+  delete require.cache[require.resolve(path.join(MAIN, 'limitRotate'))];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { tick } = require(path.join(MAIN, 'limitRotate')) as { tick: () => Promise<void> };
   Date.now = () => now;
+  for (const id of ids) w.add(id, prompt);
+  return w;
+}
+
+test('once the account changes, a session still stopped is told to continue, once; one that moved on is not', async () => {
+  const w = app(TABLE.flatMap(([n]) => [`${n}-1`, `${n}-2`]));   // read in one look, and in two
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { tick } = require(path.join(MAIN, 'limitRotate')) as { tick: () => Promise<void> };
-    const step = async () => { now += 15_000; await tick(); };
-    await step();                                             // where each transcript stood
-    for (const [n, after] of TABLE) { add(`${n}-1`, LIMIT, ...after); add(`${n}-2`, LIMIT); }
-    await step();
-    for (const [n, after] of TABLE) if (after.length) add(`${n}-2`, ...after);
-    await step();
-    account = 'b@example.com';
-    await step(); await step(); await step();
-    const sent = fs.readdirSync(inbox).map((f) => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')) as { name: string; prompt: string });
-    assert.deepEqual(sent.map((s) => `${s.name}: ${s.prompt}`).sort(), TABLE.filter(([, , told]) => told).flatMap(([n]) => [`${n}-1: continue`, `${n}-2: continue`]).sort());
-  } finally { Date.now = real; fs.rmSync(dir, { recursive: true, force: true }); }
+    await w.step();                                             // where each transcript stood
+    for (const [n, after] of TABLE) { w.add(`${n}-1`, LIMIT, ...after); w.add(`${n}-2`, LIMIT); }
+    await w.step();
+    for (const [n, after] of TABLE) if (after.length) w.add(`${n}-2`, ...after);
+    await w.step();
+    w.account = 'b@example.com';
+    await w.step(3);
+    assert.deepEqual(w.sent(), TABLE.filter(([, , told]) => told).flatMap(([n]) => [`${n}-1: continue`, `${n}-2: continue`]).sort());
+  } finally { w.end(); }
+});
+
+test('a session that stops between a look and the account change continues with the others (#466)', async () => {
+  const rows = ['a', 'b', 'c'].map((k) => ({ email: `${k}@example.com`, state: k === 'a' ? 'active' : 'available', rotation: true }));
+  let late = () => {};
+  const w = app(['one', 'two'], { rows, enabled: true, pausedUntil: null }, () => { late(); late = () => {}; });
+  try {
+    await w.step(); late = () => w.add('two', LIMIT); w.add('one', LIMIT);
+    await w.step(3);
+    assert.deepEqual([w.switches, w.sent()], [['b@example.com'], ['one: continue', 'two: continue']], 'the App switched');
+    await w.step(70);
+    assert.deepEqual([w.switches, w.sent().length], [['b@example.com'], 2], 'and never away from the new account');
+  } finally { w.end(); }
+
+  const e = app(['one']);
+  try {
+    await e.step(); e.add('one', LIMIT); e.account = 'b@example.com';
+    await e.step(3);
+    assert.deepEqual(e.sent(), ['one: continue'], 'something else changed it');
+    e.add('one', user('continue'), LIMIT); await e.step(3);
+    assert.equal(e.sent().length, 1, 'a stop under the new account is then read as one');
+  } finally { e.end(); }
 });
