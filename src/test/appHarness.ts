@@ -29,6 +29,13 @@ export function electronBinary(download: boolean): { bin?: string; why?: string 
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** Delete a test's temporary folder. The App's helper processes can write for a moment after it has exited, and a folder that
+ *  fills up while it is being deleted is an ENOTEMPTY: so it tries again a few times. One it still cannot delete is left to
+ *  the system: cleaning up never decides a test. */
+export function removeTemp(dir: string): void {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 }); } catch { /* left in the temp folder */ }
+}
+
 /** Poll until `fn` returns something truthy, or fail naming `what`. */
 export async function waitFor<T>(what: string, fn: () => T | Promise<T>, ms = 30_000, every = 100): Promise<NonNullable<T>> {
   const until = Date.now() + ms;
@@ -124,7 +131,7 @@ export function launchApp(bin: string, opts: LaunchOpts = {}): App {
         const gone = await Promise.race([new Promise<boolean>((r) => child.once('exit', () => r(true))), sleep(5000).then(() => false)]);
         if (!gone) child.kill('SIGKILL');
       }
-      if (!keep) try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
+      if (!keep) removeTemp(root);
     },
   };
 }
