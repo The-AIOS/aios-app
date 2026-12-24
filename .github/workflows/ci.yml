@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the head it replaces, which would only hold a place in the queue. Never on
+# main, for a run started by hand, or for the pull request of a release branch: each of those runs is a group of its own.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   unit:
     name: Compile + unit (ubuntu — cheap)
