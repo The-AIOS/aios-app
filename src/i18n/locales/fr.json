@@ -393,6 +393,8 @@
   "killBehavior.kill": "Arrêter immédiatement",
   "run.where": "Exécuter dans…",
   "session.heldOutside": "{name} tourne déjà hors d’AIOS (pid {pid}), une seconde instance n’a donc pas été lancée.",
+  "session.openedTmux": "« {name} » est ouverte dans le tmux où elle tourne. Fermer cet onglet ne l’arrête pas.",
+  "session.typeInTmux": "« {name} » s’exécute dans tmux, donc AIOS n’y a rien saisi. Saisissez {cmd} vous-même dans cette session.",
   "run.newTerminal": "Nouveau terminal",
   "run.newTerminalHint": "lancer une nouvelle session nommée pour cette action",
   "run.wherePlaceholder": "Choisissez une session active, ou lancez-en une nouvelle",

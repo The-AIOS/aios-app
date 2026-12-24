@@ -189,12 +189,13 @@ test('the stamp is wired end to end: one channel name, and the badge is re-poste
 function runWhereHarness(mode: string, live: string[], choice: string | null, openPane: string | null) {
   const m = /async function runWhere\(slash, name\) \{[\s\S]*?\n\}/.exec(app);
   if (!m) assert.fail('runWhere must be findable in renderer/app.js');
+  const tmux = /const inTmux = .*\n/.exec(app)![0] + /function tellTmux\([\s\S]*?\n\}/.exec(app)![0] + '\n';
   const did: string[] = [];
   const panes = new Map<string, { exited: boolean }>();
   if (openPane) panes.set('p1', { exited: false });
   const run = new Function(
     'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable',
-    m[0] + '\nreturn runWhere;',
+    tmux + m[0] + '\nreturn runWhere;',
   )(
     { glassShell: { shellConfig: async () => ({ terminalMode: mode }) } },
     { lastRunning: { running: live.map((name) => ({ name, status: 'idle' })) } },

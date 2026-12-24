@@ -2463,7 +2463,7 @@ async function closeAllSessions(sessions) {
   // 1. broadcast the non-interactive capture — each session wraps ITSELF up (race-safe)
   for (const a of picked) {
     const hit = byName(a.name, a.id);
-    if (hit && !panes.get(hit[0]).exited) submitToPty(hit[0], '/aios:close-session --auto');
+    if (hit && !panes.get(hit[0]).exited && !inTmux(hit)) submitToPty(hit[0], '/aios:close-session --auto');
     else if (a.pid) void window.glassShell.sessionSignal(a.pid, 'SIGTERM');
   }
   toast(t('pulse.closeAllSent', { n: picked.length, primary }));
@@ -2672,7 +2672,7 @@ async function endSession({ name, pid = null, paneId = null, sessionId = null })
   };
   const capture = () => {
     const id = pane();
-    if (id !== null) {
+    if (id !== null && !panes.get(id).attached) {
       /* --auto, not the interactive form: this caller has nobody to answer a label prompt. */
       submitToPty(id, '/aios:close-session --auto');
       setActive(id);
@@ -2770,9 +2770,10 @@ function sessionRow(a) {
   const open = () => {
     const hit = byName(a.name, a.id);
     if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); return; }
-    const cmd = a.id ? `${CLAUDE} --resume ${shq(a.id)}` : `${CLAUDE} --resume`;
-    void createPane({ name: a.name, cmd });
-    toast(t('session.resuming', { name: a.name }));
+    /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
+       there is nothing to go by, so it only says where it is. createPane does the looking. */
+    if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
+    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -2789,13 +2790,13 @@ function sessionRow(a) {
   if (nCount && nb) { const bdg = el('span', 'notebadge', String(nCount)); nb.appendChild(bdg); }
   if (s.cls === 'busy') actBtn('stop', t('session.interrupt'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) window.glassShell.ptyWrite(hit[0], '\x1b');
+    if (hit && !inTmux(hit)) window.glassShell.ptyWrite(hit[0], '\x1b');
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGINT'); toast(t('session.interrupted', { name: a.name })); }
   });
   // Close session: type /close-session if in-window, else graceful SIGTERM
   actBtn('logout', t('session.close'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
+    if (hit && !inTmux(hit)) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGTERM'); toast(t('session.closing', { name: a.name })); }
   });
   // Kill: behavior is configurable (Glass killBehavior parity). One decision site,
@@ -4260,7 +4261,7 @@ function setActive(id) {
   /* #28 — OPENING A RESTORED TAB IS WHAT RESUMES IT. The placeholder never becomes the active
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
-  if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; }   // opened by hand: it comes to the front
   if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
@@ -4291,7 +4292,9 @@ function setActive(id) {
       if (nm) nm.classList.remove('unseen');
     }, UNSEEN_CLEAR_ON_CHOOSE_MS);
   }
-  if (p.sessionId) persistSessions();   // #28 — which one to resume first, next launch
+  /* Which tab is in front is part of what a restart brings back: a session (#28), a file, a page, a browser tab, or Home
+     over them (#363). With nothing else open there is nothing to save, and at launch a save would empty the one on offer. */
+  if (p.sessionId || [...panes.values()].some((q) => q.sessionId || q.kind === 'browser' || (q.kind === 'term' && !q.exited) || (q.kind === 'view' && !/^::(home|whatsnew)$/.test(q.path || '')))) persistSessions();
   setVisible(z);
   // keep the active tab reachable when the strip has scrolled past the window
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
@@ -4935,7 +4938,30 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
+/* #299: the session `cmd` would reopen already runs. Go to it: its tab here, or the tmux it runs in, opened in a tab. Anywhere
+   else, say where it is. Resolves to the tab, or null. A request from the bus never lands in a tmux: its message would be
+   typed nowhere, so it is told instead, like any session outside the App. */
+async function goToHolder(h, name, { background = false, bus = false } = {}) {
+  const who = h.name || name;
+  const open = [...panes.entries()].find(([id, p]) => !p.exited && (id === h.pane || p.attached === h.pid)) || (h.inApp && byName(who));
+  if (open && !open[1].exited) { if (background) markActivity(open[0]); else setActive(open[0]); return open[0]; }
+  if (h.inApp) { toast(t('restore.alreadyRunning', { name: who })); return null; }
+  if (!h.attach || bus) { toast(t('session.heldOutside', { name: who, pid: String(h.pid) })); return null; }
+  const id = await createPane({ name: who, cmd: h.attach, bypassReady: true, background });
+  if (id == null) return null;
+  panes.get(id).attached = h.pid;   // not saved for a restart: it would come back as an empty terminal under the session's name
+  persistSessions();
+  toast(t('session.openedTmux', { name: who }));
+  return id;
+}
+
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+  /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
+     the two setup gates: nothing new starts. */
+  if (cmd) {
+    const h = await window.glassShell.sessionHolder(cmd).catch(() => null);
+    if (h) return goToHolder(h, name, { background, bus });
+  }
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
@@ -4990,6 +5016,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (onStart) onStart();
   if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   wireTermPane(id, p, { el, twrap, cwd });
   paintRunning(); // reflect the new terminal in the RUNNING card immediately
@@ -6353,8 +6380,8 @@ function sessionsSnapshot() {
     for (const id of tabOrder[z]) {
       const p = panes.get(id);
       if (!p || p.sessionId) continue;
-      const group = tgOf(id) ? { group: tgOf(id) } : {};
-      if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
+      const group = { ...(tgOf(id) ? { group: tgOf(id) } : {}), ...(active[z] === id ? { front: true } : {}) };   // #363: the tab in front of its half
+      if (p.kind === 'term' && !p.exited && !p.isSession && !p.attached) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
       else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
@@ -6422,7 +6449,7 @@ function createRestoreTab(s) {
   const tab = makeTab(id, s.name, 'term');
   tab.classList.add('restoring');
   tab.title = t('restore.tabHint');
-  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '',
+  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '', behind: s.behind === true,
               manualName: !!s.manual, exited: false, group: s.group && tabGroups.has(s.group) ? s.group : '',
               groupDef: s.group && tabGroups.has(s.group) ? { ...tabGroups.get(s.group), fold: { ...tgFold(tabGroups.get(s.group)) } } : null };   // to bring the group back if it was pruned meanwhile
   go.addEventListener('click', () => void materializeRestore(id));
@@ -6442,16 +6469,13 @@ async function materializeRestore(id) {
   /* app#59 — never start a second process on a transcript that is already live (a bus `resume`
      may have reopened it first, or another terminal holds it). Two processes on one transcript fork
      the conversation and make the name ambiguous to the bus. Already in one of our tabs → go there;
-     running elsewhere → say so, and drop the placeholder instead of duplicating it. */
+     running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  if (await window.glassShell.sessionIsLive(ph.sessionId).catch(() => false)) {
-    closePane(id);
-    toast(t('restore.alreadyRunning', { name: ph.name }));
-    return true;
-  }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
-  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined });
+  const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
+  if (held) { closePane(id); await goToHolder(held, ph.name, { background: ph.behind === true }); return true; }
+  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —
        dropping it would lose the one thing the operator asked to keep. */
@@ -6485,7 +6509,7 @@ async function materializeRestore(id) {
     tgRepaint();
   }
   paintStrip(z);
-  setActive(newId);
+  if (!ph.behind) setActive(newId);   // read again here: the operator may have opened it while it started
   persistSessions();
   return true;
 }
@@ -6502,18 +6526,21 @@ function tgAdopt(saved) {
 
 /* The terminals and file tabs of the last run, back in their groups (see sessionsSnapshot). Cheap and processless to bring back,
    so they come with the sessions: in unattended mode, on the operator's yes to the offer, or on their own when nothing else was open. */
-async function restoreOthers(saved) {
+async function restoreOthers(saved, keepFront = null) {
   const list = Array.isArray(saved.others) ? saved.others.slice(0, 40) : [];
   if (!list.length) return;
   tgAdopt(saved);
   tgPruneHold++;
+  /* #363: every tab comes back BEHIND, and then the one that was in front of its half comes forward, whatever its kind.
+     Not in the half of `keepFront` (the terminal a recovered page has just put in front). */
+  const front = [];
   try {
     for (const o of list) {
       let id = null;
       if (o && o.kind === 'term') {
         id = await createPane({ name: String(o.name || 'terminal').slice(0, 60), cwd: typeof o.cwd === 'string' && o.cwd ? o.cwd : undefined, background: true });
       } else if (o && o.kind === 'view' && typeof o.path === 'string') {
-        await openViewer(o.path);
+        await openViewer(o.path, { background: true });
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
       } else if (o && o.kind === 'browser' && browserRestoreUrl(o.url)) {
@@ -6529,14 +6556,24 @@ async function restoreOthers(saved) {
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
+      if (np && o.front === true) front.push(id);
     }
   } catch (e) { console.error('[restore] other tabs', e); }
   finally { tgPruneHold--; }
   tgRepaint();
+  const kept = keepFront != null ? panes.get(keepFront) : null;
+  for (const id of front) {
+    const p = panes.get(id);
+    if (p && !(kept && zoneOf(kept) === zoneOf(p))) setActive(id);
+  }
   persistSessions();
 }
 
 /** On launch: offer back what was open, lazily. */
+/* Another tab was in front of the half the sessions live in (a plain terminal; a file, a page or a browser tab when there is
+   one half): what the launch starts by itself stays behind it (#363). */
+const otherWasInFront = (saved) => (Array.isArray(saved.others) ? saved.others : []).some((o) => o && o.front === true
+  && zoneOf({ kind: o.kind === 'term' ? 'term' : 'view' }) === zoneOf({ kind: 'restore' }));
 async function offerRestore() {
   if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
@@ -6544,12 +6581,12 @@ async function offerRestore() {
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
   let where = {};
   try { where = await window.glassShell.locateSessions(saved.sessions.map((x) => x.sessionId)); } catch { where = {}; }
-  const ready = [], missing = [], elsewhere = [];
+  const ready = [], missing = [], elsewhere = [], behind = otherWasInFront(saved);
   for (const x of saved.sessions) {
     const w = where[x.sessionId];
     if (!w || !w.exists) missing.push(x.name);
     else if (w.live) elsewhere.push(x.name);
-    else ready.push(x);
+    else ready.push(behind ? { ...x, behind } : x);
   }
   const report = (n) => [
     n ? t('restore.done', { n: String(n) }) : '',
@@ -6575,7 +6612,7 @@ async function offerRestore() {
     void restoreOthers(saved);
     toast([t('unattended.restoring', { n: String(order.length) }), report(0)].filter(Boolean).join(' · '));
     void materializeInSequence(ids).then(() => {
-      const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
+      const back = saved.active && [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
       if (back) setActive(back[0]);
     }).catch((e) => console.error('[unattended] restore sequence failed', e));
     return;
@@ -6657,7 +6694,7 @@ async function adoptLivePtys() {
   const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
   const front = back ? back[0] : live[0].id;
   setActive(front);
-  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') }, front);
   tgRepaint();
   if (panes.has(front)) setActive(front);
   persistSessions();
@@ -6965,10 +7002,11 @@ async function openViewer(p, o = {}) {
   seenExport(p);   // an opened export is no longer new
   const ro = !!o.bus;
   const behind = ro && openBehind(o);
+  const background = !ro && !!o.background;   // restored (#363)
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === p && !!pane.readOnly === ro) {
       if (ro) { closePane(id); break; }   // asked again: the old snapshot goes, the fresh one opens below
-      setActive(id);
+      if (!background) setActive(id);
       return;
     }
   }
@@ -7007,7 +7045,7 @@ async function openViewer(p, o = {}) {
   const paneObj = { kind: 'view', name, el, tab, path: file.path, readOnly: ro };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
-  homePane(id, paneObj, { fresh: true });
+  homePane(id, paneObj, { fresh: !background });
 
   const renderable = MD_EXT.test(name) || HTML_EXT.test(name) || IMG_EXT.test(name) || PDF_EXT.test(name);
   const editable = !ro && !(IMG_EXT.test(name) || PDF_EXT.test(name));
@@ -7312,7 +7350,7 @@ async function openViewer(p, o = {}) {
 
   paint();
   if (behind) { markActivity(id); toast(t('viewer.openedBehind', { by: String(o.by || ''), name })); }
-  else setActive(id);
+  else if (!background) setActive(id);
   persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
@@ -8754,6 +8792,17 @@ const byName = (name, id) => {
   return named.find(([, p]) => !p.exited) || named[0];   // a live session before an ended tab
 };
 
+/* #299: a tab the App opened on the tmux a session runs in. The operator can switch that tmux to another window, a shell for one,
+   so the App types nothing there: Close and Stop go to the session's process (its pid, returned here), and a command that was
+   meant for the session is left to the operator, with the tab in front. */
+const inTmux = (hit) => panes.get(hit[0]).attached || 0;
+function tellTmux(hit, slash) {
+  if (!inTmux(hit)) return false;
+  setActive(hit[0]);
+  toast(t('session.typeInTmux', { name: panes.get(hit[0]).name, cmd: slash }));
+  return true;
+}
+
 /** More than one pane answers to this name — so a name alone cannot say which is meant. */
 /* A tab whose session ended (p.exited, set by onPtyExit) is not a session: closed from outside the
    App it keeps its name, and counting it made every later message to that name "ambiguous". */
@@ -8996,7 +9045,8 @@ window.glassShell.onIntent(async (m) => {
       // Interrupting the wrong session throws away its work in flight. Refuse rather than guess.
       if (!m.id && ambiguous(m.name)) { toast(t('pane.ambiguous', { name: m.name })); return; }
       const hit = byName(m.name, m.id);
-      if (hit) window.glassShell.ptyWrite(hit[0], '');
+      if (hit && inTmux(hit)) void window.glassShell.sessionSignal(inTmux(hit), 'SIGINT');
+      else if (hit) window.glassShell.ptyWrite(hit[0], '');
       return;
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
@@ -16927,6 +16977,7 @@ async function runInPrimary(slash) {
   if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
+    if (tellTmux(hit, slash)) return;
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
@@ -16964,7 +17015,7 @@ async function runWhere(slash, name) {
      name, and a session can rename itself to anything. */
   if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
-  if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
+  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash)) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
   else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }

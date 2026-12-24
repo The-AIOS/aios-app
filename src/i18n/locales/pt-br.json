@@ -393,6 +393,8 @@
   "killBehavior.kill": "Finalizar imediatamente",
   "run.where": "Executar em…",
   "session.heldOutside": "{name} já está em execução fora do AIOS (pid {pid}), então outra não foi iniciada.",
+  "session.openedTmux": "\"{name}\" foi aberta no tmux em que está rodando. Fechar esta aba não a encerra.",
+  "session.typeInTmux": "“{name}” está rodando no tmux, então o AIOS não digitou nada ali. Digite você mesmo {cmd} nessa sessão.",
   "run.newTerminal": "Nova terminal",
   "run.newTerminalHint": "abre uma sessão nova com nome para esta ação",
   "run.wherePlaceholder": "Escolha uma sessão ativa, ou abra uma nova",
