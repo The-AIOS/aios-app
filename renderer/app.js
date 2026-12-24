@@ -5339,11 +5339,17 @@ function busMustWait(p) {
    when the rest fits and nobody has pressed a key in this pane since the message was typed. */
 function busTextWaiting(p) {
   if (!p.busTyped || Date.now() - (p.lastKeyAt || 0) < 8000) return false;
-  const box = chatSkinPromptDraft(p).replace(/\s+/g, '');
+  const box = chatSkinPromptDraft(p, true).replace(/\s+/g, ''), untouched = !!p.busTypedAt && (p.lastKeyAt || 0) <= p.busTypedAt;
+  if (promptBoxAt(p)?.cut) return untouched && !!box && p.busTyped.endsWith(box);   // too tall for the terminal: it shows the end
   if (box === p.busTyped) return true;
   const shown = box.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
-  if (shown.length < 2 || p.busTyped.length < 400 || !p.busTypedAt || (p.lastKeyAt || 0) > p.busTypedAt) return false;
-  return new RegExp('^' + shown.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$').test(p.busTyped);
+  if (shown.length < 2 || p.busTyped.length < 400 || !untouched) return false;
+  /* The pieces shown, in order, each label standing for one character or more. Leftmost first is enough, and stays quick. */
+  const last = shown.pop(), head = shown.shift();
+  if (!p.busTyped.startsWith(head)) return false;
+  let at = head.length;
+  for (const piece of shown) { const i = p.busTyped.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
+  return p.busTyped.length - last.length > at && p.busTyped.endsWith(last);
 }
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
@@ -11657,17 +11663,20 @@ function chatSkinCaretAtStart(p, b, top) {
   return b.baseY + b.cursorY === top && b.cursorX === 2;
 }
 /* The LIVE prompt box on screen: its first row and its bottom rule, or null. As tall as its text makes it (#433); every reader
-   of the box finds it here, so none of them can stop at another height. */
+   of the box finds it here, so none of them can stop at another height. A text too tall for the terminal is drawn in part: the
+   rule above says "↑ 5 more", the one below "↓ 2 more", and a row that is not the first has no ❯ (`above`, `cut`). Such a box is
+   never empty: when the part that shows is blank, the text is in the rows that do not. */
 function promptBoxAt(p) {
   const b = p.term.buffer.active;
   const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
   const least = Math.max(0, b.length - chatSkinLookBack(p, 40));
   let bottom = -1;
-  for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+  for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$|^─{3,} ↓ \d+ more\b/.test(text(y))) { bottom = y; break; }
   if (bottom < 1) return null;
   let top = bottom - 1;
   while (top > least && !/^─{3,}/.test(text(top - 1))) top--;
-  return { b, top, bottom, first: text(top) };
+  const above = top > least && /^─{3,} .*↑ \d+ more\b/.test(text(top - 1));
+  return { b, top, bottom, first: text(top), above, cut: above || /↓ \d+ more\b/.test(text(bottom)) };
 }
 /* What Claude Code's prompt box holds: 'text' (something typed and not sent), 'empty' (nothing, or only its greyed suggestion:
    dim cells, or any text with the caret still in front of it, chatSkinCaretAtStart), or 'unknown' (no box on screen).
@@ -11679,32 +11688,34 @@ function promptBoxState(p) {
     if (!at) return 'unknown';
     const { b, top, bottom } = at;
     const c = b.getNullCell();
-    if (/^!/.test(at.first)) return 'text';
-    if (!/^❯/.test(at.first)) return 'unknown';
-    if (chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
+    if (!at.above && /^!/.test(at.first)) return 'text';
+    if (!at.above && !/^❯/.test(at.first)) return 'unknown';
+    if (!at.cut && chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
+    let grey = false;
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
-      for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return 'text'; }
+      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
     }
-    return 'empty';
+    return !at.cut ? 'empty' : grey ? 'unknown' : 'text';
   } catch { return 'unknown'; }
 }
 /* Whether the prompt box is known to hold nothing typed. No box on screen, or unreadable → not empty. */
 function chatSkinPromptEmpty(p) { return promptBoxState(p) === 'empty'; }
 /* The text in Claude Code's own prompt box, as typed (the ❯ and the dim placeholder left out), or '' when it is empty or not
-   on screen. Same box as chatSkinPromptEmpty. */
-function chatSkinPromptDraft(p) {
+   on screen. Same box as chatSkinPromptEmpty. A box that shows only a part of it is '' too, so nobody takes a part for the whole;
+   `part` asks for what shows. */
+function chatSkinPromptDraft(p, part = false) {
   try {
     const at = promptBoxAt(p);
-    if (!at || !/^❯/.test(at.first)) return '';
+    if (!at || (at.cut ? !part : !/^❯/.test(at.first))) return '';
     const { b, top, bottom } = at;
     const c = b.getNullCell();
-    if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
+    if (!at.cut && chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
       let row = '';
-      for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); row += c.isDim() ? ' ' : (c.getChars() || ' '); }
+      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); row += c.isDim() ? ' ' : (c.getChars() || ' '); }
       rows.push(row.replace(/\s+$/, ''));
     }
     return rows.map((r) => r.replace(/^ {2}/, '')).join(' ').replace(/\s+/g, ' ').trim();
@@ -11716,7 +11727,7 @@ function chatSkinPromptDraft(p) {
 function chatSkinPromptSuggestion(p) {
   try {
     const at = promptBoxAt(p);
-    if (!at || !/^❯/.test(at.first)) return '';
+    if (!at || at.cut || !/^❯/.test(at.first)) return '';
     const { b, top, bottom } = at;
     const c = b.getNullCell();
     const rows = [];

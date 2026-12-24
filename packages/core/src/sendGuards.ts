@@ -11,9 +11,9 @@
  *   2. mustWaitForBox       does its prompt box hold text that was not sent?
  *   3. the subagent guard   is a background subagent still running? (module `subagentGate`)
  *
- * The second needs keystrokes, which a surface whose sessions run in an editor's terminals does
- * not see. `operatorAtTerminal` is what such a surface asks in its place; it protects less, and
- * says where.
+ * The second needs the screen, read by `promptBox`. A surface whose sessions run in an editor's
+ * terminals cannot always see it: `operatorAtTerminal` is what it asks then; it protects less,
+ * and says where.
  * Pure: each surface supplies what it can observe.
  */
 import { verifyVerdict } from './sendQueue';
