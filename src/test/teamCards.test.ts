@@ -10,7 +10,7 @@ type Item = { kind: string; team?: string; plan?: string; count?: number; sessio
 type Row = { kind: 'user' } | { kind: 'reply'; items: Item[]; at: number };
 const page = new Function(app.slice(from, to) + '\nreturn { lines: chatTeamLines, report: chatTeamReport, plan: chatTeamPlan, all: [CHAT_TEAM_PROPOSED, CHAT_TEAM_LAUNCHING, CHAT_TEAM_REPORT, CHAT_TEAM_STATUS, CHAT_TEAM_CLOSING].map((r) => r.source) };')() as {
   lines(t: string, draws?: (i: Item) => boolean): { items: Item[]; rest: string }; report(t: string): { from: string; result: string; more: string } | null;
-  plan(rows: Row[], started: number): string[]; all: string[] };
+  plan(rows: Row[], started: number): string[][]; all: string[] };
 const PROPOSED = 'Proposed team: bakery · 3 members · plan 3f9a1c07be42.', LAUNCHING = 'Launching team: bakery · bakery-lead, bakery-plan.';
 
 test('the patterns are the ones the framework publishes (skills/aios/team-composer/SKILL.md, The fixed lines)', () => {
@@ -45,11 +45,14 @@ test('a report is the whole message, from its first word', () => {
 test('Launch is offered for the last proposal, unanswered, from this run of the session, and for no other', () => {
   const at = 1000, p: Row = { kind: 'reply', items: page.lines(PROPOSED).items, at }, l: Row = { kind: 'reply', items: page.lines(LAUNCHING).items, at: at + 5 }, u: Row = { kind: 'user' };
   const other: Row = { kind: 'reply', items: page.lines(PROPOSED.replace('bakery', 'site')).items, at: at + 1 };
-  const said = (rows: Row[], started = at) => page.plan(rows, started);
+  const said = (rows: Row[], started = at) => page.plan(rows, started).map((states) => states.join('+'));
   assert.deepEqual(said([u, p]), ['', 'open']);
   assert.deepEqual(said([p, u]), ['answered', ''], 'the session may be launching it on a typed yes');
   assert.deepEqual(said([p, p]), ['replaced', 'open']);
   assert.deepEqual(said([p, other]), ['replaced', 'open']);
+  const both: Row = { kind: 'reply', items: [...page.lines(PROPOSED).items, ...page.lines(PROPOSED.replace('bakery', 'site')).items], at };
+  assert.deepEqual(said([both]), ['replaced+open'], 'two in one reply: each card gets its own state');
+  assert.deepEqual(said([both, l]), ['launched+open', ''], 'and a launch is of the team it names');
   assert.deepEqual(said([p, u, l]), ['launched', '', ''], 'also after the answer');
   assert.deepEqual(said([other, u, l]), ['answered', '', ''], "another team's launch says nothing about this one");
   assert.deepEqual(said([p], at + 1), ['history'], 'written before the session was reopened');
@@ -82,4 +85,84 @@ test('"closed" is said only of a session that is no longer running', () => {
   assert.deepEqual(live('launching', gone), ['tm-dot', 'chat.team.off']);
   assert.deepEqual(live('closing', { alive: [{ name: 'a' }], running: [] }), ['tm-dot idle', ''], 'alive, though the panel hides it');
   assert.deepEqual(live('closing', undefined), ['', ''], 'nothing is said before the registry was read');
+});
+
+/* The click, with the page's own functions and a session that only records what is typed into it. */
+const fnOf = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\\(`, 'm').exec(app); assert.ok(m, n); return app.slice(m.index, app.indexOf('\n}\n', m.index) + 3); };
+type Pane = { view: string; exited?: boolean; panel?: boolean; footer?: boolean; draft?: boolean; chatSkin: { input: { value: string; focus(): void }; promptKind?: string; lostPrompt?: boolean; recording?: boolean; teamTold?: string[]; teamLaunches?: Map<string, object> } };
+function click(over: Partial<Pane> = {}, state = 'open') {
+  const p: Pane = { view: 'chat', chatSkin: { input: { value: '', focus() { /* */ } } }, ...over };
+  const typed: string[] = [], toasts: string[] = [], launches: string[] = [];
+  let answer: (r: object | null) => void = () => { /* */ };
+  const card = { dataset: { uuid: 'u', team: 'bakery', plan: '3f9a1c07be42', state } };
+  const run = new Function('panes', 'window', 't', 'toast', 'chatTeamCardState', 'chatTeamAsk', 'chatSkinTeamSoon', 'chatSkinPaneIdOf', 'chatSkinPanelOpen', 'chatSkinFooterFocus', 'chatSkinFooterRelease',
+    'chatSkinPromptEmpty', 'chatSkinAgentCursor', 'chatSkinWorking', 'chatSkinQueueAdd', 'chatSkinSubmit', 'cs', 'card',
+    ['chatTeamHeld', 'chatTeamFlush', 'chatTeamTell', 'chatTeamCanSay', 'chatTeamLaunchClick'].map(fnOf).join('') + 'return { click: () => chatTeamLaunchClick(cs, card), flush: () => chatTeamFlush(7, panes.get(7)), held: () => chatTeamHeld(panes.get(7)) };')(
+    new Map([[7, p]]), { glassShell: { teamLaunch: (team: string, plan: string) => { launches.push(team + ' ' + plan); return new Promise((r) => { answer = r; }); } } },
+    (k: string, v?: { names: string }) => (v ? `${k} ${v.names}` : k), (x: string) => toasts.push(x), () => { /* */ }, () => { /* */ }, () => { /* */ }, () => 7, (q: Pane) => !!q.panel, (q: Pane) => !!q.footer, async (_: number, q: Pane) => { q.footer = false; },
+    (q: Pane) => !q.draft, () => -1, () => false, () => { /* */ }, (_: number, __: Pane, text: string) => typed.push(text), p.chatSkin, card) as { click(): Promise<void>; flush(): Promise<void>; held(): string };
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { p, card, typed, toasts, launches, run, settle, answer: async (r: object | null) => { answer(r); await settle(); } };
+}
+const TOLD = 'chat.team.told bakery-lead, bakery-plan', OK = { ok: true, sessions: ['bakery-lead', 'bakery-plan'] };
+
+test('Launch: words typed while it launches stay in the box, and the session is told', async () => {
+  const c = click();
+  void c.run.click(); await c.settle();
+  c.p.chatSkin.input.value = 'half a thought about flour';
+  await c.answer(OK);
+  assert.deepEqual([c.launches, c.typed, c.p.chatSkin.input.value], [['bakery 3f9a1c07be42'], [TOLD], 'half a thought about flour']);
+});
+
+test('Launch: a session that cannot be told yet is told once it can, once', async () => {
+  for (const block of [{ panel: true }, { draft: true }]) {
+    const c = click();
+    void c.run.click(); await c.settle();
+    Object.assign(c.p, block);
+    await c.answer(OK);
+    assert.deepEqual([c.typed, c.p.chatSkin.teamTold], [[], [TOLD]], 'kept');
+    await c.run.flush();
+    assert.deepEqual(c.typed, [], 'still in the way');
+    Object.assign(c.p, { panel: false, draft: false, footer: true });   // with the footer to hand back, two pulses can overlap
+    await Promise.all([c.run.flush(), c.run.flush()]); await c.run.flush();
+    assert.deepEqual(c.typed, [TOLD]);
+  }
+  assert.match(fnOf('chatSkinTeamTick'), /if \(cs && cs\.teamTold && cs\.teamTold\.length\) void chatTeamFlush\(id, p\);\n[^\n]*continue;/, 'every pulse, whatever the view');
+});
+
+test('Launch does nothing, and says why, while the session could not be told', async () => {
+  const input = (value: string) => ({ input: { value, focus() { /* */ } } });
+  const cases: Array<[Partial<Pane>, string]> = [[{ chatSkin: input('a draft') }, 'chat.hat.boxBusy'], [{ panel: true }, 'chat.send.panel'], [{ draft: true }, 'chat.send.draft'],
+    [{ chatSkin: { ...input(''), promptKind: 'question' } }, 'chat.send.panel'], [{ chatSkin: { ...input(''), lostPrompt: true } }, 'chat.send.panel'], [{ chatSkin: { ...input(''), recording: true } }, 'chat.send.draft']];
+  for (const [over, why] of cases) {
+    const c = click(over);
+    void c.run.click(); await c.settle();
+    assert.deepEqual([c.launches, c.typed, c.toasts], [[], [], [why]]);
+  }
+  const f = click({ footer: true });
+  void f.run.click(); await f.settle();
+  assert.equal(f.launches.length, 1, 'the footer hands the keyboard back first, as a send does');
+  const term = click({ view: 'term', draft: true });
+  assert.equal(term.run.held(), 'draft', 'in terminal view, only an empty box');
+});
+
+test('Launch: a second click, a card that is not open and a refused launch', async () => {
+  const c = click();
+  void c.run.click(); void c.run.click(); await c.settle(); void c.run.click(); await c.settle();
+  assert.equal(c.launches.length, 1);
+  await c.answer({ ok: false, why: 'the plan changed' });
+  assert.deepEqual([c.typed, c.toasts, c.p.chatSkin.teamLaunches?.size], [[], ['chat.team.failed the plan changed'], 0], 'nothing is said to the session, and it can be tried again');
+  for (const state of ['changed', 'answered', 'history', 'launched']) { const x = click({}, state); void x.run.click(); await x.settle(); assert.deepEqual(x.launches, [], state); }
+});
+
+test('an open card whose note gives another plan is "changed": Launch is hidden', () => {
+  const look = (now: string | null) => {
+    const button = (act: string) => ({ dataset: { act }, hidden: false, disabled: false }), launch = button('launch'), edit = button('edit');
+    const card = { dataset: { uuid: 'u', team: 'bakery', plan: '3f9a1c07be42', state: '' }, classList: { toggle() { /* */ } }, querySelectorAll: () => [launch, edit], querySelector: () => ({ textContent: '', hidden: false }) };
+    new Function('chatTeamPlanOf', 't', 'card', fnOf('chatTeamCardState') + "chatTeamCardState(card, {}, 'open');")(() => now && { plan: now, refused: [] }, (k: string) => k, card);
+    return [card.dataset.state, launch.hidden, edit.hidden];
+  };
+  assert.deepEqual(look('3f9a1c07be42'), ['open', false, false]);
+  assert.deepEqual(look('000000000000'), ['changed', true, false]);
+  assert.deepEqual(look(null), ['changed', true, false]);
 });

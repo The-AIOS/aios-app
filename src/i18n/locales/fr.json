@@ -1455,7 +1455,7 @@
   "chat.team.closing": "Fermeture des membres venus pour une tâche",
   "chat.team.closed": "fermée",
   "chat.team.off": "pas en cours",
-  "chat.team.reported": "{done} sur {of} ont fait leur rapport",
+  "chat.team.reported": "Rapports reçus : {done} sur {of}",
   "chat.team.waiting": "En attente de : {names}",
   "chat.team.all": "Tout le monde a fait son rapport",
   "chat.team.report": "Rapport de {name}",
