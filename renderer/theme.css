@@ -1160,6 +1160,13 @@ body.dragging #panes.dropok::after, body.dragging #tpanes.dropok::after {
 .avatarnote { padding: 4px 6px 0; font-size: 12px; line-height: 1.45; color: var(--subtle); }   /* #220 */
 .paddcard { order: 1; display: flex; align-items: center; justify-content: center; gap: 7px; flex: 0 0 auto; padding: 10px; background: none; color: var(--subtle);
             border: 1px dashed var(--line); border-radius: 12px; font: inherit; font-size: 12.5px; cursor: pointer; }   /* #424: always last */
+.pagrow { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 7px; }   /* #221 */
+.pagrow:hover { background: var(--surface-2); }
+.pagwords { flex: 1; min-width: 0; }
+.pagtask { font-size: 12.5px; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.pagwho { font: 10px var(--mono); color: var(--subtle); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pagrow .phfix:disabled, .pagall:disabled { color: var(--faint); cursor: default; }
+.pagall { width: 100%; margin-top: 8px; }
 .paddcard:hover { color: var(--ink); border-color: var(--accent); }
 
 /* State colour must beat .phdot's own default.

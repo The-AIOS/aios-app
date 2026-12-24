@@ -80,10 +80,11 @@ test('the question drawn with cursor moves instead of spaces is still recognised
   assert.equal(isTrustPrompt(raw), false, 'negative control: without stripping, the escapes hide the words');
 });
 
-test('wiring: main watches a bus tab started with --add-dir and leaves a dead letter, never an answer', () => {
+test('wiring: main watches a bus tab, or one opened behind the others, started with --add-dir and leaves a dead letter, never an answer', () => {
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
-  assert.match(main, /opts\.bus === true && watchesForTrust\(opts\.cmd\)/, 'only tabs the bus opened are watched (review of #182)');
+  assert.match(main, /\(opts\.bus === true \|\| opts\.behind === true\) && watchesForTrust\(opts\.cmd\)/, 'only tabs nobody is looking at are watched (review of #182, #221)');
+  assert.match(fs.readFileSync('renderer/app.js', 'utf8'), /ptySpawn\(\{[^}]*\bbehind: background\b/, 'the page says which tab it opens behind');
   assert.match(main, /clearTrustLetterWhenLive\(String\(opts\.name\), spawnedAt\)/, 'the dead letter is removed once the session starts');
   assert.match(main, /const live = trustSessionStarted\(aios\.listRunningAgents\(\), name, spawnedAt,/, 'cleared through the tested rule');
   assert.match(bus, /export function clearTrustBlocked/);
