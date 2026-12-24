@@ -5296,9 +5296,17 @@ function busMustWait(p) {
   return box === 'text' || (box === 'unknown' && !!p.composing);
 }
 /* The last bus message typed here is still in the box, whole and unsent: its Enter was lost. Compared without spaces, because
-   the box wraps a long line. Never while the operator is at the keys. */
+   the box wraps a long line. Never while the operator is at the keys.
+   Over 800 characters Claude Code draws "[Pasted text #1]" (or "#1 +5 lines") in place of the text, with whatever arrived after
+   that read behind it: "[Pasted text #2]ND" (measured, 2.1.358). A label says nothing about whose text it is, so it counts only
+   when the rest fits and nobody has pressed a key in this pane since the message was typed. */
 function busTextWaiting(p) {
-  return !!p.busTyped && Date.now() - (p.lastKeyAt || 0) >= 8000 && chatSkinPromptDraft(p).replace(/\s+/g, '') === p.busTyped;
+  if (!p.busTyped || Date.now() - (p.lastKeyAt || 0) < 8000) return false;
+  const box = chatSkinPromptDraft(p).replace(/\s+/g, '');
+  if (box === p.busTyped) return true;
+  const shown = box.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
+  if (shown.length < 2 || p.busTyped.length < 400 || !p.busTypedAt || (p.lastKeyAt || 0) > p.busTypedAt) return false;
+  return new RegExp('^' + shown.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$').test(p.busTyped);
 }
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
@@ -8934,6 +8942,7 @@ window.glassShell.onIntent(async (m) => {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
+      if (m.look) { window.glassShell.busSendResult(m.name, true, ''); return; }   // the bus only asked: no process read, the send makes its own
       /* #278 (from the review): `isSession` clears only at the liveness pass, a pulse or two after claude exits. A send in that
          window typed the prompt and Enter into the shell left behind, which ran it. So ask the process table, fresh, whether
          anything still runs under the pane's shell: nothing (child 0) is a shell at its prompt, and nothing is typed. An
@@ -8950,11 +8959,11 @@ window.glassShell.onIntent(async (m) => {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
-      if (m.look) { window.glassShell.busSendResult(m.name, true, ''); return; }   // the bus only asked
       const id = hit[0];
       if (ours()) window.glassShell.ptyWrite(id, '\r');
       else {
         p.busTyped = String(m.text).replace(/\s+/g, '');
+        p.busTypedAt = Date.now();
         submitToPty(hit[0], m.text, () => panes.get(id) === p && !p.exited && busTextWaiting(p));
       }
       /* The box was empty, so whatever the keys said before (a lone Esc, a moved caret) is over. */
@@ -11585,23 +11594,31 @@ function chatSkinCaretAtStart(p, b, top) {
   if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
   return b.baseY + b.cursorY === top && b.cursorX === 2;
 }
+/* The LIVE prompt box on screen: its first row and its bottom rule, or null. As tall as its text makes it (#433); every reader
+   of the box finds it here, so none of them can stop at another height. */
+function promptBoxAt(p) {
+  const b = p.term.buffer.active;
+  const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+  const least = Math.max(0, b.length - chatSkinLookBack(p, 40));
+  let bottom = -1;
+  for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+  if (bottom < 1) return null;
+  let top = bottom - 1;
+  while (top > least && !/^─{3,}/.test(text(top - 1))) top--;
+  return { b, top, bottom, first: text(top) };
+}
 /* What Claude Code's prompt box holds: 'text' (something typed and not sent), 'empty' (nothing, or only its greyed suggestion:
    dim cells, or any text with the caret still in front of it, chatSkinCaretAtStart), or 'unknown' (no box on screen).
    Only the LIVE box counts: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last ❯
    anywhere could be a stale row above a dialog, read as an empty prompt), or with ! (its shell mode, never an empty box). */
 function promptBoxState(p) {
   try {
-    const b = p.term.buffer.active;
+    const at = promptBoxAt(p);
+    if (!at) return 'unknown';
+    const { b, top, bottom } = at;
     const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    const least = Math.max(0, b.length - chatSkinLookBack(p, 40));
-    let bottom = -1;
-    for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return 'unknown';
-    let top = bottom - 1;
-    while (top > least && !/^─{3,}/.test(text(top - 1))) top--;   // a long text makes a tall box (#433)
-    if (/^!/.test(text(top))) return 'text';
-    if (!/^❯/.test(text(top))) return 'unknown';
+    if (/^!/.test(at.first)) return 'text';
+    if (!/^❯/.test(at.first)) return 'unknown';
     if (chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
@@ -11616,15 +11633,10 @@ function chatSkinPromptEmpty(p) { return promptBoxState(p) === 'empty'; }
    on screen. Same box as chatSkinPromptEmpty. */
 function chatSkinPromptDraft(p) {
   try {
-    const b = p.term.buffer.active;
+    const at = promptBoxAt(p);
+    if (!at || !/^❯/.test(at.first)) return '';
+    const { b, top, bottom } = at;
     const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    let bottom = -1;
-    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return '';
-    let top = bottom - 1;
-    while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
-    if (!/^❯/.test(text(top))) return '';
     if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
     const rows = [];
     for (let y = top; y < bottom; y++) {
@@ -11641,15 +11653,10 @@ function chatSkinPromptDraft(p) {
    chatSkinPromptEmpty; the inverse of chatSkinPromptDraft, which keeps only what is NOT dim. */
 function chatSkinPromptSuggestion(p) {
   try {
-    const b = p.term.buffer.active;
+    const at = promptBoxAt(p);
+    if (!at || !/^❯/.test(at.first)) return '';
+    const { b, top, bottom } = at;
     const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    let bottom = -1;
-    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return '';
-    let top = bottom - 1;
-    while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
-    if (!/^❯/.test(text(top))) return '';
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);

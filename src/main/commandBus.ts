@@ -1229,7 +1229,7 @@ async function runSendOnce(
       if (!heldForDraft) { heldForDraft = true; log(`holding a message for '${req.name}': its input box holds text that was not sent`); }
       const heldMs = Date.now() - (firstTypedAt || queuedAt);
       if (heldMs >= (firstTypedAt ? MAX_HOLD_MS : TIMINGS.QUEUE_CEILING_MS)) {
-        markUndelivered(heldPath, req, `the input box of '${req.name}' held text that was not sent for as long as this message could wait (${Math.round(heldMs / 60000)} min), so it was not typed${firstTypedAt ? ' again' : ''}`);
+        markUndelivered(heldPath, req, `the input box of '${req.name}' still held text that was not sent when this message's waiting time ran out (${Math.round(heldMs / 60000)} min), so it was not typed${firstTypedAt ? ' again' : ''}`);
         return;
       }
       if (!fs.existsSync(heldPath)) return;

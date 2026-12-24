@@ -120,7 +120,7 @@ function paneWith(rows: string[], o: { dim?: boolean; caret?: [number, number]; 
         getCell: (x: number, c: { ch: string; dim: boolean }) => { c.ch = screen[y][x] || ''; c.dim = !!o.dim && x > 1; } }),
       getNullCell: () => ({ ch: '', dim: false, getChars() { return this.ch; }, isDim() { return this.dim; } }) } } } };
 }
-type Pane = ReturnType<typeof paneWith> & { busTyped?: string };
+type Pane = ReturnType<typeof paneWith> & { busTyped?: string; busTypedAt?: number };
 
 /** Run the page's real `case 'sendByName'` on that pane. Timers do not run on their own: `timers` holds what submitToPty set. */
 function send(p: Pane, m: Record<string, unknown> = {}) {
@@ -131,7 +131,7 @@ function send(p: Pane, m: Record<string, unknown> = {}) {
   const look = app.slice(app.indexOf('const chatSkinLookBack'), app.indexOf('\n', app.indexOf('const chatSkinLookBack')) + 1);
   const src = ["const BUS_COMPOSE_STALE_MS = 180000; const BUS_DEFERRED_TYPING = 'deferred'; const BUS_FOCUS = 'background';",
     'const ambiguous = () => false, byName = () => [7, panes.get(7)], setActive = () => {}, markActivity = () => {};', look,
-    ...['chatSkinCaretAtStart', 'promptBoxState', 'chatSkinPromptDraft', 'busMustWait', 'busTextWaiting', 'submitToPty'].map(grabFn),
+    ...['chatSkinCaretAtStart', 'promptBoxAt', 'promptBoxState', 'chatSkinPromptDraft', 'busMustWait', 'busTextWaiting', 'submitToPty'].map(grabFn),
     'return async (m) => { switch (m.type) {', body, '} };'].join('\n');
   const go = new Function('panes', 'window', 'Date', 'setTimeout', src)(new Map([[7, p]]), { glassShell }, { now: () => NOW }, (f: () => void) => { timers.push(f); }) as (m: object) => Promise<void>;
   return go({ type: 'sendByName', name: 'worker', text: 'run the brief', ...m }).then(() => ({ wrote, said, timers }));
@@ -189,6 +189,41 @@ test('#433: a message whose Enter was lost gets its Enter, never a second copy, 
   const r = await send(fresh);
   r.timers[1]();
   assert.deepEqual(r.wrote, ['run the brief'], 'the box is empty: the Enter arrived, no second one');
+});
+
+test('#433: the same for a long message: however many rows it takes, it is recognised, and other text of that height is not', async () => {
+  for (const rows of [12, 13, 20, 35]) {
+    const text = Array.from({ length: rows }, (_, i) => `row ${i} of a long brief`.padEnd(56, '.'));
+    const box = text.map((r, i) => (i ? '  ' : '❯ ') + r);
+    const p = paneWith(box) as Pane; p.busTyped = text.join('').replace(/\s+/g, '');
+    assert.deepEqual((await send(p, { again: true, text: text.join(' ') })).wrote, ['\r'], `${rows} rows`);
+    const theirs = paneWith([...box.slice(0, -1), '  and one line of mine']) as Pane; theirs.busTyped = p.busTyped;
+    assert.deepEqual((await send(theirs, { again: true, text: text.join(' ') })).said, [[false, 'deferred']], `${rows} rows, changed`);
+  }
+});
+
+test('#433: a message Claude Code draws as "[Pasted text #1]" gets its Enter too, and somebody else\'s paste never does', async () => {
+  const text = 'the long brief '.repeat(65) + 'END';
+  const pane = (row: string, o: { typedAt?: number; keyAt?: number; typed?: string } = {}) => {
+    const p = paneWith([row]) as Pane;
+    p.busTyped = (o.typed ?? text).replace(/\s+/g, ''); p.busTypedAt = o.typedAt ?? NOW - 20_000; p.lastKeyAt = o.keyAt ?? NOW - 60_000;
+    return p;
+  };
+  const wrote = async (p: Pane) => (await send(p, { again: true, text })).wrote;
+  for (const row of ['❯ [Pasted text #1]', '❯ [Pasted text #2]ND', '❯ [Pasted text #3 +5 lines]ND', '❯ the long [Pasted text #4][Pasted text #5] END']) assert.deepEqual(await wrote(pane(row)), ['\r'], row);
+  assert.deepEqual(await wrote(pane('❯ [Pasted text #1]', { keyAt: NOW - 10_000 })), [], 'a key or a paste since: whose text it is, is not known');
+  assert.deepEqual(await wrote(pane('❯ [Pasted text #1] and mine')), [], 'more than the message');
+  assert.deepEqual(await wrote(pane('❯ [Pasted text #1]', { typed: 'run the brief' })), [], 'a short message is never drawn as a label');
+  const fresh = paneWith(['❯ ']) as Pane;
+  await send(fresh, { text });
+  assert.equal(fresh.busTypedAt, NOW);
+});
+
+test('#433: a question alone is answered from the box, before any process is read', async () => {
+  assert.deepEqual((await send(paneWith(['❯ ']) as Pane, { look: true })).said, [[true, '']]);
+  assert.deepEqual((await send(paneWith(['❯ half a prompt']) as Pane, { look: true })).said, [[false, 'deferred']]);
+  const body = /    case 'sendByName': \{[\s\S]*?\n    \}\n/.exec(app)?.[0] ?? '';
+  assert.ok(body.indexOf('if (m.look)') > 0 && body.indexOf('if (m.look)') < body.indexOf('ptyBusy'), 'on Windows that read takes seconds, and the bus waits one');
 });
 
 test('#433: the bus asks first, holds with the reason, and gives up only at the queue\'s 24 hours', () => {
