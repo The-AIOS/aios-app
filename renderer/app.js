@@ -2752,9 +2752,10 @@ function sessionRow(a) {
   const open = () => {
     const hit = byName(a.name, a.id);
     if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); return; }
-    const cmd = a.id ? `${CLAUDE} --resume ${shq(a.id)}` : `${CLAUDE} --resume`;
-    void createPane({ name: a.name, cmd });
-    toast(t('session.resuming', { name: a.name }));
+    /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
+       there is nothing to go by, so it only says where it is. createPane does the looking. */
+    if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
+    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -4917,7 +4918,30 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
+/* #299: the session `cmd` would reopen already runs. Go to it: its tab here, or the tmux it runs in, opened in a tab. Anywhere
+   else, say where it is. Resolves to the tab, or null. A request from the bus never lands in a tmux: its message would be
+   typed nowhere, so it is told instead, like any session outside the App. */
+async function goToHolder(h, name, { background = false, bus = false } = {}) {
+  const who = h.name || name;
+  const open = [...panes.entries()].find(([id, p]) => !p.exited && (id === h.pane || p.attached === h.pid)) || (h.inApp && byName(who));
+  if (open && !open[1].exited) { if (background) markActivity(open[0]); else setActive(open[0]); return open[0]; }
+  if (h.inApp) { toast(t('restore.alreadyRunning', { name: who })); return null; }
+  if (!h.attach || bus) { toast(t('session.heldOutside', { name: who, pid: String(h.pid) })); return null; }
+  const id = await createPane({ name: who, cmd: h.attach, bypassReady: true, background });
+  if (id == null) return null;
+  panes.get(id).attached = h.pid;   // not saved for a restart: it would come back as an empty terminal under the session's name
+  persistSessions();
+  toast(t('session.openedTmux', { name: who }));
+  return id;
+}
+
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+  /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
+     the two setup gates: nothing new starts. */
+  if (cmd) {
+    const h = await window.glassShell.sessionHolder(cmd).catch(() => null);
+    if (h) return goToHolder(h, name, { background, bus });
+  }
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
@@ -4972,6 +4996,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (onStart) onStart();
   if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   wireTermPane(id, p, { el, twrap, cwd });
   paintRunning(); // reflect the new terminal in the RUNNING card immediately
@@ -6311,7 +6336,7 @@ function sessionsSnapshot() {
       const p = panes.get(id);
       if (!p || p.sessionId) continue;
       const group = tgOf(id) ? { group: tgOf(id) } : {};
-      if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
+      if (p.kind === 'term' && !p.exited && !p.isSession && !p.attached) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
       else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
@@ -6399,15 +6424,12 @@ async function materializeRestore(id) {
   /* app#59 — never start a second process on a transcript that is already live (a bus `resume`
      may have reopened it first, or another terminal holds it). Two processes on one transcript fork
      the conversation and make the name ambiguous to the bus. Already in one of our tabs → go there;
-     running elsewhere → say so, and drop the placeholder instead of duplicating it. */
+     running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  if (await window.glassShell.sessionIsLive(ph.sessionId).catch(() => false)) {
-    closePane(id);
-    toast(t('restore.alreadyRunning', { name: ph.name }));
-    return true;
-  }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
+  const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
+  if (held) { closePane(id); await goToHolder(held, ph.name); return true; }
   const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —

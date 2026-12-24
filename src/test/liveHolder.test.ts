@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import { attachCommand, parseProcRows, tmuxHost, tmuxTarget } from '../core/liveHolder';
+
+/* aios-app#299: a session that already runs outside the App is gone to, never started a second time. */
+
+const table = (server: string): string => `
+    1     0 /sbin/init
+  900     1 ${server}
+  910   900 /bin/bash -lc _claude_with_respawn demo
+  920   910 claude --remote-control --name demo
+  930     1 /usr/bin/gnome-terminal
+  940   930 claude --name other
+`;
+test('the tmux a session runs in is found from its process, with the server it was started on', () => {
+  const at = (server: string, pid = 920) => tmuxHost(pid, parseProcRows(table(server)));
+  assert.deepEqual(at('tmux new-session -d -s demo claude'), { under: [920, 910], socket: [] });
+  assert.deepEqual(at('/usr/bin/tmux -L work new-session -d')?.socket, ['-L', 'work']);
+  assert.deepEqual(at('tmux -2uLwork new-session')?.socket, ['-L', 'work']);
+  assert.deepEqual(at('tmux -f /x/tmux.conf -S /tmp/s new -d')?.socket, ['-S', '/tmp/s']);
+  assert.deepEqual(at('tmux new-session -s x -L not-a-socket')?.socket, [], 'only the flags before tmux\'s command');
+  assert.equal(at('tmux new-session', 940), null, 'another terminal');
+  assert.equal(at('/usr/bin/tmuxinator start'), null);
+  assert.equal(at('tmux new-session', 7), null, 'no such process');
+  assert.equal(tmuxHost(5, [{ pid: 5, ppid: 6, args: 'a' }, { pid: 6, ppid: 5, args: 'b' }]), null, 'a loop ends');
+});
+
+test('the pane is named by ids alone, and the line leaves the session running when the tab goes', () => {
+  const host = { under: [920, 910], socket: ['-S', "/tmp/it's"] };
+  assert.equal(tmuxTarget('11 $0:@0.%0\n910 $3:@2.%5\n', host), '$3:@2.%5');
+  assert.equal(tmuxTarget('11 $0:@0.%0\n', host), '');
+  assert.equal(tmuxTarget("910 $3:@2.%5'; rm x\n", host), '', 'anything but ids is no answer');
+  assert.equal(attachCommand('$3:@2.%5', []), "exec env -u TMUX tmux attach-session -t '$3:@2.%5'");
+  assert.equal(attachCommand('$3:@2.%5', host.socket), "exec env -u TMUX tmux -S '/tmp/it'\\''s' attach-session -t '$3:@2.%5'");
+});
+
+const app = fs.readFileSync('renderer/app.js', 'utf8');
+const fn = (re: RegExp): string => { const m = re.exec(app); assert.ok(m, String(re)); return m[0]; };
+type Holder = { name: string; pid: number; inApp: boolean; pane?: number; attach?: string };
+async function reopen(h: Holder | null, opts: { panes?: Array<[number, Record<string, unknown>]>; bus?: boolean; background?: boolean } = {}) {
+  const panes = new Map(opts.panes ?? []); const did: string[] = [];
+  /* The real gate at the top of createPane; what follows it (the terminal itself) is a stand-in. */
+  const create = fn(/async function createPane\(\{[\s\S]*?\n\}/);
+  const gate = create.slice(0, create.indexOf('  /* #199: a session that started protected')) + "\n  did.push('start ' + cmd); panes.set(99, { kind: 'term', name }); return 99;\n}";
+  const run = new Function('panes', 'did', 'window', 't', `const ensureRunnable = async () => { did.push('gate'); return true; }, ensurePersonalized = async () => true, persistSessions = () => {};
+    const setActive = (id) => did.push('front ' + id), markActivity = (id) => did.push('mark ' + id), toast = (m) => did.push(m);
+    ${fn(/const byName = \(name, id\) => \{[\s\S]*?\n\};/)}\n${fn(/async function goToHolder\([\s\S]*?\n\}/)}\n${gate}\nreturn createPane;`)(
+    panes, did, { glassShell: { sessionHolder: async (cmd: string) => (/--resume /.test(cmd) ? h : null) } }, (k: string, v: { name: string; pid?: string }) => `${k} ${v.name}${v.pid ? ' ' + v.pid : ''}`) as (o: object) => Promise<number | null>;
+  const id = await run({ name: 'demo', cmd: "claude --resume 'abc12345'", bus: opts.bus === true, background: opts.background === true });
+  return { id, did, panes };
+}
+test('a session that runs already is never started again, whatever asked for it', async () => {
+  const out: Holder = { name: 'demo', pid: 920, inApp: false };
+  assert.deepEqual((await reopen(null)).did, ['gate', "start claude --resume 'abc12345'"], 'nobody holds it: it starts, through the setup gates');
+  assert.deepEqual((await reopen(out)).did, ['session.heldOutside demo 920']);
+  const tmux = await reopen({ ...out, attach: 'attach-line' });
+  assert.deepEqual([tmux.did, tmux.id, tmux.panes.get(99)?.attached], [['start attach-line', 'session.openedTmux demo'], 99, 920]);
+  assert.deepEqual((await reopen({ ...out, attach: 'attach-line' }, { panes: [[4, { kind: 'term', name: 'demo', attached: 920 }]] })).did, ['front 4'], 'the tab that already shows it');
+  assert.deepEqual((await reopen({ ...out, attach: 'attach-line' }, { bus: true })).did, ['session.heldOutside demo 920'], 'a bus request is not typed into a tmux');
+  assert.deepEqual((await reopen({ ...out, inApp: true, pane: 4 }, { panes: [[4, { kind: 'term', name: 'x' }]] })).did, ['front 4'], 'its own tab');
+  assert.deepEqual((await reopen({ ...out, inApp: true, pane: 4 }, { panes: [[4, { kind: 'term', name: 'x' }]], background: true })).did, ['mark 4']);
+  assert.deepEqual((await reopen({ ...out, inApp: true })).did, ['restore.alreadyRunning demo']);
+});
+
+test('every place that reopens a session goes through that gate', () => {
+  const starts = [...app.matchAll(/^.*--resume.*$/gm)].map((m) => m[0]).filter((l) => /\$\{CLAUDE\}|CLAUDE \+/.test(l));
+  assert.equal(starts.length, 3, 'the running list, a restored tab, and Claude\'s own picker: ' + starts.join('\n'));
+  assert.match(starts.join('\n'), /createPane\(\{ name: a\.name, cmd: `\$\{CLAUDE\} --resume/);
+  assert.match(fn(/async function materializeRestore\(id\) \{[\s\S]*?\n\}/), /if \(held\) \{ closePane\(id\); await goToHolder\(held, ph\.name\); return true; \}/);
+  assert.match(fs.readFileSync('src/main/commandBus.ts', 'utf8'), /const held = aios\.listRunningAgents\(\)\.find\(\(a\) => a\.sessionId === sid\);[\s\S]{0,60}\n\s+if \(held\) \{\n\s+markUndelivered\(/, 'the bus answers its sender');
+  assert.match(fn(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/), /!p\.isSession && !p\.attached\)/, 'a tmux tab is not saved as an empty terminal');
+});

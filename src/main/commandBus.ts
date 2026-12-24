@@ -1471,6 +1471,11 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
           + 'It was not reopened under the old name: its terminal and its tab would carry different names, and bus messages to either would be lost.');
         return;
       }
+      const held = aios.listRunningAgents().find((a) => a.sessionId === sid);   // #299: found by its transcript, though not by that name
+      if (held) {
+        markUndelivered(heldPath, req, `resume '${req.name}': that session is already running as '${held.name}' (pid ${held.pid}), so it was not started a second time. Send to '${held.name}' instead.`);
+        return;
+      }
       const refusal = firstPromptRefusal(req.prompt, busPlugins);   // a resume's prompt is a message too (core/busText)
       if (refusal) { markUndelivered(heldPath, req, `resume '${req.name}' refused, the session was not reopened: ${refusal}`); return; }
       const where = launchCwd(heldPath, req);

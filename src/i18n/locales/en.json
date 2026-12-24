@@ -393,6 +393,7 @@
   "killBehavior.kill": "Kill immediately",
   "run.where": "Run in…",
   "session.heldOutside": "{name} is already running outside AIOS (pid {pid}), so a second one was not started.",
+  "session.openedTmux": "Opened \"{name}\" in the tmux it runs in. Closing this tab leaves it running.",
   "run.newTerminal": "New terminal",
   "run.newTerminalHint": "start a fresh named session for this action",
   "run.wherePlaceholder": "Pick a live session, or start a new one",
