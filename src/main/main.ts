@@ -2545,7 +2545,7 @@ ipcMain.handle('ask:send', (_e, dest: QuickBarDestination, text: unknown) => wri
   log: (m) => appLog('ask', m),
 }));
 ipcMain.handle('quickBar:status', () => ({ available: QUICK_BAR_ALLOWED(), shortcut: aios.shellSettings().quickBarShortcut, held: quickBar?.shortcut ?? '', ok: quickBarShortcutOk }));
-ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
+ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'chatStyle' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
   if (key === 'chatBubble' && (typeof value !== 'string' || !/^[a-z]{3,12}$/.test(value))) return aios.shellSettings();   // a palette id, nothing else
   if (key === 'menuBar' && typeof value !== 'boolean') return aios.shellSettings();   // a boolean or nothing
   if (key === 'quickBarShortcut' && typeof value !== 'string') return aios.shellSettings();   // an accelerator, or '' for none

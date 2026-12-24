@@ -2567,6 +2567,18 @@ body.light .chatskin .cs-sticky { background: color-mix(in srgb, var(--chat-user
 .cc-box.bang, .cc-box.bang:focus-within { border-color: var(--chat-bang); }
 .cc-box.bang .chat-input { color: var(--chat-bang-ink); }
 
+/* Settings › Message style: Plain (#356). A page instead of two bubbles: no fill and no tail on either side, one left edge, and a
+   line in the chosen colour beside each of your messages. The specificity of .chatskin.plain wins over the bubbles above. */
+.chatskin.plain .chat-row.who-user, .chatskin.plain .chat-queue { align-items: flex-start; }
+.chatskin.plain .who-user .chat-bubble, .chatskin.plain .who-claude .chat-bubble { max-width: 100%; padding: 0; background: none; border-radius: 0; }
+.chatskin.plain .who-user .chat-bubble::after, .chatskin.plain .who-claude .chat-bubble::after { content: none; }
+.chatskin.plain .who-user .chat-bubble { --chat-user-ink: var(--ink); padding-left: 14px; border-left: 3px solid var(--chat-user-bg); color: var(--ink); font-weight: 560; }
+.chatskin.plain .who-user.from-bus .chat-bubble { border-left: 3px dashed var(--chat-link); font-weight: 400; }   /* another session's message: the bus's own colour */
+.chatskin.plain .chat-from { justify-content: flex-start; margin-left: 0; }
+.chatskin.plain .cq-item { max-width: 100%; padding: 0 0 0 14px; border: 0; border-left: 3px dashed var(--line-strong); border-radius: 0; }
+.chatskin.plain .chat-row.who-user > .chat-acts { right: auto; left: 8px; }
+.chatskin.plain .cs-sticky.cs-sticky { --chat-user-ink: var(--ink); background: var(--surface); border-left: 3px solid var(--chat-user-bg); }   /* the pinned prompt, in either theme */
+
 /* Settings › Chat › Your message colour: one round swatch per hue, the chosen one ringed (0.15 round 3). */
 .chat-bubble-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-swatch { width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; background: var(--sw); cursor: pointer;

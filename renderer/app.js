@@ -9928,7 +9928,7 @@ const CHAT_KEY_OK = /^(?:\x1b\[[AB]|\r|[0-9])+$/;
 const CHAT_KEY_CHUNK = /\x1b\[[0-9;]*[A-Za-z]|\r|[^\x1b\r]/g;
 /* One preference pair for every chat view: changing the font in one conversation changing it in
    the others is what "my chat font" means. Seeded from shellConfig on each entry. */
-const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral' };
+const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral', style: 'bubbles' };
 /* The operator's message colour in the chat view (0.15 round 3): coral by default, or one of the tab-group hues, each
    deepened until white text holds at least as well as on the coral (3.95:1). Only the operator's bubble and the sticky
    prompt take it; the brand coral everywhere else is untouched. */
@@ -10301,11 +10301,13 @@ function chatStyleSkin(cs) {
   const b = chatBubbleOf(chatPrefs.bubble);
   if (b.id === 'coral') cs.root.style.removeProperty('--chat-user-bg');   // the theme's own coral
   else cs.root.style.setProperty('--chat-user-bg', b.bg);
+  cs.root.classList.toggle('plain', chatPrefs.style === 'plain');   // #356: a page instead of two bubbles; theme.css does the rest
 }
 function chatReadPrefs(c) {
   if (!c) return;
   if (typeof c.chatFontFamily === 'string') chatPrefs.family = c.chatFontFamily;
   if (typeof c.chatBubble === 'string') chatPrefs.bubble = chatBubbleOf(c.chatBubble).id;
+  if (typeof c.chatStyle === 'string') chatPrefs.style = c.chatStyle === 'plain' ? 'plain' : 'bubbles';
   const n = Number(c.chatFontSize);
   if (Number.isFinite(n) && n >= 8 && n <= 40) chatPrefs.size = n;
 }
@@ -15404,6 +15406,15 @@ function openSettingsTab() {
     }
     paintSwatches();
     const chatBubbleRow = row(wrap, t('settings.chatBubble'), bubbleRow, t('settings.chatBubbleHint'));
+    /* Message style (#356): bubbles, or plain text with a line beside yours. Applies at once to every open chat, as the colour does. */
+    const chatStyleSel = chatPrefSelect([[t('settings.chatStyle.bubbles'), 'bubbles'], [t('settings.chatStyle.plain'), 'plain']], chatPrefs.style);
+    chatStyleSel.addEventListener('change', async () => {
+      chatPrefs.style = chatStyleSel.value;
+      chatApplyPrefs();
+      await window.glassShell.setSetting('chatStyle', chatPrefs.style);
+      toast(t('settings.saved'));
+    });
+    const chatStyleRow = row(wrap, t('settings.chatStyle'), chatStyleSel, t('settings.chatStyleHint'));
     wrap.appendChild(chatSample);
     const paintClaudeView = () => {
       if (!claudeViewSel.isConnected && claudeViewSel.dataset.painted) { chatModeSubs.delete(paintClaudeView); return; }   // the page was closed
@@ -15411,7 +15422,7 @@ function openSettingsTab() {
       claudeViewSel.value = chatMode;
       /* 0.17.1: the chat's own rows stay visible in either view (hand test): a setting you cannot see is one you cannot find,
          and they apply the moment the view is Chat. */
-      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatSample]) n.hidden = false;
+      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatStyleRow, chatSample]) n.hidden = false;
     };
     chatModeSubs.add(paintClaudeView);
     paintClaudeView();
