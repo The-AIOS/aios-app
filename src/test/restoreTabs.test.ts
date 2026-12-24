@@ -124,7 +124,7 @@ test('wiring: a reopened browser tab loads only when first opened, and its addre
   assert.match(ob, /wv\.addEventListener\('did-navigate', follow\);\n\s*wv\.addEventListener\('did-navigate-in-page', follow\);/);
   assert.match(ob, /const at = e && e\.isMainFrame !== false \? browserRestoreUrl\(e\.url\) : '';\n\s*if \(at && at !== paneObj\.at\) \{ paneObj\.at = at; persistSessions\(\); \}/, 'only a main-frame http(s) page is followed, and saved');
   const sa = fn(/function setActive\(id\) \{[\s\S]*?\n\}/, 'setActive');
-  assert.match(sa, /if \(p\.kind === 'restore'\) \{ void materializeRestore\(id\); return; \}\n\s*if \(p\.kind === 'browser' && p\.wake\) p\.wake\(\);/, 'opening the tab is what loads it');
+  assert.match(sa, /if \(p\.kind === 'restore'\) \{ p\.behind = false; void materializeRestore\(id\); return; \}[^\n]*\n\s*if \(p\.kind === 'browser' && p\.wake\) p\.wake\(\);/, 'opening the tab is what loads it');
 });
 
 test("an App page or a file tab is saved the moment it opens, so a quit right after keeps it (0.18.3 hand test, A3)", () => {
@@ -181,4 +181,47 @@ test('#363: every tab comes back behind, then the one that was in front comes fo
   assert.deepEqual(await restored([B, P, V]), ['file behind true'], 'a session or Home was in front: nothing here takes it');
   assert.deepEqual(await restored([{ ...B, front: true }, V, { ...T, front: true }]), ['file behind true', 'front browser', 'front term'], 'one for each half');
   assert.deepEqual(await restored([{ ...B, front: true }, { ...T, front: true }], 'live'), ['front browser'], 'never in the half of a terminal that is still running (#359)');
+});
+
+/* Sessions come back beside the other tabs, and take longer: they must not end up over the one that was in front. The real
+   offer, sequence and hand-over, for both ways a launch brings sessions back. */
+const LAUNCH = [fn(/const otherWasInFront = [\s\S]*?;\n/, 'otherWasInFront'), fn(/async function offerRestore\(\) \{[\s\S]*?\n\}/, 'offerRestore'),
+  fn(/async function materializeRestore\(id\) \{[\s\S]*?\n\}/, 'materializeRestore'), fn(/const zoneOf = [^\n]*\n/, 'zoneOf'), SRC.restore].join('\n');
+async function launch(o: { unattended: boolean; split: boolean; others: object[]; active?: string; sessions?: string[]; click?: string }): Promise<Record<string, string | null>> {
+  const panes = new Map<string, Record<string, unknown>>(); const active: Record<string, string | null> = { main: null, term: null };
+  const saved = { active: o.active ?? '', others: o.others, sessions: (o.sessions ?? ['s1']).map((sessionId) => ({ sessionId, name: sessionId })) };
+  const soon = () => new Promise((r) => setTimeout(r, 2));
+  let started: Promise<unknown> = Promise.resolve();
+  const f = new Function('panes', 'active', 'restoreOnLaunch', 'UNATTENDED', 'split', 'env', `
+    const { soon, saw } = env; const noop = () => {}; let tgPruneHold = 0, toolTabsBehind = 0; const tabGroups = new Map(), tabOrder = { main: [], term: [] }, liveAdoption = null, CLAUDE = 'claude';
+    const tgAdopt = noop, tgRepaint = noop, persistSessions = noop, toast = noop, paintStrip = noop, chatSkinSessionChanged = noop, shq = (x) => x, t = (k) => k;
+    const window = { glassShell: { locateSessions: async (ids) => Object.fromEntries(ids.map((i) => [i, { exists: true, live: false }])), sessionIsLive: async () => false } };
+    const checkModal = async (_t, items) => items.map((i) => i.value);
+    const setActive = (id) => { const p = panes.get(id); if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; } active[zoneOf(p)] = id; };
+    const closePane = (id) => { const p = panes.get(id); panes.delete(id); if (active[zoneOf(p)] === id) active[zoneOf(p)] = null; };
+    const createRestoreTab = (s) => { const id = 'tab-' + s.sessionId; panes.set(id, { kind: 'restore', name: s.name, sessionId: s.sessionId, behind: s.behind === true }); return id; };
+    const createPane = async ({ name, cmd, background }) => { const id = cmd ? 'run-' + name : 'term'; if (cmd) { saw(name); await soon(); await soon(); }
+      const was = { ...active }; panes.set(id, { kind: 'term', exited: false }); const z = zoneOf(panes.get(id)); active[z] = background && was[z] ? was[z] : id; return id; };
+    const openViewer = async (path) => { await soon(); panes.set('file', { kind: 'view', path }); };
+    const openBrowserPane = () => { panes.set('browser', { kind: 'browser' }); active.main = 'browser'; return 'browser'; };
+    const browserRestoreUrl = (u) => u, restorablePage = () => null;
+    const materializeInSequence = async (ids) => { for (const id of ids) await materializeRestore(id); };
+    ${LAUNCH}
+    return { offerRestore, setActive };`)(panes, active, saved, o.unattended ? 'summary' : 'off', o.split, {
+    soon, saw: (name: string) => { if (o.click === name) started = started.then(() => f.setActive('tab-' + name)); } }) as { offerRestore(): Promise<void>; setActive(id: string): void };
+  await f.offerRestore(); await started;
+  for (let i = 0; i < 25; i++) await soon();
+  return active;
+}
+test('#363: a session that comes back starts behind the tab that was in front of its half', async () => {
+  const T = { kind: 'term', name: 'terminal', front: true }, V = { kind: 'view', path: '/w/notes.md', front: true };
+  for (const unattended of [false, true]) {
+    const s = { unattended, sessions: ['s1', 's2'] }, how = unattended ? 'unattended' : 'offer';
+    assert.equal((await launch({ ...s, split: true, others: [T] })).term, 'term', how + ': a plain terminal, in the terminal half');
+    assert.equal((await launch({ ...s, split: false, others: [V] })).main, 'file', how + ': a file, with one half');
+    const both = await launch({ ...s, split: true, others: [V], active: 's1' });
+    assert.deepEqual([both.main, both.term], ['file', 'run-s1'], how + ': the file in its half, the session in the other');
+    assert.equal((await launch({ ...s, split: false, others: [{ ...V, front: false }], active: 's2' })).main, 'run-s2', how + ': the session that was in front is in front');
+  }
+  assert.equal((await launch({ unattended: false, split: true, others: [T], click: 's1' })).term, 'run-s1', 'opened by hand while it starts: it comes to the front');
 });

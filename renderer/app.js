@@ -4242,7 +4242,7 @@ function setActive(id) {
   /* #28 — OPENING A RESTORED TAB IS WHAT RESUMES IT. The placeholder never becomes the active
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
-  if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; }   // opened by hand: it comes to the front
   if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
@@ -6381,7 +6381,7 @@ function createRestoreTab(s) {
   const tab = makeTab(id, s.name, 'term');
   tab.classList.add('restoring');
   tab.title = t('restore.tabHint');
-  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '',
+  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '', behind: s.behind === true,
               manualName: !!s.manual, exited: false, group: s.group && tabGroups.has(s.group) ? s.group : '',
               groupDef: s.group && tabGroups.has(s.group) ? { ...tabGroups.get(s.group), fold: { ...tgFold(tabGroups.get(s.group)) } } : null };   // to bring the group back if it was pruned meanwhile
   go.addEventListener('click', () => void materializeRestore(id));
@@ -6410,7 +6410,7 @@ async function materializeRestore(id) {
     return true;
   }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
-  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined });
+  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —
        dropping it would lose the one thing the operator asked to keep. */
@@ -6444,7 +6444,7 @@ async function materializeRestore(id) {
     tgRepaint();
   }
   paintStrip(z);
-  setActive(newId);
+  if (!ph.behind) setActive(newId);   // read again here: the operator may have opened it while it started
   persistSessions();
   return true;
 }
@@ -6505,6 +6505,10 @@ async function restoreOthers(saved, keepFront = null) {
 }
 
 /** On launch: offer back what was open, lazily. */
+/* Another tab was in front of the half the sessions live in (a plain terminal; a file, a page or a browser tab when there is
+   one half): what the launch starts by itself stays behind it (#363). */
+const otherWasInFront = (saved) => (Array.isArray(saved.others) ? saved.others : []).some((o) => o && o.front === true
+  && zoneOf({ kind: o.kind === 'term' ? 'term' : 'view' }) === zoneOf({ kind: 'restore' }));
 async function offerRestore() {
   if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
@@ -6512,12 +6516,12 @@ async function offerRestore() {
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
   let where = {};
   try { where = await window.glassShell.locateSessions(saved.sessions.map((x) => x.sessionId)); } catch { where = {}; }
-  const ready = [], missing = [], elsewhere = [];
+  const ready = [], missing = [], elsewhere = [], behind = otherWasInFront(saved);
   for (const x of saved.sessions) {
     const w = where[x.sessionId];
     if (!w || !w.exists) missing.push(x.name);
     else if (w.live) elsewhere.push(x.name);
-    else ready.push(x);
+    else ready.push(behind ? { ...x, behind } : x);
   }
   const report = (n) => [
     n ? t('restore.done', { n: String(n) }) : '',
@@ -6543,7 +6547,7 @@ async function offerRestore() {
     void restoreOthers(saved);
     toast([t('unattended.restoring', { n: String(order.length) }), report(0)].filter(Boolean).join(' · '));
     void materializeInSequence(ids).then(() => {
-      const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
+      const back = saved.active && [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
       if (back) setActive(back[0]);
     }).catch((e) => console.error('[unattended] restore sequence failed', e));
     return;
