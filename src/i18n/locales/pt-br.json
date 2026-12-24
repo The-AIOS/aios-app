@@ -1431,7 +1431,7 @@
   "chat.hat.wornFailed": "Não foi possível pôr o chapéu de {name}",
   "chat.hat.chip": "Esta sessão está com o chapéu de {name}",
   "chat.hat.boxBusy": "Primeiro envie ou apague o que você está digitando.",
-  "chat.queued": "Na fila · enviada quando este turno terminar",
+  "chat.queued": "Na fila · o Claude lê assim que puder",
   "chat.copied": "{n} caracteres copiados para a área de transferência",
   "chat.claude": "{name}",
   "chat.placeholder": "Escreva para {name}…",

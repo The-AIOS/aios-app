@@ -1431,7 +1431,7 @@
   "chat.hat.wornFailed": "Couldn't put on the {name} hat",
   "chat.hat.chip": "This session is wearing the {name} hat",
   "chat.hat.boxBusy": "Send or clear what you're typing first.",
-  "chat.queued": "Queued · sent when this turn ends",
+  "chat.queued": "Queued · Claude reads it as soon as it can",
   "chat.copied": "copied {n} chars to clipboard",
   "chat.claude": "{name}",
   "chat.placeholder": "Message {name}…",

@@ -1431,7 +1431,7 @@
   "chat.hat.wornFailed": "No se pudo poner el sombrero de {name}",
   "chat.hat.chip": "Esta sesión lleva el sombrero de {name}",
   "chat.hat.boxBusy": "Primero envía o borra lo que estás escribiendo.",
-  "chat.queued": "En cola · se envía al terminar este turno",
+  "chat.queued": "En cola · Claude lo lee en cuanto puede",
   "chat.copied": "{n} caracteres copiados al portapapeles",
   "chat.claude": "{name}",
   "chat.placeholder": "Escribe a {name}…",

@@ -166,6 +166,51 @@ test('the operator\'s own runs: "! date" and its output are ONE card, open, mark
   assert.deepEqual([cost[1].tool?.name, cost[1].tool?.output, cost[1].tool?.own], ['/cost', 'Total cost: $0.12\nDuration: 3m', true]);
 });
 
+/* #428. The records as Claude Code 2.1.352 writes them for a message sent during a turn and taken in before it ended. */
+const queued = (prompt: unknown, over: object = {}, line: object = {}): string =>
+  j({ parentUuid: null, isSidechain: false, attachment: { type: 'queued_command', prompt, source_uuid: uid(), delivery_id: uid(), commandMode: 'prompt', origin: { kind: 'human' }, timestamp: ts, humanTurn: true, ...over }, type: 'attachment', uuid: uid(), timestamp: ts, ...line });
+const queueOp = (operation: string, content: string, extra: object = {}): string => j({ type: 'queue-operation', operation, timestamp: ts, sessionId: 's', content, ...extra });
+
+test('#428: a message taken in the middle of a turn is the operator\'s bubble, where Claude read it, and the turn goes on', () => {
+  const t = createTranscriptTracker();
+  t.feedAll([userStr('start the work'), toolUse('t1', 'Bash', { command: 'ls' })]);
+  assert.deepEqual(t.feed(queueOp('enqueue', 'also check the tests')).items, [], 'waiting: nothing yet');
+  assert.deepEqual(t.feed(queueOp('remove', 'also check the tests', { reason: 'absorbed_mid_turn' })).items, []);
+  const u = t.feed(queued('also check the tests'));
+  assert.deepEqual(u.items.map((i) => [i.role, i.text, i.ts]), [['user', 'also check the tests', ts]]);
+  assert.equal(u.turnOpen, undefined, 'the turn was open and stays open');
+  assert.equal(t.snapshot().turnOpen, true);
+
+  const all = feedAll([userStr('start the work'), toolUse('t1', 'Bash', { command: 'ls' }), toolResult('t1', 'ok'), queued('also check the tests'), asst({ type: 'text', text: 'Both done.' }, 'end_turn')]);
+  assert.deepEqual(all.items.map((i) => i.text ?? i.tool?.name), ['start the work', 'Bash', 'also check the tests', 'Both done.'], 'in its place in the conversation');
+  assert.equal(all.turnOpen, false, 'and the answer still closes the turn');
+});
+
+test('#428: text blocks and pasted images arrive as a typed message with images does', () => {
+  const one = (line: string): (string | undefined)[] => feedAll([line]).items.map((i) => i.text);
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
+  assert.deepEqual(one(queued([{ type: 'text', text: 'check the tests' }])), ['check the tests']);
+  assert.deepEqual(one(queued([{ type: 'text', text: '[Image #3] what is this?' }, image])), ['[Image #3] what is this?'], 'the mark is there: not added twice');
+  assert.deepEqual(one(queued([{ type: 'text', text: 'what is this?' }, image])), ['[Image #1] what is this?']);
+  assert.deepEqual(one(queued([image, image])), ['[Image #1] [Image #2]'], 'a picture with no words is still a message');
+  const paste = 'look:\n<pasted_content id="7">\nline\n</pasted_content id="7">';
+  assert.deepEqual(one(queued(paste)), one(userStr(paste)), 'a paste is unwrapped, as in a typed message');
+  assert.doesNotMatch(one(queued(paste))[0] ?? '<', /</);
+});
+
+test('#428: what nobody typed stays out of the chat (control: the same record from the operator shows)', () => {
+  const count = (line: string): number => feedAll([line]).items.length;
+  assert.equal(count(queued('hello')), 1, 'control');
+  assert.equal(count(queued('hello', { origin: undefined })), 1, 'control: an older version, no origin written');
+  assert.equal(count(queued('<task-notification>done</task-notification>', { commandMode: 'task-notification', origin: { kind: 'task-notification' } })), 0);
+  assert.equal(count(queued('<task-notification>done</task-notification>', { commandMode: 'task-notification', origin: undefined })), 0);
+  assert.equal(count(queued('report', { isMeta: true, origin: { kind: 'peer', from: 'a1' } })), 0, 'another agent\'s message');
+  assert.equal(count(queued('report', { origin: { kind: 'peer', from: 'a1' } })), 0);
+  assert.equal(count(queued('hello', {}, { isSidechain: true })), 0, 'a subagent\'s own queue');
+  assert.equal(count(queued('hello', { type: 'todo_reminder' })), 0, 'any other attachment');
+  for (const p of ['', '   ', null, 7, [], [null]]) assert.equal(count(queued(p)), 0, JSON.stringify(p));
+});
+
 test('bookkeeping lines are skipped without being parsed; corrupt and blank lines are tolerated', () => {
   const huge = j({ type: 'api-request-blob', hash: 'h', message: { role: 'user', content: [{ type: 'text', text: 'x'.repeat(50_000) }] } });
   const bookkeeping = [

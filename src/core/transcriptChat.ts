@@ -8,7 +8,7 @@
  * chat view never talks to Claude itself, it only reads along.
  *
  * Format, as verified against live transcripts (one JSON object per line):
- *  - `user` / `assistant` / `system` carry the conversation. Everything else (attachment,
+ *  - `user` / `assistant` / `system` carry the conversation. Everything else (other attachments,
  *    api-request, api-request-blob, last-prompt, custom-title, agent-name, mode, permission-mode,
  *    file-history-snapshot, queue-operation, …) is bookkeeping and is dropped before parsing.
  *    Those bookkeeping lines start with `{"type":…`; the three we want do NOT (their first key is
@@ -19,6 +19,10 @@
  *  - a `user` line has `message.content` as a string (what the operator typed, or an injected
  *    prompt) or as blocks: `tool_result` (the answer to a tool_use, `is_error` flags a failure) or
  *    `text` (a typed prompt with attachments, or the `[Request interrupted by user]` marker).
+ *  - a message sent WHILE a turn runs, when Claude Code takes it in the middle of that turn, has no `user` line at all: it is
+ *    an `attachment` of type `queued_command` (#428). The same type carries what nobody typed (a background task's
+ *    notification, another agent's message), so only `commandMode: "prompt"` from the operator counts. Its `origin.kind` is
+ *    `human`; older versions wrote no origin (seen in 2.1.144).
  *  - `isMeta`, `isCompactSummary`, `isSidechain` and the `<system-reminder>` / `<local-command-*>` wrappers mark text
  *    the operator did not write and should not see as a bubble.
  *  - the end of a turn is written as `system` with subtype `turn_duration` (and usually a
@@ -421,6 +425,25 @@ export function createTranscriptTracker(): TranscriptTracker {
     }
   }
 
+  /** A message the operator sent during a turn, taken in before the turn ended (#428). Shown where Claude read it. */
+  function onQueued(d: Obj, u: TranscriptUpdate): void {
+    const a = isObj(d.attachment) ? d.attachment : {};
+    if (a.type !== 'queued_command' || a.commandMode !== 'prompt' || a.isMeta === true || d.isMeta === true) return;
+    if (a.origin !== undefined && !(isObj(a.origin) && a.origin.kind === 'human')) return;
+    const uuid = str(d.uuid);
+    if (!uuid) return;
+    const blocks = Array.isArray(a.prompt) ? a.prompt.filter(isObj) : [{ type: 'text', text: a.prompt }];
+    let raw = blocks.map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n');
+    /* An image shows as "[Image #N]", the way a `user` line writes it. If only the picture's block is there, the mark is added. */
+    const images = blocks.filter((b) => b.type === 'image').length;
+    if (images && !/\[Image #\d+\]/.test(raw)) raw = Array.from({ length: images }, (_, i) => `[Image #${i + 1}]`).join(' ') + (raw ? ' ' + raw : '');
+    const r = userText(raw);
+    if (r?.role !== 'user') return;
+    const ts = str(d.timestamp);
+    u.items.push({ uuid, role: 'user', text: r.text, ...(ts ? { ts } : {}) });
+    setTurn(true, u);     // it was read inside a turn, which goes on
+  }
+
   function onSystem(d: Obj, u: TranscriptUpdate): void {
     // turn_duration is written once per finished turn; stop_hook_summary closes the same moment
     if (d.subtype === 'turn_duration' || d.subtype === 'stop_hook_summary') { setTurn(false, u); return; }
@@ -452,6 +475,7 @@ export function createTranscriptTracker(): TranscriptTracker {
         case 'assistant': onAssistant(d, u); break;
         case 'user': onUser(d, u); break;
         case 'system': onSystem(d, u); break;
+        case 'attachment': onQueued(d, u); break;
         default: break;
       }
     } catch { /* a malformed message must not take the view down */ }
