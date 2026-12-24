@@ -195,7 +195,7 @@ async function launch(o: { unattended: boolean; split: boolean; others: object[]
   const f = new Function('panes', 'active', 'restoreOnLaunch', 'UNATTENDED', 'split', 'env', `
     const { soon, saw } = env; const noop = () => {}; let tgPruneHold = 0, toolTabsBehind = 0; const tabGroups = new Map(), tabOrder = { main: [], term: [] }, liveAdoption = null, CLAUDE = 'claude';
     const tgAdopt = noop, tgRepaint = noop, persistSessions = noop, toast = noop, paintStrip = noop, chatSkinSessionChanged = noop, shq = (x) => x, t = (k) => k;
-    const window = { glassShell: { locateSessions: async (ids) => Object.fromEntries(ids.map((i) => [i, { exists: true, live: false }])), sessionIsLive: async () => false } };
+    const window = { glassShell: { locateSessions: async (ids) => Object.fromEntries(ids.map((i) => [i, { exists: true, live: false }])), sessionHolder: async () => null } };
     const checkModal = async (_t, items) => items.map((i) => i.value);
     const setActive = (id) => { const p = panes.get(id); if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; } active[zoneOf(p)] = id; };
     const closePane = (id) => { const p = panes.get(id); panes.delete(id); if (active[zoneOf(p)] === id) active[zoneOf(p)] = null; };

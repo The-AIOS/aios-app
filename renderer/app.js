@@ -2463,7 +2463,7 @@ async function closeAllSessions(sessions) {
   // 1. broadcast the non-interactive capture — each session wraps ITSELF up (race-safe)
   for (const a of picked) {
     const hit = byName(a.name, a.id);
-    if (hit && !panes.get(hit[0]).exited) submitToPty(hit[0], '/aios:close-session --auto');
+    if (hit && !panes.get(hit[0]).exited && !inTmux(hit)) submitToPty(hit[0], '/aios:close-session --auto');
     else if (a.pid) void window.glassShell.sessionSignal(a.pid, 'SIGTERM');
   }
   toast(t('pulse.closeAllSent', { n: picked.length, primary }));
@@ -2672,7 +2672,7 @@ async function endSession({ name, pid = null, paneId = null, sessionId = null })
   };
   const capture = () => {
     const id = pane();
-    if (id !== null) {
+    if (id !== null && !panes.get(id).attached) {
       /* --auto, not the interactive form: this caller has nobody to answer a label prompt. */
       submitToPty(id, '/aios:close-session --auto');
       setActive(id);
@@ -2770,9 +2770,10 @@ function sessionRow(a) {
   const open = () => {
     const hit = byName(a.name, a.id);
     if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); return; }
-    const cmd = a.id ? `${CLAUDE} --resume ${shq(a.id)}` : `${CLAUDE} --resume`;
-    void createPane({ name: a.name, cmd });
-    toast(t('session.resuming', { name: a.name }));
+    /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
+       there is nothing to go by, so it only says where it is. createPane does the looking. */
+    if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
+    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -2789,13 +2790,13 @@ function sessionRow(a) {
   if (nCount && nb) { const bdg = el('span', 'notebadge', String(nCount)); nb.appendChild(bdg); }
   if (s.cls === 'busy') actBtn('stop', t('session.interrupt'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) window.glassShell.ptyWrite(hit[0], '\x1b');
+    if (hit && !inTmux(hit)) window.glassShell.ptyWrite(hit[0], '\x1b');
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGINT'); toast(t('session.interrupted', { name: a.name })); }
   });
   // Close session: type /close-session if in-window, else graceful SIGTERM
   actBtn('logout', t('session.close'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
+    if (hit && !inTmux(hit)) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGTERM'); toast(t('session.closing', { name: a.name })); }
   });
   // Kill: behavior is configurable (Glass killBehavior parity). One decision site,
@@ -4937,7 +4938,30 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
+/* #299: the session `cmd` would reopen already runs. Go to it: its tab here, or the tmux it runs in, opened in a tab. Anywhere
+   else, say where it is. Resolves to the tab, or null. A request from the bus never lands in a tmux: its message would be
+   typed nowhere, so it is told instead, like any session outside the App. */
+async function goToHolder(h, name, { background = false, bus = false } = {}) {
+  const who = h.name || name;
+  const open = [...panes.entries()].find(([id, p]) => !p.exited && (id === h.pane || p.attached === h.pid)) || (h.inApp && byName(who));
+  if (open && !open[1].exited) { if (background) markActivity(open[0]); else setActive(open[0]); return open[0]; }
+  if (h.inApp) { toast(t('restore.alreadyRunning', { name: who })); return null; }
+  if (!h.attach || bus) { toast(t('session.heldOutside', { name: who, pid: String(h.pid) })); return null; }
+  const id = await createPane({ name: who, cmd: h.attach, bypassReady: true, background });
+  if (id == null) return null;
+  panes.get(id).attached = h.pid;   // not saved for a restart: it would come back as an empty terminal under the session's name
+  persistSessions();
+  toast(t('session.openedTmux', { name: who }));
+  return id;
+}
+
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+  /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
+     the two setup gates: nothing new starts. */
+  if (cmd) {
+    const h = await window.glassShell.sessionHolder(cmd).catch(() => null);
+    if (h) return goToHolder(h, name, { background, bus });
+  }
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
@@ -4992,6 +5016,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (onStart) onStart();
   if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   wireTermPane(id, p, { el, twrap, cwd });
   paintRunning(); // reflect the new terminal in the RUNNING card immediately
@@ -6331,7 +6356,7 @@ function sessionsSnapshot() {
       const p = panes.get(id);
       if (!p || p.sessionId) continue;
       const group = { ...(tgOf(id) ? { group: tgOf(id) } : {}), ...(active[z] === id ? { front: true } : {}) };   // #363: the tab in front of its half
-      if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
+      if (p.kind === 'term' && !p.exited && !p.isSession && !p.attached) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
       else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
@@ -6419,15 +6444,12 @@ async function materializeRestore(id) {
   /* app#59 — never start a second process on a transcript that is already live (a bus `resume`
      may have reopened it first, or another terminal holds it). Two processes on one transcript fork
      the conversation and make the name ambiguous to the bus. Already in one of our tabs → go there;
-     running elsewhere → say so, and drop the placeholder instead of duplicating it. */
+     running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  if (await window.glassShell.sessionIsLive(ph.sessionId).catch(() => false)) {
-    closePane(id);
-    toast(t('restore.alreadyRunning', { name: ph.name }));
-    return true;
-  }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
+  const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
+  if (held) { closePane(id); await goToHolder(held, ph.name, { background: ph.behind === true }); return true; }
   const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —
@@ -8745,6 +8767,17 @@ const byName = (name, id) => {
   return named.find(([, p]) => !p.exited) || named[0];   // a live session before an ended tab
 };
 
+/* #299: a tab the App opened on the tmux a session runs in. The operator can switch that tmux to another window, a shell for one,
+   so the App types nothing there: Close and Stop go to the session's process (its pid, returned here), and a command that was
+   meant for the session is left to the operator, with the tab in front. */
+const inTmux = (hit) => panes.get(hit[0]).attached || 0;
+function tellTmux(hit, slash) {
+  if (!inTmux(hit)) return false;
+  setActive(hit[0]);
+  toast(t('session.typeInTmux', { name: panes.get(hit[0]).name, cmd: slash }));
+  return true;
+}
+
 /** More than one pane answers to this name — so a name alone cannot say which is meant. */
 /* A tab whose session ended (p.exited, set by onPtyExit) is not a session: closed from outside the
    App it keeps its name, and counting it made every later message to that name "ambiguous". */
@@ -8983,7 +9016,8 @@ window.glassShell.onIntent(async (m) => {
       // Interrupting the wrong session throws away its work in flight. Refuse rather than guess.
       if (!m.id && ambiguous(m.name)) { toast(t('pane.ambiguous', { name: m.name })); return; }
       const hit = byName(m.name, m.id);
-      if (hit) window.glassShell.ptyWrite(hit[0], '');
+      if (hit && inTmux(hit)) void window.glassShell.sessionSignal(inTmux(hit), 'SIGINT');
+      else if (hit) window.glassShell.ptyWrite(hit[0], '');
       return;
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
@@ -16907,6 +16941,7 @@ async function runInPrimary(slash) {
   if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
+    if (tellTmux(hit, slash)) return;
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
@@ -16944,7 +16979,7 @@ async function runWhere(slash, name) {
      name, and a session can rename itself to anything. */
   if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
-  if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
+  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash)) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
   else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }
