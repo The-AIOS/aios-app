@@ -2909,7 +2909,7 @@ function sessionRow(a) {
     /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
        there is nothing to go by, so it only says where it is. createPane does the looking. */
     if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
-    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
+    void resumeCmd(a.id).then((cmd) => createPane({ name: a.name, cmd, onStart: () => toast(t('session.resuming', { name: a.name })) }));
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -6596,6 +6596,13 @@ function createRestoreTab(s) {
   return id;
 }
 
+/** The command that opens a session again. It carries the session's own name, so the Claude app shows it too (#462). The name comes
+    from the session's transcript (main/ownName), never from the tab: a tab's label can be the operator's, or a placeholder. */
+async function resumeCmd(sessionId) {
+  const name = await window.glassShell.sessionOwnName(sessionId).catch(() => '');
+  return `${CLAUDE} --resume ${shq(sessionId)}` + (name ? ` --name ${shq(name)}` : '');
+}
+
 /** Turn a placeholder into the real session, in the same place in the strip.
     Resolves true when the session is running (here or elsewhere), false when it could not start —
     the unattended sequence reads that; every other caller ignores it. */
@@ -6609,7 +6616,7 @@ async function materializeRestore(id) {
      running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
+  const cmd = await resumeCmd(ph.sessionId);
   const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
   if (held) { closePane(id); await goToHolder(held, ph.name, { background: ph.behind === true }); return true; }
   const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });

@@ -698,7 +698,8 @@ test('app#59: a restored tab never starts a second process on a session that is 
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   const main = fs.readFileSync(path.join(ROOT, 'src', 'main', 'main.ts'), 'utf8');
   const fn = /async function materializeRestore\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
-  const resumeAt = fn.indexOf('--resume');
+  const resumeAt = fn.indexOf('await resumeCmd(');
+  assert.ok(resumeAt > -1);
   assert.ok(fn.indexOf('openHere') > -1 && fn.indexOf('openHere') < resumeAt, 'checks our own tabs BEFORE resuming');
   const asks = fn.indexOf('await window.glassShell.sessionHolder(cmd)');   // #299: who holds it, and how to get there
   assert.ok(asks > -1 && asks < fn.indexOf('createPane('), 'and the live registry BEFORE resuming');

@@ -55,6 +55,7 @@ import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSes
 import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
 import { transcriptPath } from './transcriptSince';
+import { ownName } from './ownName';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
 import { viewHealth } from './viewHealth';
@@ -1999,6 +2000,12 @@ ipcMain.handle('session:isLive', (_e, sessionId: string) => {
 });
 /* #299: who already runs the session a command would reopen, and how to get to it; null = nobody, start it (main/liveHolder). */
 ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(String(cmd ?? ''))));
+/* #462: the name a session was given, from its transcript; '' when it has none. The id becomes part of a path, so only one shaped
+   like an id is looked for. */
+ipcMain.handle('session:ownName', (_e, id: unknown) => {
+  const file = typeof id === 'string' && /^[0-9a-f][0-9a-f-]{7,63}$/i.test(id) ? transcriptPath(id) : undefined;
+  return file ? ownName(file) : '';
+});
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
    start a session under, or null. See core/nameHolder.ts. */
