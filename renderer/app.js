@@ -11614,7 +11614,8 @@ function chatSkinCaretAtStart(p, b, top) {
 }
 /* The LIVE prompt box on screen: its first row and its bottom rule, or null. As tall as its text makes it (#433); every reader
    of the box finds it here, so none of them can stop at another height. A text too tall for the terminal is drawn in part: the
-   rule above says "↑ 5 more", the one below "↓ 2 more", and a row that is not the first has no ❯ (`above`, `cut`). */
+   rule above says "↑ 5 more", the one below "↓ 2 more", and a row that is not the first has no ❯ (`above`, `cut`). Such a box is
+   never empty: when the part that shows is blank, the text is in the rows that do not. */
 function promptBoxAt(p) {
   const b = p.term.buffer.active;
   const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
@@ -11640,11 +11641,12 @@ function promptBoxState(p) {
     if (!at.above && /^!/.test(at.first)) return 'text';
     if (!at.above && !/^❯/.test(at.first)) return 'unknown';
     if (!at.cut && chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
+    let grey = false;
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
-      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return 'text'; }
+      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
     }
-    return 'empty';
+    return !at.cut ? 'empty' : grey ? 'unknown' : 'text';
   } catch { return 'unknown'; }
 }
 /* Whether the prompt box is known to hold nothing typed. No box on screen, or unreadable → not empty. */

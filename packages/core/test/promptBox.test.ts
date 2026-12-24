@@ -40,14 +40,18 @@ test('a box of any height, and only the live one', () => {
   assert.equal(readPromptBox(tall, 70).text, 'typed');
 });
 
+const long0 = Array.from({ length: 120 }, (_, i) => `w${i}`).join(' ');
 test('a text too tall for the terminal: the part that shows, and whose it is', () => {
   const up = '─── ↑ 5 more ' + '─'.repeat(30) + ' lead ─', down = '─── ↓ 2 more ' + '─'.repeat(40), past = '─── History 3/9 · ↑ 6 more lines ' + '─'.repeat(20);
   assert.deepEqual(read(screen(['⏺ ok', up, '  w8 w9', '  w10 END', RULE, '  ⏵⏵ auto'])), { state: 'text', text: 'w8 w9 w10 END', cut: true });
   assert.deepEqual(read(screen(['⏺ ok', up, '  w8 w9', down, '  ⏵⏵ auto'])), { state: 'text', text: 'w8 w9', cut: true });
   assert.deepEqual(read(screen(['⏺ ok', RULE, '❯ w0 w1', '  w2', down, '  ⏵⏵ auto'])), { state: 'text', text: 'w0 w1 w2', cut: true });
   assert.deepEqual(read(screen([past, '  an old prompt', RULE])), { state: 'text', text: 'an old prompt', cut: true });
+  for (const rows of [[up, '', '', RULE], [RULE, '❯ ', '', down], [up, '', down]]) assert.deepEqual(read(screen(rows)), { state: 'text', text: '', cut: true }, 'blank rows in sight: the text is in the others');
+  assert.equal(read(screen([up, '  «the tests»', RULE])).state, 'unknown', 'only grey in sight');
+  assert.equal(boxHoldsMessage('', long0, true, true), false, 'a blank part is nobody\'s message');
   assert.equal(read(screen(['⏺ ok', '─── Pick one ' + '─'.repeat(30), '  w8 w9', RULE])).state, 'unknown', 'control: a rule that says nothing of the sort');
-  const long = Array.from({ length: 120 }, (_, i) => `w${i}`).join(' ');
+  const long = long0;
   assert.equal(boxHoldsMessage('w118 w1 19', long, true, true), true, 'the end of the message, broken by the box');
   assert.equal(boxHoldsMessage('w118 w119', long, false, true), false, 'touched since');
   assert.equal(boxHoldsMessage('w117 w118', long, true, true), false, 'not its end');

@@ -36,13 +36,14 @@ test('#433: the page and the shared module read the same box from the same scree
     empty: boxed('❯ '), text: boxed('❯ half a prompt'), wrapped: boxed('❯ half a', '  prompt'), grey: boxed('❯ «run the tests»'), both: boxed('❯ run« the tests»'),
     shell: boxed('! ls'), 'shell, empty': boxed('! '), 'no box': ['⏺ ok', '❯ old'], dialog: [RULE, '❯ old', RULE, RULE, ' Pick one', RULE],
     '13 rows': boxed(...tall(13)), '35 rows': boxed(...tall(35)), 'far up': [...boxed('❯ typed'), ...Array.from({ length: 60 }, () => '')],
-    'cut above': [UP, '  w8 w9', '  ! END', RULE], 'cut below': [RULE, '❯ w0 w1', '  w2', DOWN], 'cut twice': [UP, '  w8 w9', DOWN], 'cut, grey': [UP, '  «the tests»', RULE], 'cut, history': ['─── History 3/9 · ↑ 6 more lines ' + '─'.repeat(20), '  old', RULE],
+    'cut above': [UP, '  w8 w9', '  ! END', RULE], 'cut below': [RULE, '❯ w0 w1', '  w2', DOWN], 'cut twice': [UP, '  w8 w9', DOWN], 'cut, grey': [UP, '  «the tests»', RULE], 'cut above, blank': [UP, '', '', RULE], 'cut below, blank': [RULE, '❯ ', '', DOWN], 'cut twice, blank': [UP, '', DOWN], 'cut, history': ['─── History 3/9 · ↑ 6 more lines ' + '─'.repeat(20), '  old', RULE],
   };
   const seen = new Set<string>();
   for (const [name, rows] of Object.entries(screens)) for (const height of [24, 80]) {
     const p = pane(rows, height); const shared = readPromptBox(p.term.buffer.active, height);
     seen.add(shared.state);
     assert.equal(page.state(p), shared.state, `${name}, ${height} rows`);
+    if (name.startsWith('cut')) assert.equal(shared.state, name === 'cut, grey' ? 'unknown' : 'text', `${name}: never empty`);
     if (!rows.some((r) => r.startsWith('!'))) {
       assert.equal(page.draft(p, true), shared.text, `${name}, ${height} rows: the text`);
       assert.equal(page.draft(p), shared.cut ? '' : shared.text, `${name}: a part is never given for the whole`);

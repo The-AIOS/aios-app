@@ -10,7 +10,8 @@
  * anywhere could be a stale row above a dialog, read as an empty box.
  *
  * A text too tall for the terminal is drawn in part: the rule above says "↑ 5 more", the one below "↓ 2 more", and a row that
- * is not the first has no ❯ (measured on 2.1.358 at 44x12, 60x20 and 100x15).
+ * is not the first has no ❯ (measured on 2.1.358 at 44x12, 60x20 and 100x15). Such a box is never read as empty: when the part
+ * that shows is blank, the text is in the rows that do not.
  */
 import type { PromptBox } from './sendGuards';
 
@@ -42,17 +43,21 @@ export function readPromptBox(b: ScreenBuffer, rows: number): PromptBoxRead {
   const shell = !above && /^!/.test(first);
   if (!above && !shell && !/^❯/.test(first)) return NO_BOX;
   const typed: string[] = [];
+  let grey = false;
   for (let y = top; y < bottom; y++) {
     const line = b.getLine(y);
     let s = '';
     for (let x = y === top && !above ? 2 : 0; line && x < line.length; x++) {
       const c = line.getCell(x);
-      s += !c || c.isDim() ? ' ' : c.getChars() || ' ';
+      const ch = c?.getChars() || ' ', dim = !!c?.isDim();
+      if (dim && ch.trim()) grey = true;
+      s += dim ? ' ' : ch;
     }
     typed.push(s.replace(/\s+$/, '').replace(/^ {2}/, ''));
   }
   const text = typed.join(' ').replace(/\s+/g, ' ').trim();
-  return shell || text ? { state: 'text', text, ...(cut ? { cut } : {}) } : { state: 'empty', text: '' };
+  if (shell || text || (cut && !grey)) return { state: 'text', text, ...(cut ? { cut } : {}) };
+  return cut ? NO_BOX : { state: 'empty', text: '' };   // grey alone, in a part: not known
 }
 
 /**
