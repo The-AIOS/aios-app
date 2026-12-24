@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { contract4Decide } from '../src/contract4';
+import { contract4Decide, contract4Fields } from '../src/contract4';
 import { busSentLine } from '../src/busLog';
 
 const FIX = path.join(__dirname, '..', '..', 'cases', 'inbox-contract-4.conformance.json');
@@ -32,8 +32,6 @@ for (const c of fx.cases) {
     if (e.launch_args) assert.deepEqual(d.launchArgs, e.launch_args);
     for (const a of (e.launch_args_contains as string[] | undefined) ?? []) assert.ok(d.launchArgs.includes(a), `${a} in ${JSON.stringify(d.launchArgs)}`);
     for (const a of (e.launch_args_absent as string[] | undefined) ?? []) assert.ok(!d.launchArgs.includes(a), `${a} absent`);
-    const settings = d.launchArgs[d.launchArgs.indexOf('--settings') + 1];
-    if (e.advisor_model) assert.equal(JSON.parse(settings).advisorModel, e.advisor_model);
     if (e.record) {
       const prompt = String(c.request.prompt ?? c.request.task ?? 'x');
       const line = JSON.parse(busSentLine(prompt, d.record!.to, d.record!.action, d.record!.via, '', 2_000_000_000, d.record!.from)!);
@@ -43,10 +41,16 @@ for (const c of fx.cases) {
   });
 }
 
-test('advisor rungs come from the contract\'s own table — judgment is claude-opus-5-6, never empty', () => {
-  for (const [rung, model] of [['frontier', 'claude-fable-5-2'], ['judgment', 'claude-opus-5-6'], ['scale', 'claude-sonnet-5-6'], ['fast', 'claude-haiku-5-5']]) {
-    const d = contract4Decide({ name: 'w', task: 'x', advisor: rung });
-    assert.ok(d.accept, rung);
-    if (d.accept) assert.equal(JSON.parse(d.launchArgs[d.launchArgs.indexOf('--settings') + 1]).advisorModel, model);
+test('an advisor changes nothing, whatever it holds, and the surface is told so it can log it', () => {
+  for (const verb of ['spawn', 'resume'] as const) {
+    const plain = contract4Decide({ action: verb, name: 'w', task: 'x', effort: 'low' });
+    for (const advisor of ['judgment', 'claude-opus-5-6', '', 'no such; thing', 7, null, { a: 1 }]) {
+      const j = { action: verb, name: 'w', task: 'x', effort: 'low', advisor };
+      assert.deepEqual(contract4Decide(j), plain, JSON.stringify(advisor));
+      const f = contract4Fields(j, verb);
+      assert.equal(f.accept && f.advisorIgnored, true, JSON.stringify(advisor));
+    }
   }
+  const without = contract4Fields({ name: 'w', task: 'x' }, 'spawn');
+  assert.ok(without.accept && !('advisorIgnored' in without), 'said only when the request carries one');
 });

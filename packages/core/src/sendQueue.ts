@@ -274,7 +274,7 @@ export function verifyVerdict(before: number, now: number): VerifyVerdict {
    follows, and `"surface"` is how it can insist on one. Still ADDITIVE for every contract-1/2
    request: absent `action` means spawn, exactly as before.
    Contract 4 (canonical inbox-contract-4.md, App 0.11.0 / Glass 0.5.11) adds three OPTIONAL fields —
-   `from` (send/resume), `effort` and `advisor` (spawn/resume) — and the queue amendment.
+   `from` (send/resume), `effort` and `advisor` (spawn/resume; the advisor has no effect any more) — and the queue amendment.
    Stamped 4 only now that BOTH surfaces honour every field; an older surface reading a contract-4
    README refuses to downgrade it (shouldWriteDoc). Additive: a contract-3 request is unchanged. */
 export const INBOX_CONTRACT = 5;   // contract 5: the `open` verb (framework inbox-contract-5.md), stamped once both surfaces implement it
