@@ -1470,7 +1470,7 @@
   "chat.team.closing": "Κλείσιμο όσων είχαν μία εργασία",
   "chat.team.closed": "έκλεισε",
   "chat.team.off": "δεν εκτελείται",
-  "chat.team.reported": "Ανέφεραν {done} από {of}",
+  "chat.team.reported": "Αναφορές: {done} από {of}",
   "chat.team.waiting": "Απομένουν: {names}",
   "chat.team.all": "Ανέφεραν όλοι",
   "chat.team.report": "Αναφορά από {name}",

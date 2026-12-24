@@ -2,6 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import Module from 'node:module';
 import { isPlanHash, noteForTeam, parseTeamCheck, parseTeamLaunch } from '../core/teamPlan';
 
 const member = { role: 'chief of staff', session: 'bakery-lead', agent: 'cos', tier: 'judgment', kind: 'standing', owns: 'the team log', reports_to: 'operator', task: 'Wear the `cos` agent.' };
@@ -42,4 +45,38 @@ test('the script runs on the click only, with the hash of the card, and answers 
   assert.equal(app.split('glassShell.teamLaunch(').length, 2, 'one caller');
   assert.equal(app.split('chatTeamLaunchClick(').length, 3, "the button's click, and nothing else");
   assert.match(app, /button\('launch', \(\) => void chatTeamLaunchClick\(cs, card\)\);/);
+});
+
+test('a linked note is refused, for the plan and for the launch; the real one is read and launched', { skip: process.platform === 'win32' ? 'a link needs rights there' : false }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'team-')), was = process.env.GLASS_FRAMEWORK_PATH, wasBus = process.env.AIOS_BUS_DIR;
+  const notes = path.join(root, 'vault', '00 - notes', 'projects'), ran = path.join(root, 'ran.txt');
+  try {
+    fs.mkdirSync(notes, { recursive: true });
+    fs.mkdirSync(path.join(root, 'hooks', 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(notes, 'bakery.md'), 'x');
+    fs.symlinkSync(path.join(notes, 'bakery.md'), path.join(notes, 'linked.md'));
+    fs.writeFileSync(path.join(root, 'hooks', 'agents', 'team-plan.py'), `import sys, json, os
+team = os.path.basename(sys.argv[2])[:-3]
+open(${JSON.stringify(ran)}, 'a').write(sys.argv[1] + ' ' + team + '\\n')
+a = json.loads(${JSON.stringify(JSON.stringify(answer))}); a['group'] = team
+print(json.dumps(a) if sys.argv[1] == 'check' else 'Launching team: ' + team + ' · bakery-lead.')
+`);
+    process.env.GLASS_FRAMEWORK_PATH = root; process.env.AIOS_BUS_DIR = path.join(root, 'inbox');
+    /* The real main module, with a stand-in for Electron, as the bus tests have. */
+    const mod = Module as unknown as { _load: (r: string, p: unknown, m: boolean) => unknown }, load = mod._load, any: unknown = new Proxy(() => undefined, { get: (_, k) => (k === 'getPath' ? () => root : k === 'isPackaged' ? false : any), apply: () => any });
+    mod._load = function (this: unknown, r, p, m) { return r === 'electron' ? any : load.call(this, r, p, m); };
+    let main: typeof import('../main/teamPlan');
+    try { main = require('../main/teamPlan'); } finally { mod._load = load; }
+    const { teamCheck, teamLaunch } = main;
+    const hash = '3f9a1c07be42';
+    assert.equal((await teamCheck('bakery'))?.plan, hash);
+    assert.deepEqual(await teamLaunch('bakery', hash), { ok: true, sessions: ['bakery-lead'] });
+    assert.equal(await teamCheck('linked'), null);
+    assert.deepEqual(await teamLaunch('linked', hash), { ok: false, why: '' });
+    assert.equal(fs.readFileSync(ran, 'utf8'), 'check bakery\nlaunch bakery\n', 'the script never ran on the link');
+  } finally {
+    if (was === undefined) delete process.env.GLASS_FRAMEWORK_PATH; else process.env.GLASS_FRAMEWORK_PATH = was;
+    if (wasBus === undefined) delete process.env.AIOS_BUS_DIR; else process.env.AIOS_BUS_DIR = wasBus;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
