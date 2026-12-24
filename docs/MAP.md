@@ -63,4 +63,4 @@ When you fix something, add a test that **fails before your fix and passes after
 - **Vault**: the operator's notes, inside the framework folder.
 - **Framework** or **canonical**: the [aios](https://github.com/The-AIOS/aios) repo. Glass (the VS Code extension) and the App are two **surfaces** over it.
 - **Bus** or **spawn inbox**: `~/.aios/spawn-inbox/`, where a session drops a request for the App to start, message or close another session.
-- **Board**: a sidebar card drawn from `~/.aios/boards/<name>/index.html`.
+- **Board**: a sidebar card drawn from `~/.aios/boards/<name>/index.html`. The primary session's own board is its avatar; until there is one, a placeholder card offers to make it (`avatarInvite`).

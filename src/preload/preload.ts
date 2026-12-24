@@ -197,6 +197,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   routineHealth: (): Promise<Array<{ name: string; status: string; state?: string; detail?: string; writtenAt?: number; validUntil?: number; why?: string }>> => ipcRenderer.invoke('health:routines'),
   // #91 — sidebar boards (~/.aios/boards/<name>/index.html), rendered through the aios-board: protocol
   listBoards: (): Promise<Array<{ name: string; title: string; url: string; mtimeMs: number; validForS: number; status: 'fresh' | 'stale'; configError?: string }>> => ipcRenderer.invoke('boards:list'),
+  // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
+  avatarInvite: (): Promise<string> => ipcRenderer.invoke('boards:avatarInvite'),
   // Connectors card: list / connect / disconnect / add one the framework does not bundle
   connectorsList: (): Promise<{ rows: ConnRow[]; foreign: { id: string }[]; other: { id: string; custom: boolean; tracked: boolean }[] }> => ipcRenderer.invoke('connectors:list'),
   connectorsConnect: (id: string, answers?: Record<string, string>): Promise<ConnResult> => ipcRenderer.invoke('connectors:connect', id, answers),
