@@ -1094,7 +1094,13 @@ setInterval(refreshSalutes, 60 * 1000);
    cover a window that is VISIBLE but unfocused, which is most of the time this app is open.
    The class is the whole mechanism; `animation-play-state: paused` in the stylesheet does the
    rest, and it covers animations we did not write. */
-const markFocus = () => document.body.classList.toggle('unfocused', !document.hasFocus());
+const markFocus = () => {
+  const away = !document.hasFocus();
+  document.body.classList.toggle('unfocused', away);
+  /* An entrance starts invisible, so one paused here would leave its row an empty box until the window is in front again
+     (#280). It is cut short instead: the row is simply there. */
+  if (away) for (const n of document.querySelectorAll('.is-new')) n.classList.remove('is-new');
+};
 window.addEventListener('focus', markFocus);
 window.addEventListener('blur', markFocus);
 document.addEventListener('visibilitychange', markFocus);
@@ -1112,7 +1118,7 @@ window.addEventListener('focus', () => void refreshConnectors());
    touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
    never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
 const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
-const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+const TRUST_TOAST_MS = 30000;   // at most: Claude Code's question can take a while to appear, and the notice goes once it is answered
 let openingProtected = false;
 async function openProtected() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
@@ -1124,8 +1130,18 @@ async function openProtected() {
     if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
-    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+    if (id != null && l.asksTrust) retireWhen(toast(t('protected.trust'), TRUST_TOAST_MS), () => trustAnswered(id));
   } finally { openingProtected = false; }
+}
+/* #431: has Claude Code's trust question in this tab been answered? Yes: the session starts on its first prompt at once, so
+   it reads as working. No: Claude Code ends, and the tab with it. A session that is only registered is not an answer: it can
+   be, with the question still open. */
+function trustAnswered(id) {
+  const p = panes.get(id);
+  if (!p || p.exited) return true;
+  const m = pulse.lastRunning || {};
+  const row = p.sessionId ? (m.alive || m.running || []).find((a) => a.id === p.sessionId) : null;
+  return !!row && /^(busy|shell)$/i.test(String(row.status || ''));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
@@ -2034,7 +2050,9 @@ function feedMark(node, coll, key) {
   if (FEED.seen.has(k)) return;
   FEED.seen.add(k);
   if (!FEED.primed.has(coll)) return;
-  node.classList.remove('is-new'); void node.offsetWidth; // retrigger on reused nodes (nudge)
+  node.classList.remove('is-new');
+  if (document.hidden || document.body.classList.contains('unfocused')) return;   // nobody is looking and the entrance could not run: just there (#280)
+  void node.offsetWidth; // retrigger on reused nodes (nudge)
   node.classList.add('is-new');
 }
 function feedPrime(...colls) { for (const c of colls) FEED.primed.add(c); }
@@ -8304,7 +8322,9 @@ async function maybeAskLid(st) {
   if (res && res.lid && res.lid.error && res.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + res.lid.error);
 }
 let caffTip = '';   // the hover text, kept outside paint so the tip element can read it any time
+let caffListener = null;   // the open Settings page's lid row, if there is one
 function paintCaffeine(st) {
+  if (caffListener) caffListener(st);
   caffState = st;
   if (!dragCaffeine) return;
   const on = !!(st && st.on);
@@ -14681,14 +14701,33 @@ function openSettingsTab() {
       lidSel.className = 'tinput';
       for (const [l, v] of [[t('caffeinate.lidOn'), 'always'], [t('caffeinate.lidPlugged'), 'plugged'], [t('caffeinate.lidOff'), 'off']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; lidSel.appendChild(o); }
       lidSel.value = 'off';   // painted from main's state below: a mode only shows once the helper is installed
-      row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
+      const lidRow = row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
       /* Remove undoes the install entirely (all three files) — offered whenever anything is
          installed, so trying the feature never leaves something behind the operator cannot see. */
       const lidRemove = el('button', 'vbtn', t('caffeinate.lidRemove'));
+      /* The setting is on and the helper cannot hold (#430): said here, with the way out, instead of an "on" that does
+         nothing. Repainted by every state main sends while this page is open, because a refusal arrives after the click. */
+      const lidProblem = el('div', 'thint lidproblem');
+      lidProblem.setAttribute('role', 'status');
+      const lidWhy = el('span', '');
+      const lidAgain = el('button', 'vbtn', t('caffeinate.lidAgain'));
+      lidProblem.append(lidWhy, lidAgain);
+      lidRow.querySelector('.tlabel').appendChild(lidProblem);
+      const lidOn = (l) => !!l && (l.installed || l.broken) && (l.mode === 'always' || l.mode === 'plugged');
+      const paintLidProblem = (st) => {
+        const l = st && st.lid;
+        const show = lidOn(l) && l.broken;
+        lidProblem.hidden = !show;
+        const why = show ? t('caffeinate.lidBroken') + (l.error && l.error !== 'cancelled' ? ` (${l.error})` : '') : '';
+        if (lidWhy.textContent !== why) lidWhy.textContent = why;
+      };
+      paintLidProblem(null);
+      caffListener = (st) => { if (lidRow.isConnected) paintLidProblem(st); };
       const paintLid = (st) => {
         const l = st && st.lid;
-        lidSel.value = l && l.installed && (l.mode === 'always' || l.mode === 'plugged') ? l.mode : 'off';   // no helper → no hold, whatever is stored
-        lidRemove.hidden = !(l && l.installed);
+        lidSel.value = lidOn(l) ? l.mode : 'off';   // no helper → no hold, whatever is stored
+        lidRemove.hidden = !(l && (l.installed || l.broken));
+        paintLidProblem(st);
       };
       lidSel.addEventListener('change', async () => {
         const want = lidSel.value;
@@ -14698,6 +14737,14 @@ function openSettingsTab() {
            and the reason is said, rather than showing "on" over a hold that cannot happen. */
         if (lidSel.value === want) toast(t('settings.saved'));
         else if (st && st.lid && st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
+      });
+      lidAgain.addEventListener('click', async () => {
+        lidAgain.disabled = true;
+        const st = await window.glassShell.caffeinateLid(lidSel.value, t('caffeinate.lidPrompt')).catch(() => null);
+        lidAgain.disabled = false;
+        if (!st) return;
+        paintLid(st); paintCaffeine(st);
+        if (st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
       });
       lidRemove.addEventListener('click', async () => {
         const st = await window.glassShell.caffeinateLidRemove(t('caffeinate.lidPromptRemove'));
@@ -17266,7 +17313,7 @@ function toast(text, ms = TOAST_MS) {
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
     existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
-    return;
+    return existing;
   }
   const t = document.createElement('div');
   t.className = 'toast';
@@ -17283,6 +17330,15 @@ function toast(text, ms = TOAST_MS) {
   }
   setTimeout(() => t.classList.add('show'), 10);
   t.dataset.timer = String(setTimeout(() => retire(t), ms));
+  return t;
+}
+/* Close a notice as soon as `done` says so; its own time stays the upper limit. Stops looking once the notice is gone. */
+function retireWhen(notice, done) {
+  const look = setInterval(() => {
+    if (notice.isConnected && !done()) return;
+    clearInterval(look);
+    retire(notice);
+  }, 500);
 }
 function retire(t) {
   if (!t) return;

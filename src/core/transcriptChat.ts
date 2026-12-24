@@ -20,9 +20,8 @@
  *    prompt) or as blocks: `tool_result` (the answer to a tool_use, `is_error` flags a failure) or
  *    `text` (a typed prompt with attachments, or the `[Request interrupted by user]` marker).
  *  - a message sent WHILE a turn runs, when Claude Code takes it in the middle of that turn, has no `user` line at all: it is
- *    an `attachment` of type `queued_command` (#428). The same type carries what nobody typed (a background task's
- *    notification, another agent's message), so only `commandMode: "prompt"` from the operator counts. Its `origin.kind` is
- *    `human`; older versions wrote no origin (seen in 2.1.144).
+ *    an `attachment` of type `queued_command` (#428). The same type carries what nobody typed; which one is the operator's
+ *    is decided by @the-aios/surface-core/midTurn, for this reader and for the bus.
  *  - `isMeta`, `isCompactSummary`, `isSidechain` and the `<system-reminder>` / `<local-command-*>` wrappers mark text
  *    the operator did not write and should not see as a bubble.
  *  - the end of a turn is written as `system` with subtype `turn_duration` (and usually a
@@ -32,6 +31,7 @@
  * tokens are only reported when the message really carried an input-side count.
  */
 
+import { midTurnMessage } from '@the-aios/surface-core/midTurn';
 import { summarizeTool } from './chatEvents';
 
 // ── the contract with the renderer ──────────────────────────────────────────
@@ -427,12 +427,10 @@ export function createTranscriptTracker(): TranscriptTracker {
 
   /** A message the operator sent during a turn, taken in before the turn ended (#428). Shown where Claude read it. */
   function onQueued(d: Obj, u: TranscriptUpdate): void {
-    const a = isObj(d.attachment) ? d.attachment : {};
-    if (a.type !== 'queued_command' || a.commandMode !== 'prompt' || a.isMeta === true || d.isMeta === true) return;
-    if (a.origin !== undefined && !(isObj(a.origin) && a.origin.kind === 'human')) return;
+    const message = midTurnMessage(d);   // whose message it is: one rule, shared with the bus
     const uuid = str(d.uuid);
-    if (!uuid) return;
-    const blocks = Array.isArray(a.prompt) ? a.prompt.filter(isObj) : [{ type: 'text', text: a.prompt }];
+    if (message === null || !uuid) return;
+    const blocks: Obj[] = typeof message === 'string' ? [{ type: 'text', text: message }] : message.filter(isObj);
     let raw = blocks.map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n');
     /* An image shows as "[Image #N]", the way a `user` line writes it. If only the picture's block is there, the mark is added. */
     const images = blocks.filter((b) => b.type === 'image').length;

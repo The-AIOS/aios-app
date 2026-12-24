@@ -1318,6 +1318,8 @@
   "caffeinate.lidOn": "Toujours : continuer à travailler écran rabattu",
   "caffeinate.lidRemove": "Retirer",
   "caffeinate.lidFailed": "Installation impossible :",
+  "caffeinate.lidBroken": "Cela ne fonctionne pas : l’utilitaire doit être réinstallé. D’ici là, rabattre l’écran peut mettre l’ordinateur en veille.",
+  "caffeinate.lidAgain": "Réinstaller",
   "caffeinate.lidPrompt": "AIOS souhaite installer un petit utilitaire pour que vos sessions continuent de travailler écran rabattu.",
   "caffeinate.lidAsk": "Continuer à travailler aussi écran rabattu ?\n\nTant que la tasse est active, rabattre l’écran ne mettra pas l’ordinateur en veille ; quand vos sessions se terminent, il se met en veille. Votre mot de passe vous est demandé une fois.\n\nOK = Oui, toujours · Annuler = Non. Dans les Réglages, vous pouvez plutôt choisir « Quand il est branché ».",
   "caffeinate.lidPromptRemove": "AIOS souhaite retirer son utilitaire écran rabattu.",
