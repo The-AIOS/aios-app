@@ -162,11 +162,13 @@ test('LIVE: a fake framework update asks the hold\'s question; after the App\'s 
   p.onData((d) => { out += d; });
   let exited = false;
   p.onExit(() => { exited = true; });
+  /* A busy computer starts zsh late: each step waits for what it needs to see, not for a fixed time. */
+  const until = async (seen: () => boolean) => { for (let i = 0; i < 200 && !seen(); i++) await new Promise((r) => setTimeout(r, 100)); };
   try {
-    await new Promise((r) => setTimeout(r, 400));
+    await until(() => /% *(\x1b\[[0-9;?]*[A-Za-z])*$/.test(out));   // zsh's prompt
     /* What the pane does with the intent: the command, once, and Enter. */
     p.write(updateFrameworkCommand('claude') + '\r');
-    for (let i = 0; i < 30 && !out.includes('Replace it? [y/N]'); i++) await new Promise((r) => setTimeout(r, 100));
+    await until(() => out.includes('Replace it? [y/N]'));
     assert.ok(out.includes('Replace it? [y/N]'), 'the hold asked its question');
     assert.deepEqual(fs.readFileSync(started, 'utf8').trim().split('\n'), ['--name', 'update', '/aios:update'], 'a named session whose first prompt is the command');
     await new Promise((r) => setTimeout(r, 1500));
@@ -174,7 +176,7 @@ test('LIVE: a fake framework update asks the hold\'s question; after the App\'s 
     assert.equal(exited, false, 'and the session is still there for the operator');
     /* Control: a path that typed anything after the command would have answered it. */
     p.write('y\r');
-    for (let i = 0; i < 20 && !fs.existsSync(answered); i++) await new Promise((r) => setTimeout(r, 100));
+    await until(() => fs.existsSync(answered) && fs.readFileSync(answered, 'utf8') !== '');
     assert.equal(fs.readFileSync(answered, 'utf8'), 'y', 'control: one typed key answers the hold');
   } finally { p.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
