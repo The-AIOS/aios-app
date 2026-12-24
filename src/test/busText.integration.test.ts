@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { taskFileInstruction } from '../core/commandBus';
 
 type Body = Record<string, unknown>;
 interface Case { id: string; body: Body; refused: boolean | string; live?: boolean; closed?: boolean; old?: boolean }
@@ -158,8 +159,11 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
      from 5 January 2027 a line telling it that it has an advisor would be wrong for most people. */
   const advised = typed.get('ok-spawn-advisor') ?? '';
   assert.match(advised, /--settings/, 'the advisor still goes to Claude');
-  const taskFile = /Read (.+?) and follow the full instructions/.exec(advised)?.[1];   // always a file on Windows
-  assert.equal(taskFile ? fs.readFileSync(taskFile, 'utf8').trim() : /'sweep the notes'/.exec(advised)?.[0].slice(1, -1), 'sweep the notes');
+  /* On Windows every task goes through a file, and the line names it (taskFileInstruction): a spawn's words, not a send's. */
+  const [before, after] = taskFileInstruction('\n').split('\n');
+  const at = advised.indexOf(before), end = advised.indexOf(after, at);
+  const task = at >= 0 && end > at ? fs.readFileSync(advised.slice(at + before.length, end), 'utf8').trim() : /'(sweep the notes)'/.exec(advised)?.[1];
+  assert.equal(task, 'sweep the notes', `the line was: ${advised}`);
 
   for (const t of intervals) clearInterval(t);
   for (const w of watchers) w.close();
