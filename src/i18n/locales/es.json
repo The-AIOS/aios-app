@@ -1808,6 +1808,7 @@
   "protected.open": "Abrir una sesión protegida",
   "protected.openTip": "Para algo en lo que no confías: ahí los comandos no tienen internet y tus conexiones están apagadas. Tus otras sesiones siguen igual",
   "protected.trust": "Claude Code pregunta una sola vez si confías en esta carpeta. Es la que tu AIOS creó para las sesiones protegidas, así que elige Yes.",
+  "trust.waiting": "«{name}» todavía no ha empezado: Claude Code pregunta si confías en la carpeta de su tarea. Responde en esa pestaña: AIOS te deja a ti esa decisión. Para que no vuelva a preguntar, ejecuta «{command}» en una terminal, elige Yes y escribe /exit.",
   "protected.failed": "No se pudo preparar la protección, así que no se abrió ninguna sesión. Revisa que tu AIOS esté actualizado e inténtalo de nuevo.",
   "protected.failedWhy": "No se pudo preparar la protección, así que no se abrió ninguna sesión. {why}",
   "protected.failedReopen": "Esta sesión estaba protegida y no se pudo volver a preparar la protección, así que sigue cerrada.",

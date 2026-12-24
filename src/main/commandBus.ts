@@ -724,16 +724,15 @@ function markUndelivered(fromPath: string, req: BusRequest | null, reason: strin
  * #182: a session the bus opened is waiting on Claude Code's folder-trust question. The request
  * was already claimed and logged as delivered, so without this the sender sees a success while
  * nothing runs. Leave a dead letter naming why (`/today` and `/close-day` surface them); the App
- * never answers the question itself. Returns the reason, for the operator's notice.
+ * never answers the question itself.
  */
-export function reportTrustBlocked(name: string): string {
+export function reportTrustBlocked(name: string): void {
   const reason = trustBlockedReason(name);
   const dest = trustLetterPath(name);
   try {
     fs.writeFileSync(dest, JSON.stringify({ name, _undelivered: { reason, at: Date.now(), surface: MY_SURFACE } }, null, 2) + '\n');
   } catch { /* the log line below still records it */ }
   log(`TRUST QUESTION — '${name}' is waiting on Claude Code's folder-trust question and has not started: ${path.basename(dest)}`);
-  return reason;
 }
 function trustLetterPath(name: string): string {
   return path.join(inboxDir(), `${String(name || 'session').replace(/[^A-Za-z0-9._-]/g, '-')}-trust-question.json${UNDELIVERED_SUFFIX}`);

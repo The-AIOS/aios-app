@@ -1808,6 +1808,7 @@
   "protected.open": "Ouvrir une session protégée",
   "protected.openTip": "Pour ce qui ne vous inspire pas confiance : là, les commandes n’ont pas accès à internet et vos connecteurs sont coupés. Vos autres sessions ne changent pas",
   "protected.trust": "Claude Code demande une seule fois si vous faites confiance à ce dossier. C’est celui que votre AIOS a créé pour les sessions protégées : choisissez Yes.",
+  "trust.waiting": "« {name} » n’a pas encore démarré : Claude Code demande si vous faites confiance au dossier de sa tâche. Répondez dans cet onglet : AIOS vous laisse cette décision. Pour qu’il ne le demande plus, exécutez « {command} » dans un terminal, choisissez Yes, puis tapez /exit.",
   "protected.failed": "La protection n’a pas pu être mise en place, aucune session n’a donc été ouverte. Vérifiez que votre AIOS est à jour, puis réessayez.",
   "protected.failedWhy": "La protection n’a pas pu être mise en place, aucune session n’a donc été ouverte. {why}",
   "protected.failedReopen": "Cette session était protégée et la protection n’a pas pu être remise en place, elle reste donc fermée.",
