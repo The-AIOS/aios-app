@@ -9482,7 +9482,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, Edit defenses)
+    for (const [n, glyph] of [[1, 'users'], [2, 'robot'], [3, 'sparkles'], [4, 'inbox'], [5, 'chat'], [6, 'layout'], [7, 'wrench']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.22.0: teams that report, tasks agents can handle, a face and a card of your own, a message waits for unsent text, Chat view with one-tap answers and a plain style, back where you were, repairs)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9575,7 +9575,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0', '0.22.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {

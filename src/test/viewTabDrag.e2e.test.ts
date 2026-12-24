@@ -81,6 +81,10 @@ test('after a tab is dragged, typing reaches a session: the dropped tab, or the 
     const order = (): Promise<(number | string)[]> => page.eval(`tabOrder[zoneOf(panes.get(${uno}))].filter((id) => ${JSON.stringify([...ids, later])}.includes(id))`);
     const inFront = async (id: number): Promise<void> => { await page.eval(`setActive(${id}); 0`); assert.equal(await front(), id); };
 
+    /* Each tab gets its status dot a second or two after it opens, and grows by it: in the middle of a drag that would move the
+       tab the drop is aimed at. */
+    await waitFor('the status dot of each tab', () => page.eval<boolean>(`${JSON.stringify(ids)}.every((id) => panes.get(id).tab.querySelector('.tdot').offsetWidth > 0)`), 15_000);
+
     await inFront(tres);
     assert.deepEqual(await reaches(page, ids, 'antes'), [tres], 'before any drag');
 
