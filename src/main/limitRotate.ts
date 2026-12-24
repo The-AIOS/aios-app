@@ -23,6 +23,9 @@ const TICK_MS = 15_000;
 /** A stop the rule kept (cooldown, pause, no account yet) is asked again this often while the session stays stopped. */
 const ASK_AGAIN_MS = 5 * 60_000;
 const MAX_READ = 8 * 1024 * 1024;
+/** The scan knows a prompt as "moved on" only after a limit in the same text. A stop is usually read before the prompt that
+ *  follows it, so this stands in front of what a stopped session appends. */
+const A_STOP = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: { content: "You've hit your 5-hour limit" } });
 
 const offsets = new Map<string, number>();
 const stopped = new Map<string, Stopped & { name: string; askedAt: number; told: boolean }>();
@@ -99,7 +102,7 @@ export async function tick(): Promise<void> {
     if (!text) continue;
     const s = scanAppended(text);
     if (s.stopped) stopped.set(id, { hit: s.stopped, account: current, at: now, name: names.get(id) || '', askedAt: 0, told: false });
-    else if (s.movedOn) stopped.delete(id);
+    else if (s.movedOn || (stopped.has(id) && scanAppended(`${A_STOP}\n${text}`).movedOn)) stopped.delete(id);
   }
   for (const id of [...stopped.keys()]) if (!ids.has(id)) stopped.delete(id);   // the session ended
   for (const id of [...offsets.keys()]) if (!ids.has(id)) offsets.delete(id);
