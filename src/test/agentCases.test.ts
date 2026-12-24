@@ -229,11 +229,11 @@ for (const [what, mode, live, choice, open, want, did] of [
 /* ── #221: the card ───── */
 const pageFn = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\\(`, 'm').exec(app); assert.ok(m, n); return app.slice(m.index, app.indexOf('\n}\n', m.index) + 3); };
 interface Line { task: string; agent?: string; command?: string; url?: string; raw: string }
-function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean } = {}) {
+function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean; handoff?: boolean } = {}) {
   const note = [...open], did: string[] = [], toasts: string[] = [], tabs: string[] = [];
   const run = new Function('window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf',
     ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions'].map(pageFn).join('') + 'return runSuggestions;')(
-    { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => p, askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
+    { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => (over.handoff === false ? { error: 'no room' } : p), askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
       aiosStampSuggestion: async (raw: string) => { if (over.stamps === false) return false; const i = note.findIndex((x) => x.raw === raw); if (i >= 0) note.splice(i, 1); did.push('stamped ' + raw); return i >= 0; } } },
     (x: string) => toasts.push(x), (k: string, v?: { task: string; why?: string }) => (v ? [k, v.task, v.why].filter(Boolean).join(' | ') : k), {}, () => { /* */ }, new Set(), async () => over.ready !== false, async () => true,
     (x: string) => /\x07/.test(x), () => tabs, async (o: { name: string; cmd: string; background: boolean }) => { const ok = over.starts ? over.starts(o.name) : true; if (ok instanceof Error) throw ok; if (!ok) return null; tabs.push(o.name); did.push(`${o.name}${o.background ? ' (behind)' : ''}: ${o.cmd}`); return tabs.length; },
@@ -267,6 +267,9 @@ test('one that does not start is not marked and says why; the others still start
   const odd = card([{ ...DECK, task: 'x\x07' }]);
   await odd.run([...odd.note]);
   assert.deepEqual([odd.note.length, odd.did], [1, []]);
+  const kept = card([DECK], { handoff: false });
+  await kept.run([...kept.note]);
+  assert.deepEqual([kept.note.length, kept.did, kept.toasts.length], [1, [], 1], 'a task that could not be handed over starts nothing');
 });
 
 test('a line that started and could not be marked never starts again; one finished meanwhile does not start', async () => {
