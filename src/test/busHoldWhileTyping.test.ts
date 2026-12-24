@@ -3,12 +3,13 @@
  * "sessions jump in" while he types). The pane reports its operator's keystrokes (renderer
  * noteOperatorKeys, lifted from the source here); the bus holds while operatorComposing says so,
  * inside its own readiness checks and budgets (source invariant below).
+ * #433: and it waits for as long as the box holds text that was not sent.
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as vm from 'node:vm';
-import { operatorComposing, COMPOSE_QUIET_MS, COMPOSE_STALE_MS } from '@the-aios/surface-core/sendGuards';
+import { operatorComposing, mustWaitForBox, COMPOSE_QUIET_MS, COMPOSE_STALE_MS, type PromptBox } from '@the-aios/surface-core/sendGuards';
 
 const app = fs.readFileSync('renderer/app.js', 'utf8');
 const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
@@ -53,24 +54,16 @@ test('text after the last Enter in one chunk is a new draft', () => {
   note(p, 'sent\rnext'); assert.equal(p.composing, true);
 });
 
-test('the bus holds while composing or within the quiet window, and not otherwise', () => {
+test('is anybody typing now (an `open` asks): while composing or within the quiet window, and not otherwise', () => {
   assert.equal(operatorComposing(undefined, 0), false);
   assert.equal(operatorComposing({ composing: true, at: 0 }, 2 * 60_000), true, "a draft paused 2 min still holds (the 3-min cutoff is pinned below)");
   assert.equal(operatorComposing({ composing: false, at: 0 }, COMPOSE_QUIET_MS - 1), true);
   assert.equal(operatorComposing({ composing: false, at: 0 }, COMPOSE_QUIET_MS), false);
 });
 
-test('the hold sits in the bus loop, before every type, and gives up under the hold budget', () => {
-  const at = bus.indexOf('if (operatorComposing(composing.get(sessionKey(req.name)), Date.now(), composeStaleMs(stash)))');
-  assert.ok(at > 0, 'runSend checks composing');
-  assert.ok(at < bus.indexOf("emit(win(), 'sendByName'"), 'before it types');
-  assert.match(bus.slice(at, at + 600), /MAX_HOLD_MS[\s\S]*markUndelivered/);
-  assert.doesNotMatch(app, /holdBusSend/, 'the renderer never types a held message on its own');
-});
-
 test('the pane re-checks with no gap and the bus keeps the request without spending an attempt', () => {
   const send = /case 'sendByName': \{[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
-  assert.ok(send.indexOf('BUS_DEFERRED_TYPING') > 0 && send.indexOf('BUS_DEFERRED_TYPING') < send.indexOf('submitToPty'));
+  assert.ok(send.indexOf('BUS_DEFERRED_TYPING') > 0 && send.lastIndexOf('BUS_DEFERRED_TYPING') < send.indexOf('submitToPty'));
   const r = /const BUS_DEFERRED_TYPING = '([^']+)'/.exec(app)?.[1];
   const m = /const DEFERRED_TYPING = '([^']+)'/.exec(bus)?.[1];
   assert.ok(r && r === m, 'renderer and bus agree on the deferred reason');
@@ -84,24 +77,6 @@ test('a dropped path counts as a draft', () => {
   assert.match(app, /function dropPathsInto\(id, p, paths\) \{[\s\S]{0,300}noteOperatorKeys\(p, 'drop'\);[^\n]*\n\s*const text = [\s\S]{0,600}p\.term\.paste\(text\)/, 'the terminal side still marks a draft, then pastes (#292)');
 });
 
-test('a deferral is a timed hold: it never latches a draft the pane did not report', () => {
-  const branch = bus.slice(bus.indexOf('sendResult.reason === DEFERRED_TYPING'), bus.indexOf('if (releaseForSibling'));
-  assert.match(branch, /composing: !!prev && prev\.composing, at: prev && prev\.composing \? prev\.at : Date\.now\(\)/);
-  assert.doesNotMatch(branch, /composing: true/);
-});
-
-test('a deferral never restarts a reported draft\'s clock — the hold is 3 min, not 6 (0.13.0 round)', () => {
-  const branch = bus.slice(bus.indexOf('sendResult.reason === DEFERRED_TYPING'), bus.indexOf('if (releaseForSibling'));
-  assert.doesNotMatch(branch, /prev\.composing, at: Date\.now\(\) \}/);
-});
-
-test('a stale draft is stashed (Ctrl+S) before the message is typed, never glued to it (0.13.0 round)', () => {
-  const send = /case 'sendByName': \{[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
-  const stash = send.indexOf("if (p.composing && m.stash) { window.glassShell.ptyWrite(hit[0], '\\x13');");
-  assert.ok(stash > 0, 'the stash is sent when the pane holds a draft');
-  assert.ok(stash > send.indexOf('BUS_DEFERRED_TYPING') && stash < send.indexOf('submitToPty'), 'after the hold, before the type');
-});
-
 test('ESC-Enter (a new line inside the draft) does not end it', () => {
   const { note } = keys(); const p: Record<string, unknown> = { name: 'a' };
   note(p, 'line one'); note(p, '\x1b\r'); assert.equal(p.composing, true);
@@ -111,10 +86,6 @@ test('a draft report goes stale; an ended pane clears its draft', () => {
   assert.equal(operatorComposing({ composing: true, at: 0 }, COMPOSE_STALE_MS - 1), true);
   assert.equal(operatorComposing({ composing: true, at: 0 }, COMPOSE_STALE_MS), false);
   assert.match(app, /p\.exited = true; if \(p\.composing && p\.name\) \{ p\.composing = false; window\.glassShell\.busComposing\(p\.name, false\); \}/);
-});
-
-test('an earlier copy that landed is found before any draft hold or its timeout', () => {
-  assert.ok(bus.indexOf('landedBeforeRetype(!!firstTypedAt') < bus.indexOf('if (operatorComposing(composing.get'));
 });
 
 test('terminal replies (focus, cursor position, device attributes, mouse) never make a draft', () => {
@@ -127,35 +98,112 @@ test('terminal replies (focus, cursor position, device attributes, mouse) never 
   note(p, 'x'); assert.equal(p.composing, true);
 });
 
-test('an abandoned draft stops holding after 3 min — in the pane AND the bus, the same limit', async () => {
-  /* A lone Esc, Shift-Tab or digit leaves "composing" set with no Enter to clear it. Unbounded, that
-     held the session's messages up to the queue's 24 h ceiling with no log line (0.13.0 review). */
-  const fs = await import('fs');
-  const app = fs.readFileSync('renderer/app.js', 'utf8');
-  assert.equal(COMPOSE_STALE_MS, 3 * 60 * 1000);
-  assert.match(app, /const BUS_COMPOSE_STALE_MS = 3 \* 60 \* 1000;/);
-  assert.match(app, /const staleMs = Number\(m\.staleMs\) > 0 \? Number\(m\.staleMs\) : BUS_COMPOSE_STALE_MS;/, 'the pane falls back to 3 min');
-  /* Moved with #278: the check is typingNow(), asked before the process read and again after it. */
-  assert.match(app, /const typingNow = \(\) => \{ const sinceKey = Date\.now\(\) - \(p\.lastKeyAt \|\| 0\); return \(p\.composing && sinceKey < staleMs\) \|\| sinceKey < 8000; \};/, 'the pane honours the limit the bus sends');
-  assert.equal(operatorComposing({ composing: true, at: 0 }, 3 * 60 * 1000 + 1), false, 'past 3 min with no key, the bus may type');
-  const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
-  assert.match(bus, /if \(!heldForDraft\) \{ heldForDraft = true; log\(/, 'a draft hold is logged once per request');
+/* ── #433: a message waits until the box is empty ───────────────────────── */
+const grabFn = (name: string): string => { const i = app.indexOf('function ' + name + '('); assert.ok(i > 0, name); return app.slice(i, app.indexOf('\n}\n', i) + 3); };
+const NOW = 10_000_000;
+
+test('#433: the page and the shared rule decide the same, for every state of the box and the keys', () => {
+  for (const box of ['empty', 'text', 'unknown'] as PromptBox[]) for (const keys of [true, false]) for (const since of [0, 7_999, 8_000, 11_000, 181_000, 23 * 3_600_000]) {
+    const page = new Function('Date', 'promptBoxState', grabFn('busMustWait') + 'return busMustWait;')({ now: () => NOW }, () => box) as (p: object) => boolean;
+    assert.equal(page({ composing: keys, lastKeyAt: NOW - since }), mustWaitForBox({ box, keysSinceSend: keys, sinceKeyMs: since }), `${box} keys=${keys} ${since} ms`);
+  }
 });
 
-test('with the prompt stash the draft limit is 10 s; without it (or no version) 3 min and no Ctrl+S', async () => {
-  const g = await import('@the-aios/surface-core/sendGuards');
-  assert.equal(g.hasPromptStash('2.1.312'), true);
-  assert.equal(g.hasPromptStash('2.1.69'), true);
-  assert.equal(g.hasPromptStash('2.1.68'), false);
-  assert.equal(g.hasPromptStash('2.0.99'), false);
-  assert.equal(g.hasPromptStash('3.0.0'), true);
-  assert.equal(g.hasPromptStash(undefined), false);
-  assert.equal(g.hasPromptStash('garbage'), false);
-  assert.equal(g.composeStaleMs(true), 10_000);
-  assert.equal(g.composeStaleMs(false), 3 * 60 * 1000);
-  assert.equal(g.operatorComposing({ composing: true, at: 0 }, 9_999, g.composeStaleMs(true)), true, 'still writing at 9.9 s');
-  assert.equal(g.operatorComposing({ composing: true, at: 0 }, 10_000, g.composeStaleMs(true)), false, 'set aside at 10 s');
-  assert.equal(g.operatorComposing({ composing: true, at: 0 }, 10_000), true, 'the default is still 3 min');
-  assert.match(bus, /const stash = hasPromptStash\(target\?\.version\);/);
-  assert.match(bus, /emit\(win\(\), 'sendByName', \{ name: req\.name, text: deliverText, stash, staleMs: composeStaleMs\(stash\) \}\);/);
+/** A pane whose screen shows Claude Code's box with these rows; `dim` rows are greyed; `caret` is [row in the box, column]. */
+function paneWith(rows: string[], o: { dim?: boolean; caret?: [number, number]; composing?: boolean; since?: number; caretMoved?: boolean; box?: boolean } = {}) {
+  const rule = '─'.repeat(60);
+  const screen = o.box === false ? ['⏺ ok', '', ...rows, ''] : ['⏺ ok', '', rule, ...rows, rule, '  ⏵⏵ auto mode on'];
+  const caret = o.caret ?? [rows.length - 1, rows[rows.length - 1].length];
+  return { name: 'worker', kind: 'term', isSession: true, exited: false, composing: !!o.composing, lastKeyAt: NOW - (o.since ?? 3_600_000), caretMoved: !!o.caretMoved,
+    term: { rows: 40, buffer: { active: { length: screen.length, baseY: 0, cursorY: 3 + caret[0], cursorX: caret[1],
+      getLine: (y: number) => (screen[y] === undefined ? undefined : { length: screen[y].length, translateToString: () => screen[y],
+        getCell: (x: number, c: { ch: string; dim: boolean }) => { c.ch = screen[y][x] || ''; c.dim = !!o.dim && x > 1; } }),
+      getNullCell: () => ({ ch: '', dim: false, getChars() { return this.ch; }, isDim() { return this.dim; } }) } } } };
+}
+type Pane = ReturnType<typeof paneWith> & { busTyped?: string };
+
+/** Run the page's real `case 'sendByName'` on that pane. Timers do not run on their own: `timers` holds what submitToPty set. */
+function send(p: Pane, m: Record<string, unknown> = {}) {
+  const body = /    case 'sendByName': \{[\s\S]*?\n    \}\n/.exec(app)?.[0];
+  const wrote: string[] = [], said: Array<[boolean, string]> = [], timers: Array<() => void> = [];
+  const glassShell = { ptyWrite: (_id: number, t: string) => { wrote.push(t); }, busSendResult: (_n: string, ok: boolean, why: string) => { said.push([ok, why]); },
+    ptyBusy: async () => ({ 7: { shell: 1, child: 2 } }), busComposing: () => { /* */ } };
+  const look = app.slice(app.indexOf('const chatSkinLookBack'), app.indexOf('\n', app.indexOf('const chatSkinLookBack')) + 1);
+  const src = ["const BUS_COMPOSE_STALE_MS = 180000; const BUS_DEFERRED_TYPING = 'deferred'; const BUS_FOCUS = 'background';",
+    'const ambiguous = () => false, byName = () => [7, panes.get(7)], setActive = () => {}, markActivity = () => {};', look,
+    ...['chatSkinCaretAtStart', 'promptBoxState', 'chatSkinPromptDraft', 'busMustWait', 'busTextWaiting', 'submitToPty'].map(grabFn),
+    'return async (m) => { switch (m.type) {', body, '} };'].join('\n');
+  const go = new Function('panes', 'window', 'Date', 'setTimeout', src)(new Map([[7, p]]), { glassShell }, { now: () => NOW }, (f: () => void) => { timers.push(f); }) as (m: object) => Promise<void>;
+  return go({ type: 'sendByName', name: 'worker', text: 'run the brief', ...m }).then(() => ({ wrote, said, timers }));
+}
+
+test('#433: text that was not sent is left as it is and nothing is typed, however old it is', async () => {
+  const tall = ['❯ line 0', ...Array.from({ length: 24 }, (_, i) => `  line ${i + 1}`)];
+  const held: Record<string, Pane> = {
+    'half a prompt': paneWith(['❯ half a prom'], { composing: true }),
+    'the same, a day old': paneWith(['❯ half a prom'], { composing: true, since: 23 * 3_600_000 }),
+    'text no key typed (Claude Code put it back)': paneWith(['❯ put back']),
+    'a box taller than twelve rows': paneWith(tall),
+    'shell mode': paneWith(['! ls']),
+    'the caret moved to its start': paneWith(['❯ half a prom'], { caret: [0, 2], caretMoved: true }),
+    'no box on screen, keys since the last Enter': paneWith(['half'], { box: false, composing: true }),
+    'a key a moment ago': paneWith(['❯ '], { since: 2_000 }),
+  };
+  for (const [what, p] of Object.entries(held)) for (const m of [{}, { look: true }]) {
+    const r = await send(p, m);
+    assert.deepEqual(r.wrote, [], what);
+    assert.deepEqual(r.said, [[false, 'deferred']], what);
+  }
+});
+
+test('#433: an empty box takes the message, and Claude Code\'s grey suggestion is not text', async () => {
+  const goes: Record<string, () => Pane> = {
+    'an empty box': () => paneWith(['❯ ']),
+    'an empty box after a lone Esc': () => paneWith(['❯ '], { composing: true, since: 9_000 }),
+    'a grey suggestion': () => paneWith(['❯ run the tests'], { dim: true, caret: [0, 2] }),
+    'a suggestion that is not grey': () => paneWith(['❯ run the tests'], { caret: [0, 2] }),
+    'no box on screen, no key since the last Enter': () => paneWith(['x'], { box: false }),
+  };
+  for (const [what, make] of Object.entries(goes)) {
+    const asked = await send(make(), { look: true });
+    assert.deepEqual([asked.wrote, asked.said], [[], [[true, '']]], what + ': the question types nothing');
+    const p = make();
+    const r = await send(p);
+    assert.deepEqual([r.wrote, r.said], [['run the brief'], [[true, '']]], what);
+    r.timers[0]();
+    assert.deepEqual(r.wrote, ['run the brief', '\r'], what);
+    assert.deepEqual([p.composing, p.caretMoved], [false, false], what + ': the keys before it are over');
+  }
+});
+
+test('#433: a message whose Enter was lost gets its Enter, never a second copy, and is never taken for the operator\'s text', async () => {
+  const p = paneWith(['❯ [queued 3 min ago by lead] run', '  the brief']) as Pane;
+  p.busTyped = '[queued3minagobylead]runthebrief';
+  assert.deepEqual((await send(p, { again: true, text: '[queued 4 min ago by lead] run the brief' })).wrote, ['\r']);
+  assert.deepEqual((await send(p)).said, [[false, 'deferred']], 'another message waits');
+  p.lastKeyAt = NOW - 2_000;
+  assert.deepEqual((await send(p, { again: true })).wrote, [], 'not while the operator is at the keys');
+  const edited = paneWith(['❯ run the brief please']) as Pane; edited.busTyped = 'runthebrief';
+  assert.deepEqual((await send(edited, { again: true })).wrote, [], 'nor once the text was changed');
+  const fresh = paneWith(['❯ ']) as Pane;
+  const r = await send(fresh);
+  r.timers[1]();
+  assert.deepEqual(r.wrote, ['run the brief'], 'the box is empty: the Enter arrived, no second one');
+});
+
+test('#433: the bus asks first, holds with the reason, and gives up only at the queue\'s 24 hours', () => {
+  const ask = bus.indexOf('if (await boxHoldsText(win, req.name, attempts > 0)) {');
+  const type = bus.indexOf("emit(win(), 'sendByName', { name: req.name, text: deliverText, again: attempts > 1 });");
+  assert.ok(ask > 0 && ask < type, 'asked before it is typed');
+  assert.ok(bus.indexOf('landedBeforeRetype(!!firstTypedAt') < ask, 'an earlier copy that landed is found first');
+  const held = bus.slice(ask, type);
+  assert.match(bus, /emit\(win\(\), 'askByName', \{ name, look: true, again \}\);/);
+  assert.match(app, /case 'askByName':[^\n]*\n    case 'sendByName': \{/, 'the page answers it with the same checks');
+  assert.match(held, /heldMs >= \(firstTypedAt \? MAX_HOLD_MS : TIMINGS\.QUEUE_CEILING_MS\)\) \{\s*markUndelivered\(heldPath, req, `the input box of/);
+  assert.match(held, /noteHold\('draft', holdText\('draft', req\.name\)\)/);
+  assert.ok(held.indexOf('continue;') < held.indexOf('attempts++'), 'waiting costs no attempt');
+  assert.ok(held.indexOf('continue;') < held.indexOf('recordTyped('), 'and records nothing as typed');
+  assert.match(held, /if \(!heldForDraft\) \{ heldForDraft = true; log\(/, 'logged once per request');
+  const send = /case 'sendByName': \{[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
+  assert.doesNotMatch(send, /\\x13/, 'the text is never moved out of the way');
 });

@@ -133,7 +133,7 @@ export function holdText(why: HoldWhy, name: string, detail = '', status = ''): 
     case 'status': return `${detail}${status.trim().toLowerCase() === 'waiting' ? ' (a dialog or a prompt is open in it, and someone has to answer it at that terminal)' : ''}; this message waits until it can be typed (up to 24 h).`;
     case 'queue': return `behind an older message to '${name}' (${detail}); messages to one session go out oldest first.`;
     case 'subagents': return `'${name}' has background subagents running; this message waits for them up to ${cap}, then is dead-lettered.`;
-    case 'draft': return `the operator is writing in '${name}'; this message waits until that draft is sent.`;
+    case 'draft': return `the input box of '${name}' holds text that was not sent; this message waits until the box is empty (up to 24 h).`;
   }
 }
 
