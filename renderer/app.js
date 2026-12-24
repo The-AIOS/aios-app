@@ -1094,7 +1094,13 @@ setInterval(refreshSalutes, 60 * 1000);
    cover a window that is VISIBLE but unfocused, which is most of the time this app is open.
    The class is the whole mechanism; `animation-play-state: paused` in the stylesheet does the
    rest, and it covers animations we did not write. */
-const markFocus = () => document.body.classList.toggle('unfocused', !document.hasFocus());
+const markFocus = () => {
+  const away = !document.hasFocus();
+  document.body.classList.toggle('unfocused', away);
+  /* An entrance starts invisible, so one paused here would leave its row an empty box until the window is in front again
+     (#280). It is cut short instead: the row is simply there. */
+  if (away) for (const n of document.querySelectorAll('.is-new')) n.classList.remove('is-new');
+};
 window.addEventListener('focus', markFocus);
 window.addEventListener('blur', markFocus);
 document.addEventListener('visibilitychange', markFocus);
@@ -1112,7 +1118,7 @@ window.addEventListener('focus', () => void refreshConnectors());
    touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
    never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
 const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
-const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+const TRUST_TOAST_MS = 30000;   // at most: Claude Code's question can take a while to appear, and the notice goes once it is answered
 let openingProtected = false;
 async function openProtected() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
@@ -1124,8 +1130,18 @@ async function openProtected() {
     if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
-    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+    if (id != null && l.asksTrust) retireWhen(toast(t('protected.trust'), TRUST_TOAST_MS), () => trustAnswered(id));
   } finally { openingProtected = false; }
+}
+/* #431: has Claude Code's trust question in this tab been answered? Yes: the session starts on its first prompt at once, so
+   it reads as working. No: Claude Code ends, and the tab with it. A session that is only registered is not an answer: it can
+   be, with the question still open. */
+function trustAnswered(id) {
+  const p = panes.get(id);
+  if (!p || p.exited) return true;
+  const m = pulse.lastRunning || {};
+  const row = p.sessionId ? (m.alive || m.running || []).find((a) => a.id === p.sessionId) : null;
+  return !!row && /^(busy|shell)$/i.test(String(row.status || ''));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
@@ -2034,7 +2050,9 @@ function feedMark(node, coll, key) {
   if (FEED.seen.has(k)) return;
   FEED.seen.add(k);
   if (!FEED.primed.has(coll)) return;
-  node.classList.remove('is-new'); void node.offsetWidth; // retrigger on reused nodes (nudge)
+  node.classList.remove('is-new');
+  if (document.hidden || document.body.classList.contains('unfocused')) return;   // nobody is looking and the entrance could not run: just there (#280)
+  void node.offsetWidth; // retrigger on reused nodes (nudge)
   node.classList.add('is-new');
 }
 function feedPrime(...colls) { for (const c of colls) FEED.primed.add(c); }
@@ -8085,7 +8103,7 @@ window.glassShell.onFileChanged?.((m) => {
 /* The framework or vault just appeared (or moved). The tree was built when neither existed, so it
    is not stale — it is empty, next to a vault full of files. Rebuild it rather than waiting for a
    file event inside roots we were never watching. */
-window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); });
+window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); window.dispatchEvent(new Event('aios-roots')); });
 /* Claude's own config changed — from an inline `/config`, another session, or a hand edit. Repaint
    an OPEN Settings tab so the mirror is current without the operator reopening it. Only repaints
    what is on screen: a hidden tab rebuilds when it is shown, which is the same deferral the
@@ -8320,7 +8338,9 @@ async function maybeAskLid(st) {
   if (res && res.lid && res.lid.error && res.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + res.lid.error);
 }
 let caffTip = '';   // the hover text, kept outside paint so the tip element can read it any time
+let caffListener = null;   // the open Settings page's lid row, if there is one
 function paintCaffeine(st) {
+  if (caffListener) caffListener(st);
   caffState = st;
   if (!dragCaffeine) return;
   const on = !!(st && st.on);
@@ -14483,6 +14503,23 @@ function settingsClaudeLanguageRow(wrap) {
   void window.glassShell.claudeLanguage().then(paint).catch(() => paint(null));
 }
 
+/* Settings, at the row that says where the AIOS folder is. The row sits in the folded Advanced part, so it is unfolded for
+   this visit; the operator's own choice of fold is not changed. */
+let vaultSettingWanted = false;
+async function openVaultSetting() {
+  const settings = () => [...panes.values()].find((p) => p.path === '::settings');
+  vaultSettingWanted = true;
+  try {
+    const was = settings();
+    openSettingsTab();
+    if (was && was.rebuild) await was.rebuild();
+    for (let i = 0; i < 60; i++) {
+      const row = settings()?.el.querySelector('.setvault');
+      if (row) { row.scrollIntoView({ block: 'center' }); row.focus(); return; }
+      await new Promise((r) => setTimeout(r, 50));   // the page is built in steps
+    }
+  } finally { vaultSettingWanted = false; }
+}
 function openSettingsTab() {
   openToolTab('::settings', t('settings.title'), async (body) => {
     const wrap = document.createElement('div');
@@ -14680,14 +14717,33 @@ function openSettingsTab() {
       lidSel.className = 'tinput';
       for (const [l, v] of [[t('caffeinate.lidOn'), 'always'], [t('caffeinate.lidPlugged'), 'plugged'], [t('caffeinate.lidOff'), 'off']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; lidSel.appendChild(o); }
       lidSel.value = 'off';   // painted from main's state below: a mode only shows once the helper is installed
-      row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
+      const lidRow = row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
       /* Remove undoes the install entirely (all three files) — offered whenever anything is
          installed, so trying the feature never leaves something behind the operator cannot see. */
       const lidRemove = el('button', 'vbtn', t('caffeinate.lidRemove'));
+      /* The setting is on and the helper cannot hold (#430): said here, with the way out, instead of an "on" that does
+         nothing. Repainted by every state main sends while this page is open, because a refusal arrives after the click. */
+      const lidProblem = el('div', 'thint lidproblem');
+      lidProblem.setAttribute('role', 'status');
+      const lidWhy = el('span', '');
+      const lidAgain = el('button', 'vbtn', t('caffeinate.lidAgain'));
+      lidProblem.append(lidWhy, lidAgain);
+      lidRow.querySelector('.tlabel').appendChild(lidProblem);
+      const lidOn = (l) => !!l && (l.installed || l.broken) && (l.mode === 'always' || l.mode === 'plugged');
+      const paintLidProblem = (st) => {
+        const l = st && st.lid;
+        const show = lidOn(l) && l.broken;
+        lidProblem.hidden = !show;
+        const why = show ? t('caffeinate.lidBroken') + (l.error && l.error !== 'cancelled' ? ` (${l.error})` : '') : '';
+        if (lidWhy.textContent !== why) lidWhy.textContent = why;
+      };
+      paintLidProblem(null);
+      caffListener = (st) => { if (lidRow.isConnected) paintLidProblem(st); };
       const paintLid = (st) => {
         const l = st && st.lid;
-        lidSel.value = l && l.installed && (l.mode === 'always' || l.mode === 'plugged') ? l.mode : 'off';   // no helper → no hold, whatever is stored
-        lidRemove.hidden = !(l && l.installed);
+        lidSel.value = lidOn(l) ? l.mode : 'off';   // no helper → no hold, whatever is stored
+        lidRemove.hidden = !(l && (l.installed || l.broken));
+        paintLidProblem(st);
       };
       lidSel.addEventListener('change', async () => {
         const want = lidSel.value;
@@ -14697,6 +14753,14 @@ function openSettingsTab() {
            and the reason is said, rather than showing "on" over a hold that cannot happen. */
         if (lidSel.value === want) toast(t('settings.saved'));
         else if (st && st.lid && st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
+      });
+      lidAgain.addEventListener('click', async () => {
+        lidAgain.disabled = true;
+        const st = await window.glassShell.caffeinateLid(lidSel.value, t('caffeinate.lidPrompt')).catch(() => null);
+        lidAgain.disabled = false;
+        if (!st) return;
+        paintLid(st); paintCaffeine(st);
+        if (st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
       });
       lidRemove.addEventListener('click', async () => {
         const st = await window.glassShell.caffeinateLidRemove(t('caffeinate.lidPromptRemove'));
@@ -15207,6 +15271,7 @@ function openSettingsTab() {
     const h4 = el('button', 'tfold'); h4.type = 'button';
     let advOpen = false;
     try { advOpen = localStorage.getItem('settingsAdvOpen') === '1'; } catch { /* default closed */ }
+    if (vaultSettingWanted) advOpen = true;
     const advBody = el('div', 'tfoldbody');
     const paintFold = () => {
       h4.innerHTML = icon(advOpen ? 'chevD' : 'chevR', 12) + '<span>' + t('settings.advanced') + '</span>';
@@ -15241,7 +15306,7 @@ function openSettingsTab() {
        resolved so a typo is visible immediately rather than as an empty app. */
     const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', shown: '', source: 'default' }));
     const vpIn = document.createElement('input');
-    vpIn.className = 'tinput';
+    vpIn.className = 'tinput setvault';
     vpIn.value = fp.value;
     vpIn.placeholder = fp.resolved || '~/aios';
     vpIn.addEventListener('change', async () => {
@@ -16655,7 +16720,7 @@ function openDesignerTab() {
   openToolTab('::designer', t('designer.title'), (body) => {
     const wrap = el('div', 'tool');
     body.appendChild(wrap);
-    const st = { mode: 'create', kind: 'agent', targetPath: '' };
+    const st = { mode: 'create', kind: 'agent', targetPath: '', none: '' };   // none: why there is nothing to update ('mine' | 'folder')
 
     wrap.appendChild(el('div', 'tbig', t('designer.title')));
     wrap.appendChild(el('div', 'tsub', t('designer.sub')));
@@ -16683,8 +16748,8 @@ function openDesignerTab() {
     }
     const pickMine = el('button', 'vbtn dzpick');
     pickMine.addEventListener('click', async () => {
-      const list = (await window.glassShell.designerCatalog(st.kind).catch(() => [])).filter((x) => x.custom);
-      if (!list.length) { toast(t('designer.noneOfYours', { kind: t('designer.kind.' + st.kind) })); return; }
+      const list = await loadMine();
+      if (!list || !list.length) return;   // the reason is on the page
       const pick = await listModal(t('designer.pickMine'), list.map((x) => ({
         label: x.name, desc: x.description ? x.description.slice(0, 90) : x.path, icon: 'file', value: x,
       })), t('designer.pickMinePlaceholder'));
@@ -16701,7 +16766,37 @@ function openDesignerTab() {
       }
       paintAll();
     });
-    wrap.append(kindTitle, kinds, about, home, pickMine);
+    /* Nothing to update: the reason and the next step stand where the button would (#422). It was a notice that went away,
+       and the same one whether there was no custom unit or no AIOS folder at all. */
+    const none = el('div', 'dznone');
+    const noneWhy = el('div', 'dzabout');
+    const noneDo = el('button', 'vbtn');
+    noneDo.addEventListener('click', () => {
+      if (st.none === 'folder') { void openVaultSetting(); return; }
+      st.mode = 'create'; st.targetPath = ''; paintAll(); nameIn.focus();
+    });
+    none.append(noneWhy, noneDo);
+    let mineSeq = 0;
+    async function loadMine() {
+      const n = ++mineSeq;
+      const r = await window.glassShell.designerCatalog(st.kind).catch(() => null);
+      if (n !== mineSeq) return null;   // another kind was chosen meanwhile
+      const list = r ? r.list.filter((x) => x.custom) : null;
+      st.none = !r || list.length ? '' : r.found ? 'mine' : 'folder';
+      paintMine(); paintGo();
+      return list;
+    }
+    function paintMine() {
+      const upd = st.mode === 'update';
+      const kind = t('designer.kind.' + st.kind);
+      pickMine.style.display = upd && !st.none ? '' : 'none';
+      none.style.display = upd && st.none ? '' : 'none';
+      noneWhy.textContent = st.none === 'folder' ? t('designer.noFolder') : t('designer.noneOfYours', { kind });
+      noneDo.textContent = st.none === 'folder' ? t('nextSteps.phoneGo') : t('designer.create', { kind });
+    }
+    const onRoots = () => { if (!wrap.isConnected) window.removeEventListener('aios-roots', onRoots); else if (st.mode === 'update') void loadMine(); };
+    window.addEventListener('aios-roots', onRoots);   // the folder was chosen: the page says so without being reopened
+    wrap.append(kindTitle, kinds, about, home, pickMine, none);
 
     // ── 3. the brief: who · what · how ──
     // "Tell the builder" heading carries the Clear action on its right — it only appears
@@ -16758,7 +16853,8 @@ function openDesignerTab() {
         : t('designer.createWithBuilder', { kind: t('designer.kind.' + st.kind) });
       go.disabled = !named || !said || !targeted;
       clear.hidden = !(nameIn.value.trim() || descIn.value.trim() || bodyTa.value.trim() || st.targetPath);
-      goHint.textContent = !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
+      goHint.textContent = st.mode === 'update' && st.none ? ''
+        : !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
         : !named ? t('designer.needName')
         : !said ? t('designer.needBody')
         : t('designer.builderNote');
@@ -16771,12 +16867,14 @@ function openDesignerTab() {
       home.style.display = upd ? 'none' : '';
       about.textContent = t('designer.about.' + st.kind);
       home.textContent = t('designer.livesAt', { path: t('designer.home.' + st.kind) });
-      pickMine.style.display = upd ? '' : 'none';
       pickMine.textContent = st.targetPath
         ? t('designer.updatingNote', { path: st.targetPath })
         : t('designer.pickMine', { kind: t('designer.kind.' + st.kind) });
+      st.none = '';
+      paintMine();
       paintFields();
       paintGo();
+      if (upd) void loadMine();
     }
     paintAll();
   });
@@ -17231,7 +17329,7 @@ function toast(text, ms = TOAST_MS) {
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
     existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
-    return;
+    return existing;
   }
   const t = document.createElement('div');
   t.className = 'toast';
@@ -17248,6 +17346,15 @@ function toast(text, ms = TOAST_MS) {
   }
   setTimeout(() => t.classList.add('show'), 10);
   t.dataset.timer = String(setTimeout(() => retire(t), ms));
+  return t;
+}
+/* Close a notice as soon as `done` says so; its own time stays the upper limit. Stops looking once the notice is gone. */
+function retireWhen(notice, done) {
+  const look = setInterval(() => {
+    if (notice.isConnected && !done()) return;
+    clearInterval(look);
+    retire(notice);
+  }, 500);
 }
 function retire(t) {
   if (!t) return;

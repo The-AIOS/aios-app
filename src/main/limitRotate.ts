@@ -1,5 +1,5 @@
 /**
- * Rotate on the limit message (#357): the files, the timer and the actions. Every rule is in core/limitRotate.ts.
+ * Rotate on the limit message (#357): the files, the timer and the actions. Every rule is in @the-aios/surface-core/limitRotate.
  *
  *   - Which sessions: the operator sessions open in this App's panes (inAppSessionIds). Each transcript is read only from
  *     where it stood when first seen, so a limit from before the App started is history, not a trigger.
@@ -17,7 +17,7 @@ import * as aios from './aios';
 import { inboxDir } from './commandBus';
 import { transcriptPath } from './transcriptSince';
 import { t } from '../i18n';
-import { RESUME_LINE, lastSwapAt, limitDecision, scanAppended, toResume, type LimitHit, type Stopped } from '../core/limitRotate';
+import { RESUME_LINE, lastSwapAt, limitDecision, scanAppended, toResume, type LimitHit, type Stopped } from '@the-aios/surface-core/limitRotate';
 
 const TICK_MS = 15_000;
 /** A stop the rule kept (cooldown, pause, no account yet) is asked again this often while the session stays stopped. */

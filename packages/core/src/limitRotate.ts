@@ -1,17 +1,15 @@
 /**
- * Rotate on the limit message (#357). When a session stops on Claude Code's usage limit, the App applies the quota watcher's
- * own rule and, if an account qualifies, switches to it and resumes each session that stopped. Pure: no file, no clock, no
- * process; main (src/main/limitRotate.ts) reads the transcripts, the account answer and the swap log, and acts.
+ * Rotate on the limit message (aios-app#357). When a session stops on Claude Code's usage limit, the surface applies the quota
+ * watcher's own rule and, if an account qualifies, switches to it and resumes each session that stopped. Pure: no file, no
+ * clock, no process. The surface reads the transcripts, the account answer and the swap log, and acts.
  *
  * WHERE THE SIGNAL COMES FROM. Not the terminal's text: a session can print the phrase while quoting a file or another
  * session. Claude Code records the limit in the session's own transcript as a synthetic API error, and only there:
  *   {"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"text":"You've hit your 5-hour
- *   limit · resets 1:30pm (America/Monterrey)"}]}}
+ *   limit · resets 1:30pm (America/New_York)"}]}}
  * A quoted copy is a tool result or assistant text, never that record, so it can never trigger a switch.
- *
- * Moves into @the-aios/surface-core with its 0.1.1 publish (#372), so Glass decides the same way (aios-glass#90).
  */
-import type { AccountRow } from '@the-aios/surface-core/accounts';
+import type { AccountRow } from './accounts';
 
 export type LimitKind = 'five_hour' | 'weekly';
 export interface LimitHit { kind: LimitKind; resets: string }
