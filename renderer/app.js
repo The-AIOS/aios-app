@@ -14718,7 +14718,7 @@ function watchCountSeen(parent) {
     for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
   }, 250);
 }
-/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+/** After updating into 0.21.0 (or, once more, at least 7 days after the question was closed): an install that already
  *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
  *  if that question was never in view, it is asked here at the next launch. */
 async function maybeShowCountNotice() {

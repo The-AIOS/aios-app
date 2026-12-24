@@ -1,7 +1,7 @@
 /**
  * "Count this install?" on Next steps: closing that page is closing the question only when the question was in view. Measured
  * on a real App (appHarness.ts), closed by hand (requestClosePane) and then launched again on the same settings: a question
- * that was seen is not asked again in this version; one that was not is asked in its own tab at the next launch.
+ * that was seen is asked once more only after 7 days (#425); one that was not is asked in its own tab at the next launch.
  *
  * The App's window is never shown here, and Chromium's answer for such a window is not one to lean on, so each case says
  * whether the page is hidden (document.hidden); what is on screen, scrolled away or covered is the page's own layout. The
@@ -21,7 +21,8 @@ const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
 const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 
-const record = (root: string): string | null => { try { return fs.readFileSync(path.join(root, 'ud', 'install-count.json'), 'utf8'); } catch { return null; } };
+const recordFile = (root: string): string => path.join(root, 'ud', 'install-count.json');
+const record = (root: string): string | null => { try { return fs.readFileSync(recordFile(root), 'utf8'); } catch { return null; } };
 const has = (page: Cdp, key: string): Promise<boolean> => page.eval<boolean>(`[...panes.values()].some((p) => p.path === '${key}')`);
 const ready = (page: Cdp): Promise<unknown> => waitFor('the page to finish its script', () => page.eval<boolean>('window.__workbenchOk === true && typeof openNextStepsTab === "function"').catch(() => false), 30_000);
 
@@ -55,7 +56,7 @@ async function openNextSteps(app: App, hidden: boolean): Promise<Cdp> {
 const closeByHand = (page: Cdp): Promise<unknown> => page.eval(`requestClosePane([...panes.entries()].find(([, p]) => p.path === '::nextsteps')[0]).then(() => 0)`);
 
 /** What the next launch does with the question. */
-async function askedAtNextLaunch(root: string): Promise<boolean> {
+async function askedAtNextLaunch(root: string, keep = false): Promise<boolean> {
   const app = launchApp(bin!, { root, maxLifeMs: 110_000 });
   try {
     const page = await app.page();
@@ -67,7 +68,7 @@ async function askedAtNextLaunch(root: string): Promise<boolean> {
     else { await sleep(4_000); assert.equal(await has(page, '::count'), false, 'nothing to ask, but the Count tab opened'); }
     page.close();
     return ask;
-  } finally { await app.stop(); }
+  } finally { await app.stop(keep); }
 }
 
 async function run(hidden: boolean, act: (page: Cdp) => Promise<void>, want: { closed: boolean }): Promise<void> {
@@ -81,12 +82,17 @@ async function run(hidden: boolean, act: (page: Cdp) => Promise<void>, want: { c
     await closeByHand(page);
     assert.equal(await has(page, '::nextsteps'), false, 'the page is closed either way');
     const version = (JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'package.json'), 'utf8')) as { version: string }).version;
-    assert.equal(record(app.root), want.closed ? JSON.stringify({ asked: version }) : null, 'what closing Next steps left');
+    assert.equal(record(app.root), want.closed ? JSON.stringify({ asked: version, day: new Date().toISOString().slice(0, 10) }) : null, 'what closing Next steps left');
     /* the page's own settings reach the disk a moment after they are set */
     await sleep(1_000);
     page.close();
     await app.stop(true); kept = true;
-    assert.equal(await askedAtNextLaunch(app.root), !want.closed, 'asked again at the next launch');
+    assert.equal(await askedAtNextLaunch(app.root, want.closed), !want.closed, 'asked again at the next launch');
+    if (want.closed) {   // #425: the same record, eight days old
+      const file = recordFile(app.root), rec = JSON.parse(fs.readFileSync(file, 'utf8')) as { day: string };
+      fs.writeFileSync(file, JSON.stringify({ ...rec, day: new Date(Date.now() - 8 * 86_400_000).toISOString().slice(0, 10) }));
+      assert.equal(await askedAtNextLaunch(app.root), true, 'asked once more after 7 days');
+    }
   } finally { if (!kept) await app.stop(); fs.rmSync(app.root, { recursive: true, force: true }); }
 }
 const toAnswers = `ans.scrollIntoView({ block: 'center' }); 0`;

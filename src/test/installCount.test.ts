@@ -30,6 +30,8 @@ function contractFields(): string[] {
   return [...c.slice(from, to).matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
 }
 
+const DAY = 24 * 60 * 60 * 1000;
+
 test('the fixture is the contract, byte for byte, as pinned', () => {
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(CONTRACT)).digest('hex'), COUNT_CONTRACT_SHA256);
 });
@@ -44,7 +46,9 @@ test('the contract states the rules the App follows: off until turned on, the qu
     '"What\'s sent" links to the-aios.com/privacy',
     'The two buttons are the same size and weight, and neither is selected in advance.',
     '**"Don\'t count"** leaves counting off. The surface keeps a plain "off" marker, with no secret and no id in it, and does not ask again.',
-    'The surface keeps a plain "asked" marker with its version, asks once more after the next update at most, then only Settings turns it on.',
+    'The surface keeps a plain "asked" marker with its version and the day, and asks once more, at least 7 days later, with the same words and the same two buttons.',
+    'If that one is closed too, counting stays off and Settings has the switch.',
+    'A marker from an earlier version has no day: the week starts when the new version first runs.',
     'A question that was never seen, in a hidden window, or collapsed or silenced by the system or the editor, leaves counting off with no marker, and is asked again.',
     '**Settings** says what the surface keeps and sends, that nothing from the vault is sent and what turning it off does, with the "What\'s sent" link and the switch at any time.',
     'The page that "What\'s sent" links to, the-aios.com/privacy, says so.',
@@ -231,11 +235,24 @@ test('opt-in: nothing is made with no record; a record the default made is withd
     assert.deepEqual(fs.readdirSync(dir), [], 'secret and all');
     writeCountState({ secret: SECRET, noticeAck: true }, file);
     assert.deepEqual(ensureCountDefault(file), { kind: 'on', state: { secret: SECRET, noticeAck: true } }, 'the operator\'s choice is kept');
-    writeCountState(askedRecord('0.21.0', false), file);
-    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.0"}', 'the asked record holds no secret and no id');
-    assert.deepEqual(ensureCountDefault(file), { kind: 'asked', version: '0.21.0', last: false }, 'kept');
-    writeCountState(askedRecord('0.21.1', true), file);
-    assert.deepEqual(readCountFile(file), { kind: 'asked', version: '0.21.1', last: true });
+    const at = Date.parse('2027-01-04T18:30:00Z'), later = at + 30 * DAY;
+    writeCountState(askedRecord('0.22.0', false, at), file);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.22.0","day":"2027-01-04"}', 'the asked record holds no secret, no id and no hour');
+    assert.deepEqual(ensureCountDefault(file, later), { kind: 'asked', version: '0.22.0', day: '2027-01-04', last: false }, 'kept, with its day');
+    writeCountState(askedRecord('0.22.1', true, at), file);
+    assert.deepEqual(ensureCountDefault(file, later), { kind: 'asked', version: '0.22.1', day: '2027-01-04', last: true });
+    // records 0.21.0 wrote: asked once gets the day this version first runs, and keeps it; asked twice stays as it is
+    fs.writeFileSync(file, '{"asked":"0.21.0"}');
+    assert.deepEqual(ensureCountDefault(file, at), { kind: 'asked', version: '0.21.0', day: '2027-01-04', last: false });
+    ensureCountDefault(file, later);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.0","day":"2027-01-04"}', 'a later launch does not move the day');
+    fs.writeFileSync(file, '{"asked":"0.21.1","last":true}');
+    assert.deepEqual(ensureCountDefault(file, at), { kind: 'asked', version: '0.21.1', day: null, last: true });
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.1","last":true}');
+    for (const day of ['yesterday', '2027-13-45', 5, null]) {
+      fs.writeFileSync(file, JSON.stringify({ asked: '0.22.0', day }));
+      assert.deepEqual(readCountFile(file), { kind: 'off' }, `a day that is not one: ${day}`);
+    }
     fs.writeFileSync(file, JSON.stringify({ asked: '0.21.0', id: 'x' }));
     assert.deepEqual(readCountFile(file), { kind: 'off' }, 'an asked record carrying anything else is not one: it reads as off');
     writeCountState(OFF_RECORD, file);
@@ -247,30 +264,36 @@ test('opt-in: nothing is made with no record; a record the default made is withd
     assert.equal(fs.readFileSync(file, 'utf8'), '{not json', 'and is not overwritten');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   const core = read('src/core/installCount.ts');
-  const ensure = /export function ensureCountDefault\([^)]*\): CountFile \{[\s\S]*?\n\}/.exec(core)![0];
-  assert.ok(!/newInstallSecret|writeCountState/.test(ensure), 'the launch path makes no secret and writes nothing');
+  const ensure = /export function ensureCountDefault\(.*\): CountFile \{[\s\S]*?\n\}/.exec(core)![0];
+  assert.ok(!/newInstallSecret/.test(ensure), 'the launch path makes no secret');
+  assert.deepEqual(ensure.match(/writeCountState\(.*/g), ['writeCountState(askedRecord(f.version, false, now), file);'], 'and writes only the day of an asked record');
 });
 
-test('when the question is shown: no record, or once more after an update when it was closed; never off, on, or under DO_NOT_TRACK=1', () => {
+test('when the question is shown: no record, or once more at least 7 days after it was closed; never off, on, or under DO_NOT_TRACK=1', () => {
   assert.equal(doNotTrack({ DO_NOT_TRACK: '1' }), true);
   assert.equal(doNotTrack({ DO_NOT_TRACK: ' 1 ' }), true);
   for (const v of [undefined, '', '0', 'true', 'yes']) assert.equal(doNotTrack(v === undefined ? {} : { DO_NOT_TRACK: v }), false, String(v));
-  const V = '0.21.0';
-  assert.equal(countAsk({ kind: 'unset' }, {}, V), true, 'never asked, or never answered nor closed');
-  assert.equal(countAsk({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, V), false, 'DO_NOT_TRACK=1: not shown');
-  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, {}, V), false, 'closed: not again in the same version');
-  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, {}, '0.21.1'), true, 'once more after the next update');
-  assert.equal(countAsk({ kind: 'asked', version: '0.21.1', last: true }, {}, '0.22.0'), false, 'then only Settings');
-  assert.equal(countAsk({ kind: 'asked', version: V, last: false }, { DO_NOT_TRACK: '1' }, '0.21.1'), false);
-  assert.equal(countAsk({ kind: 'off' }, {}, V), false, '"Don\'t count": not asked again');
-  assert.equal(countAsk({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}, V), false, 'already counting');
+  const V = '0.22.0', at = Date.parse('2027-01-04T23:59:00Z'), start = Date.parse('2027-01-04');
+  const closed = { kind: 'asked', version: V, day: '2027-01-04', last: false } as const, on = { kind: 'on', state: { secret: SECRET, noticeAck: true } } as const;
+  assert.equal(countAsk({ kind: 'unset' }, {}, at), true, 'never asked, or never answered nor closed');
+  assert.equal(countAsk({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, at), false, 'DO_NOT_TRACK=1: not shown');
+  for (const [now, ask] of [[at, false], [at + DAY, false], [at + 7 * DAY - 1, false], [start + 8 * DAY, true], [at + 400 * DAY, true], [at - 30 * DAY, false]] as const) assert.equal(countAsk(closed, {}, now), ask, new Date(now).toISOString());
+  for (let h = 0; h < 24; h++) {   // whatever the hour it was closed at, 7 whole days pass first, and never more than 8
+    const t = start + h * 3_600_000, rec = { ...closed, day: askedRecord(V, false, t).day };
+    assert.deepEqual([countAsk(rec, {}, t + 7 * DAY - 1), countAsk(rec, {}, t + 8 * DAY)], [false, true], `closed at ${h}:00`);
+  }
+  assert.equal(countAsk({ ...closed, day: null }, {}, at + 400 * DAY), false, 'no day: not by itself');
+  assert.equal(countAsk({ ...closed, last: true }, {}, at + 400 * DAY), false, 'closed twice: then only Settings');
+  assert.equal(countAsk(closed, { DO_NOT_TRACK: '1' }, at + 9 * DAY), false);
+  assert.equal(countAsk({ kind: 'off' }, {}, at), false, '"Don\'t count": not asked again');
+  assert.equal(countAsk(on, {}, at), false, 'already counting');
   // what closing leaves
-  assert.deepEqual(afterClose({ kind: 'unset' }, {}, V), { asked: V });
-  assert.deepEqual(afterClose({ kind: 'asked', version: V, last: false }, {}, '0.21.1'), { asked: '0.21.1', last: true }, 'the second close is the last');
-  assert.equal(afterClose({ kind: 'asked', version: V, last: false }, {}, V), null, 'a question the App would not show leaves nothing');
-  assert.equal(afterClose({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, V), null, 'under DO_NOT_TRACK=1, nothing is stored');
-  assert.equal(afterClose({ kind: 'off' }, {}, V), null);
-  assert.equal(afterClose({ kind: 'on', state: { secret: SECRET, noticeAck: true } }, {}, V), null);
+  assert.deepEqual(afterClose({ kind: 'unset' }, {}, V, at), { asked: V, day: '2027-01-04' });
+  assert.deepEqual(afterClose(closed, {}, '0.22.1', at + 9 * DAY), { asked: '0.22.1', day: '2027-01-13', last: true }, 'the second close is the last');
+  assert.equal(afterClose(closed, {}, '0.22.1', at + DAY), null, 'a question the App would not show leaves nothing');
+  assert.equal(afterClose({ kind: 'unset' }, { DO_NOT_TRACK: '1' }, V, at), null, 'under DO_NOT_TRACK=1, nothing is stored');
+  assert.equal(afterClose({ kind: 'off' }, {}, V, at), null);
+  assert.equal(afterClose(on, {}, V, at), null);
 });
 
 test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder launch does not inherit a shell export', () => {
@@ -290,7 +313,7 @@ test('DO_NOT_TRACK from the operator\'s login shell counts: a Dock or Finder lau
   assert.match(svc, /if \(on\) \{\n\s+if \(limited\(\)\) return status\(\);/, 'no new secret while it is set');
   assert.match(svc, /function limited\(\): boolean \{ return doNotTrack\(countEnv\(process\.env, shellDnt\)\); \}/);
   assert.match(svc, /shellDnt = dnt;/, 'the question reads the shell\'s answer');
-  assert.match(svc, /const env = countEnv\(process\.env, shellDnt\);\n\s+return \{ on: f\.kind === 'on', ask: countAsk\(f, env, app\.getVersion\(\)\), dnt: doNotTrack\(env\) \};/);
+  assert.match(svc, /const env = countEnv\(process\.env, shellDnt\);\n\s+return \{ on: f\.kind === 'on', ask: countAsk\(f, env, Date\.now\(\)\), dnt: doNotTrack\(env\) \};/);
   assert.match(svc, /export async function checkNow[^{]*\{\n\s+if \(inFlight\) return;\n\s+await settle\(\);/, 'no ping before the default is settled');
   const main = read('src/main/main.ts');
   for (const h of ["'count:status', () => installCount.statusSettled()", "'count:set', (_e, on: unknown) => installCount.setEnabledSettled(on === true)", "'count:closed', () => installCount.closedSettled()"]) assert.ok(main.includes(h), h);
@@ -384,7 +407,7 @@ test('the question: on Next steps and after an update, two answers alike; only "
   assert.match(svc, /if \(on\) \{\n\s+if \(limited\(\)\) return status\(\);[^\n]*\n\s+if \(!readState\(\)\) writeState\(\{ secret: newInstallSecret\(\), noticeAck: true \}\);/);
   assert.equal([...svc.matchAll(/newInstallSecret\(\)/g)].length, 1, 'one place makes a secret: the operator\'s choice');
   assert.equal([...svc.matchAll(/noticeAck: true/g)].length, 1, 'the marker is written with that secret, nowhere else');
-  assert.match(svc, /const rec = afterClose\(readCountFile\(stateFile\(\)\), countEnv\(process\.env, shellDnt\), app\.getVersion\(\)\);\n\s+if \(rec\)/, 'closing writes only what afterClose allows');
+  assert.match(svc, /const rec = afterClose\(readCountFile\(stateFile\(\)\), countEnv\(process\.env, shellDnt\), app\.getVersion\(\), Date\.now\(\)\);\n\s+if \(rec\)/, 'closing writes only what afterClose allows');
   assert.match(svc, /export function ensureDefault\(file: string = stateFile\(\)\): void \{ ensureCountDefault\(file\); \}/);
   // the state lives in userData, never the vault
   assert.match(svc, /path\.join\(app\.getPath\('userData'\), 'install-count\.json'\)/);
@@ -442,10 +465,11 @@ function loadMainCount(userData: string, shellDnt: string, attempts: string[], v
   } finally { Module._load = origLoad; }
 }
 
-test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not asked again; closing is asked once more after an update; the choice persists', { skip: process.platform === 'win32' }, async () => {
+test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not asked again; closing is asked once more after 7 days; the choice persists', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-count-main-'));
   const before = process.env.DO_NOT_TRACK;
   const beforeFw = process.env.GLASS_FRAMEWORK_PATH;
+  const realNow = Date.now, t0 = Date.parse('2027-01-04T18:30:00Z');
   delete process.env.DO_NOT_TRACK;
   /* a framework with a release, so a check that may send does (a path stored in Settings wins over this; either has one) */
   const fw = path.join(dir, 'fw');
@@ -471,18 +495,28 @@ test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not ask
     assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: true });
     assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: true });
     assert.deepEqual(files(), [], 'nothing stored under DO_NOT_TRACK');
-    // closed by hand: the asked record, not asked again in this version, asked once more after the next update, then never
-    m = loadMainCount(dir, '', attempts, '0.21.0');
+    // closed by hand: the asked record; not asked again for 7 days, an update included; asked once more; then never
+    const launch = async (version: string, day: number) => { Date.now = () => t0 + day * DAY; m = loadMainCount(dir, '', attempts, version); return (await m.statusSettled()).ask; };
+    const kept = () => fs.readFileSync(file, 'utf8');
+    assert.equal(await launch('0.22.0', 0), true);
     assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
-    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.0"}');
-    m = loadMainCount(dir, '', attempts, '0.21.0');
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: false }, 'same version: not again');
-    m = loadMainCount(dir, '', attempts, '0.21.1');
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: true, dnt: false }, 'the next update: once more');
+    assert.equal(kept(), '{"asked":"0.22.0","day":"2027-01-04"}');
+    assert.deepEqual([await launch('0.22.0', 1), await launch('0.22.1', 1), await launch('0.23.0', 6.9)], [false, false, false], 'not within 7 days, an update included');
+    assert.equal(await launch('0.22.0', 8), true, 'once more, without an update');
     assert.deepEqual(await m.closedSettled(), { on: false, ask: false, dnt: false });
-    assert.equal(fs.readFileSync(file, 'utf8'), '{"asked":"0.21.1","last":true}');
-    m = loadMainCount(dir, '', attempts, '0.22.0');
-    assert.deepEqual(await m.statusSettled(), { on: false, ask: false, dnt: false }, 'then only Settings');
+    assert.equal(kept(), '{"asked":"0.22.0","day":"2027-01-12","last":true}');
+    assert.deepEqual([await launch('0.22.0', 20), await launch('0.24.0', 400)], [false, false], 'then only Settings');
+    // updating from 0.21.0, where it was closed once: this version's first run starts the week; closed twice there: never
+    fs.writeFileSync(file, '{"asked":"0.21.0"}');
+    assert.equal(await launch('0.22.0', 0), false, 'the update alone does not ask');
+    assert.equal(kept(), '{"asked":"0.21.0","day":"2027-01-04"}');
+    assert.deepEqual([await launch('0.22.0', 5), await launch('0.22.0', 8)], [false, true]);
+    assert.deepEqual(m.setEnabled(false), { on: false, ask: false, dnt: false }, '"Don\'t count" the second time is final');
+    assert.equal(await launch('0.24.0', 400), false);
+    fs.writeFileSync(file, '{"asked":"0.21.1","last":true}');
+    assert.deepEqual([await launch('0.22.0', 0), await launch('0.22.0', 400)], [false, false]);
+    assert.equal(kept(), '{"asked":"0.21.1","last":true}', 'left as it is');
+    Date.now = realNow;
     // "Count this install": the secret, with the marker, written only now
     assert.deepEqual(await m.setEnabledSettled(true), { on: true, ask: false, dnt: false });
     await new Promise((r) => setTimeout(r, 100));   // the check the choice starts (its request blocked here) is over before the relaunch
@@ -539,6 +573,7 @@ test('LIVE: nothing is stored before a choice; "Don\'t count" is off and not ask
     const tried: string[] = attempts.slice();
     assert.ok(tried.every((a) => a.startsWith('https://count.the-aios.com/')), `only the endpoint was ever tried: ${tried.join(', ')}`);
   } finally {
+    Date.now = realNow;
     if (before === undefined) delete process.env.DO_NOT_TRACK; else process.env.DO_NOT_TRACK = before;
     if (beforeFw === undefined) delete process.env.GLASS_FRAMEWORK_PATH; else process.env.GLASS_FRAMEWORK_PATH = beforeFw;
     fs.rmSync(dir, { recursive: true, force: true });
