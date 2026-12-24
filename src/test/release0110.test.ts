@@ -274,8 +274,8 @@ test('#24 contrast: every text token clears 4.5:1 on every surface, in both them
 
 test('Contract-4 launch args go before the prompt, quoted; a bad field is dead-lettered by name', async () => {
   const { buildSpawnCmd, buildResumeCmd, parseRequest } = await import('../core/commandBus');
-  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low', '--settings', '{"advisorModel":"claude-opus-5-5"}'] });
-  assert.equal(spawn, `claude --name worker '--effort' 'low' '--settings' '{"advisorModel":"claude-opus-5-5"}' 'sweep the notes'`);
+  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low'] });
+  assert.equal(spawn, `claude --name worker '--effort' 'low' 'sweep the notes'`);
   const resume = buildResumeCmd('claude', 'abc-123', { prompt: 'go on', extraArgs: ['--effort', 'high'] });
   assert.equal(resume, `claude --resume 'abc-123' '--effort' 'high' 'go on'`);
   assert.equal(buildSpawnCmd('claude', 'w', { task: 'x' }), `claude --name w 'x'`, 'a contract-3 request builds exactly as before');
@@ -700,7 +700,8 @@ test('app#59: a restored tab never starts a second process on a session that is 
   const fn = /async function materializeRestore\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
   const resumeAt = fn.indexOf('--resume');
   assert.ok(fn.indexOf('openHere') > -1 && fn.indexOf('openHere') < resumeAt, 'checks our own tabs BEFORE resuming');
-  assert.ok(fn.indexOf('sessionIsLive') > -1 && fn.indexOf('sessionIsLive') < resumeAt, 'and the live registry BEFORE resuming');
+  const asks = fn.indexOf('await window.glassShell.sessionHolder(cmd)');   // #299: who holds it, and how to get there
+  assert.ok(asks > -1 && asks < fn.indexOf('createPane('), 'and the live registry BEFORE resuming');
   // `return true` since unattended mode: the sequence reads "running" from it
   assert.match(fn, /if \(openHere\) \{ closePane\(id\); setActive\(openHere\[0\]\); return(?: true)?; \}/, 'already in a tab: go there');
   assert.match(main, /return !!sid && aios\.listRunningAgents\(\)\.some\(\(a\) => a\.sessionId === sid\);/, 'main answers from the full registry, not the filtered panel list');

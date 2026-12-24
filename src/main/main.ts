@@ -75,6 +75,8 @@ import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
+import { liveHolder } from './liveHolder';
+import { resumedId } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
@@ -1993,6 +1995,8 @@ ipcMain.handle('session:isLive', (_e, sessionId: string) => {
   const sid = String(sessionId || '');
   return !!sid && aios.listRunningAgents().some((a) => a.sessionId === sid);
 });
+/* #299: who already runs the session a command would reopen, and how to get to it; null = nobody, start it (main/liveHolder). */
+ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(String(cmd ?? ''))));
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
    start a session under, or null. See core/nameHolder.ts. */

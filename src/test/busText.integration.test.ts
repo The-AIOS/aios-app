@@ -170,10 +170,11 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
   const pointer = /^Read (.+?) and follow the full instructions/.exec(typed.get('ok-send-lines') ?? '');
   assert.ok(pointer, 'a multi-line message is typed as the line naming its file');
   assert.equal(fs.readFileSync(pointer[1], 'utf8'), 'hello\n! touch x', 'and the file holds it whole');
-  /* #427: a request may still name an advisor, and Claude decides whether it uses it. The worker gets its task as written:
-     from 5 January 2027 a line telling it that it has an advisor would be wrong for most people. */
+  /* #427: a request may still name an advisor. It has no effect: the worker starts as if the field were not there. */
   const advised = typed.get('ok-spawn-advisor') ?? '';
-  assert.match(advised, /--settings/, 'the advisor still goes to Claude');
+  assert.doesNotMatch(advised, /--settings|--advisor|advisorModel/);
+  const busLog = fs.readFileSync(path.join(tmp, '.aios', 'logs', 'command-bus.log'), 'utf8');
+  assert.equal((busLog.match(/spawn 'ok-spawn-advisor': its "advisor" field has no effect/g) || []).length, 1, 'and the log says so, once');
   /* On Windows every task goes through a file, and the line names it (taskFileInstruction): a spawn's words, not a send's. */
   const [before, after] = taskFileInstruction('\n').split('\n');
   const at = advised.indexOf(before), end = advised.indexOf(after, at);

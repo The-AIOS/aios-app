@@ -14,6 +14,8 @@ import * as fs from 'node:fs';
 const app = fs.readFileSync('renderer/app.js', 'utf8');
 const body = /    case 'sendByName': \{[\s\S]*?\n    \}\n/.exec(app)?.[0];
 
+const fnOf = (name: string): string => { const i = app.indexOf('function ' + name + '('); return app.slice(i, app.indexOf('\n}\n', i) + 3); };
+
 type Busy = { shell: number; child: number } | null | 'throw';
 
 function run(busy: Busy, onRead: (p: Record<string, unknown>) => void = () => { /* */ }) {
@@ -32,6 +34,7 @@ function run(busy: Busy, onRead: (p: Record<string, unknown>) => void = () => { 
     "const byName = (n) => [...panes.entries()].find(([, q]) => q.name === n);",
     'const submitToPty = (id, text) => typed.push(text);',
     'const setActive = () => {}; const markActivity = () => {};',
+    "const promptBoxState = () => 'empty';", fnOf('busMustWait'), fnOf('busTextWaiting'),
     'return async function (m) { switch (m.type) {', body, '} };',
   ].join('\n');
   const handle = new Function('panes', 'window', 'typed', 'setTimeout', src)(panes, { glassShell }, typed, (f: () => void) => f()) as

@@ -8,12 +8,12 @@
  * or a second time after the first copy had arrived late.
  *
  *   1. landedBeforeRetype   has the earlier type already arrived? (before every re-type)
- *   2. operatorComposing    is the operator writing in that session right now?
+ *   2. mustWaitForBox       does its prompt box hold text that was not sent?
  *   3. the subagent guard   is a background subagent still running? (module `subagentGate`)
  *
- * The second needs keystrokes, which a surface whose sessions run in an editor's terminals does
- * not see. `operatorAtTerminal` is what such a surface asks in its place; it protects less, and
- * says where.
+ * The second needs the screen, read by `promptBox`. A surface whose sessions run in an editor's
+ * terminals cannot always see it: `operatorAtTerminal` is what it asks then; it protects less,
+ * and says where.
  * Pure: each surface supplies what it can observe.
  */
 import { verifyVerdict } from './sendQueue';
@@ -44,27 +44,28 @@ export const COMPOSE_QUIET_MS = 8000;
 /** A draft with no key for this long is abandoned, not being written: a lone Esc, Shift-Tab or a digit
  *  answering a prompt leaves "composing" set with no Enter to clear it, and at 30 min (or never, in the
  *  pane) that held a session's messages for up to the queue's 24 h ceiling, silently. 3 min covers a
- *  real pause mid-sentence. The pane's own check uses the same limit (renderer BUS_COMPOSE_STALE_MS). */
+ *  real pause mid-sentence. A `send` does not use this limit: it waits for the box (mustWaitForBox). */
 export const COMPOSE_STALE_MS = 3 * 60 * 1000;
-/** With Claude Code's prompt stash (Ctrl+S) the pane sets a draft aside before typing and Claude puts
- *  it back after the send, so a draft is never glued to a message. The only reason left to wait is
- *  not pulling the box away mid-sentence: 10 s without a key. Measured in the 0.13.0 round on 2.1.312.
- *  The stash predates 2.1.19 in Claude Code's changelog; 2.1.69 fixed it being cleared by a submit
- *  while Claude works, which is this exact path, so that is the floor. Below it, or with no version
- *  in the registry: no Ctrl+S and the 3 min limit, as before. */
-export const COMPOSE_STALE_STASH_MS = 10_000;
-export const STASH_MIN_VERSION = '2.1.69';
-export function hasPromptStash(version: string | undefined): boolean {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || '').trim());
-  if (!m) return false;
-  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const min = STASH_MIN_VERSION.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
-  return true;
-}
-export const composeStaleMs = (stash: boolean): number => (stash ? COMPOSE_STALE_STASH_MS : COMPOSE_STALE_MS);
 export function operatorComposing(rec: { composing: boolean; at: number } | undefined, now: number, staleMs: number = COMPOSE_STALE_MS): boolean {
   return !!rec && ((rec.composing && now - rec.at < staleMs) || now - rec.at < COMPOSE_QUIET_MS);
+}
+
+/**
+ * What the session's prompt box holds, as the surface reads it on its screen. `text`: something that was not sent. `empty`:
+ * nothing, or only Claude Code's own grey suggestion. `unknown`: the box is not on screen, or cannot be read.
+ */
+export type PromptBox = 'empty' | 'text' | 'unknown';
+
+/**
+ * Must a bus message wait before it is typed into this session? While the box holds text that was not sent it waits, however
+ * long ago the last key was: nothing is typed onto that text, and nothing moves it out of the way. The queue's ceiling is the
+ * only end to the wait, and past it the message comes back as not delivered. A key in the last few seconds is a wait too: the
+ * box may be about to hold something. When the box cannot be read, the keys decide: `keysSinceSend` says something was typed
+ * after the last Enter or Ctrl-C.
+ */
+export function mustWaitForBox(s: { box: PromptBox; keysSinceSend: boolean; sinceKeyMs: number }): boolean {
+  if (s.sinceKeyMs < COMPOSE_QUIET_MS) return true;
+  return s.box === 'text' || (s.box === 'unknown' && s.keysSinceSend);
 }
 
 /**
@@ -82,23 +83,15 @@ export function operatorComposing(rec: { composing: boolean; at: number } | unde
  *     operator gone, the count starts again at the next visit.
  *   · When the operator is not there, the message goes.
  *
- * WHICH CAP. `COMPOSE_STALE_MS` (three minutes). The App's shorter cap goes with its pane pressing
- * Ctrl+S before it types, when its flag says a draft is open and the session's Claude Code has the
- * prompt stash: the draft is set aside and comes back after the send. The App's renderer states
- * that Ctrl+S on an empty box does nothing. A surface that cannot see drafts would press it on a
- * box it knows nothing about, every time, including a box whose draft the operator has already
- * stashed by hand; what Ctrl+S does then has not been measured (the App can reach that state
- * too, far less often). Until it is, such a surface does not stash, and passes the three-minute
- * cap.
+ * WHICH CAP. `COMPOSE_STALE_MS` (three minutes).
  *
  * WHAT IT DOES NOT PROTECT:
- *   · a draft the operator LEFT in the box. The App's flag stays set, wherever the focus goes,
- *     until Enter or Ctrl-C, and holds the message for its cap. Here, the operator writes half a
+ *   · a draft the operator LEFT in the box. The App reads the box (mustWaitForBox) and waits for
+ *     it to be empty, wherever the focus goes. Here, the operator writes half a
  *     prompt, switches to another tab to copy something, and the message is typed onto the draft
  *     at once.
  *   · a draft being written when the cap runs out. This cap counts from when the operator was
- *     first found there, not from the last key, so it can end in the middle of a sentence. The
- *     App's counts from the last key.
+ *     first found there, not from the last key, so it can end in the middle of a sentence.
  * And it holds when it need not: the operator is at the terminal, reading. That is why the hold
  * is capped at all; a cap that is not a finite number is treated as no hold.
  *

@@ -29,7 +29,7 @@ test('the body is pinned to its revision: change the text and the revision moves
   /* shouldWrite compares REVISIONS, so a changed body under an unchanged revision would never
      replace the old text on a machine where the other surface wrote it. */
   const sha = crypto.createHash('sha256').update(readmeBody(A)).digest('hex').slice(0, 16);
-  assert.deepEqual({ rev: README_TEXT_REVISION, sha }, { rev: 6, sha: '94be20f375de75ca' },
+  assert.deepEqual({ rev: README_TEXT_REVISION, sha }, { rev: 8, sha: '34b174bea9d17569' },
     'the README text changed: bump README_TEXT_REVISION and record the new digest here, together');
 });
 
