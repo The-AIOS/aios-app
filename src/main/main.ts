@@ -4,7 +4,7 @@ import { PtyOwners } from '../core/ptyOwner';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
-import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
+import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards, avatarInvite } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
 import { installViewRecovery } from './viewRecovery';
@@ -2354,6 +2354,7 @@ ipcMain.handle('doctor:wiringLeft', () => aios.wiringLeft());
 ipcMain.handle('doctor:health', () => aios.computeHealth());
 ipcMain.handle('health:routines', () => aios.routineHealth());   // #27
 ipcMain.handle('boards:list', () => listBoards());   // #91 — read only; the App never writes a board
+ipcMain.handle('boards:avatarInvite', () => avatarInvite(aios.primaryNameRaw(), aios.frameworkRoot()));   // #220 — '' with no primary named yet
 // "Having issues?" — one battery + a plan per failing tool → the next ACTION, not a report.
 ipcMain.handle('doctor:triage', () => aios.setupTriage(app.getVersion()));
 

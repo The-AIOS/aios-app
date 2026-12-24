@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import {
   boardRows, parseBoardJson, boardRelPath, boardCsp, boardId, boardUrl, boardOrigin,
   boardNavigationAllowed, isBoardName, DEFAULT_VALID_FOR_S,
 } from '../core/boards';
-import { listBoards, serveBoardRequest } from '../main/boards';
+import { listBoards, serveBoardRequest, avatarInvite } from '../main/boards';
 
 const NOW = Date.parse('2026-11-02T21:00:00Z');
 const MIN = 60_000;
@@ -229,4 +230,64 @@ test('board icon in the panel: a known name draws it, an unknown or missing one 
   const proto = make(ICONS, new Map([['p', { icon: 'toString' }]]));
   assert.equal(proto('pBoard-p'), 'layout', 'control: an inherited property is not an icon');
   assert.match(app, /JSON\.stringify\(\[r\.title, r\.status, r\.mtimeMs, r\.configError \|\| '', r\.icon \|\| '',/, 'a changed icon redraws the card');
+});
+
+/* ── #220: the avatar's placeholder ───── */
+
+test('the avatar placeholder: shows without a card, goes with one, and needs the framework\'s skill', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-'));
+  const root = path.join(home, 'framework');
+  const prev = process.env.AIOS_BOARDS_DIR;
+  process.env.AIOS_BOARDS_DIR = path.join(home, '.aios', 'boards');
+  const choose = (text: string) => fs.writeFileSync(path.join(home, '.aios', 'avatar.json'), text);
+  const ask = (name = 'nova') => avatarInvite(name, root, home);
+  try {
+    fs.mkdirSync(path.join(home, '.aios'), { recursive: true });
+    assert.equal(ask(), '', 'a framework without the skill: nothing to run');
+    fs.mkdirSync(path.join(root, 'skills', 'aios', 'avatar'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'skills', 'aios', 'avatar', 'SKILL.md'), '');
+    assert.equal(ask(), 'nova');
+    assert.equal(ask(''), '', 'no primary session named yet');
+    assert.equal(ask('../nova'), '', 'a name that cannot be a board');
+    assert.equal(avatarInvite('nova', undefined, home), '', 'no framework');
+    for (const kept of ['{"on": true, "name": "nova"}', '{ nope', 'null', '{"on": "false"}']) { choose(kept); assert.equal(ask(), 'nova', kept); }
+    choose('{"on": false}');
+    assert.equal(ask(), '', 'removed here: it does not come back by itself');
+    choose('{"on": true}');
+    const board = path.join(home, '.aios', 'boards', 'nova');
+    fs.mkdirSync(board, { recursive: true });
+    assert.equal(ask(), 'nova', 'the skill writes index.html last; until then the placeholder stays');
+    fs.writeFileSync(path.join(board, 'index.html'), 'x');
+    assert.equal(ask(), '');
+    assert.equal(ask('other'), 'other', 'only the primary\'s own card counts');
+  } finally {
+    if (prev === undefined) delete process.env.AIOS_BOARDS_DIR; else process.env.AIOS_BOARDS_DIR = prev;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a pipe or a folder where a small JSON should be is never opened', { skip: process.platform === 'win32' ? 'no named pipes in a folder' : false }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-pipe-'));
+  try {
+    for (const d of ['.aios', 'framework/skills/aios/avatar', 'boards/pipe', 'boards/folder/board.json']) fs.mkdirSync(path.join(home, d), { recursive: true });
+    fs.writeFileSync(path.join(home, 'framework/skills/aios/avatar/SKILL.md'), '');
+    for (const b of ['pipe', 'folder']) fs.writeFileSync(path.join(home, 'boards', b, 'index.html'), 'x');
+    execFileSync('mkfifo', [path.join(home, '.aios/avatar.json'), path.join(home, 'boards/pipe/board.json')]);
+    /* In a process of its own with a limit: an open that never returns would otherwise hang the whole suite. */
+    const out = execFileSync(process.execPath, ['-e', `const b = require(${JSON.stringify(path.join(__dirname, '..', 'main', 'boards.js'))});
+      console.log(JSON.stringify([b.avatarInvite('nova', ${JSON.stringify(path.join(home, 'framework'))}, ${JSON.stringify(home)}), b.listBoards().map((r) => [r.name, r.configError])]))`],
+    { env: { ...process.env, AIOS_BOARDS_DIR: path.join(home, 'boards') }, timeout: 20_000, encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(out), ['nova', [['folder', 'board.json: not a regular file'], ['pipe', 'board.json: not a regular file']]]);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('the avatar placeholder in the panel: the avatar\'s own card id, /avatar in the primary session, and a way to hide it', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  const start = app.indexOf('function paintAvatarInvite(');
+  const body = app.slice(start, app.indexOf('\n}\n', start));
+  assert.match(body, /b\.card\.id = boardCardId\(name\)/, 'a moved or folded placeholder hands its place to the avatar');
+  assert.match(body, /runInPrimary\('\/avatar'\)/);
+  assert.match(app, /avatarInviteHidden = hidden\.has\('pAvatar'\)/);
+  assert.match(app, /CARDS\.push\(\['pAvatar', 'avatar\.title'\]\)/, 'offered in Settings, Panel cards');
+  assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /avatarInvite\(aios\.primaryNameRaw\(\)/, 'the name as declared, never the fallback');
 });

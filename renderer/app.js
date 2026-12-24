@@ -442,8 +442,10 @@ async function stepAppScale(delta) {
 
 /* Cards the operator switched off in Settings — hidden, never removed, so order and
    content survive a re-enable. */
+let avatarInviteHidden = false;   // #220: 'pAvatar' in the hidden list is the placeholder only, never the avatar's own card
 function applyHiddenCards(list) {
   const hidden = new Set(Array.isArray(list) ? list : []);
+  avatarInviteHidden = hidden.has('pAvatar');
   for (const card of document.querySelectorAll('#panel > .pcard')) {
     card.dataset.off = hidden.has(card.id) ? '1' : '';
     if (hidden.has(card.id)) card.style.display = 'none';
@@ -1415,19 +1417,45 @@ function boardWhen(ms) {
   return new Date(ms).toLocaleString(tag, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+/** #220: "Give your AIOS a face", where the avatar will be. It has the id the avatar's card will have, so a place or a
+ *  fold the operator gave it carries over. The click runs /avatar in the primary session, which asks its questions there.
+ *  True when the card is new. */
+function paintAvatarInvite(panel, name) {
+  let b = boardCards.get(name);
+  const isNew = !b || !b.invite;
+  if (isNew) {
+    if (b) b.card.remove();
+    b = { card: el('div', 'pcard'), icon: 'robot', invite: true };
+    b.card.id = boardCardId(name);
+    boardCards.set(name, b);
+    panel.appendChild(b.card);
+  }
+  const loc = window.i18n.getLocale();
+  if (b.sig === loc) return false;
+  b.sig = loc;
+  const make = el('button', 'phhelp', t('avatar.make'));
+  make.type = 'button';
+  make.addEventListener('click', () => void runInPrimary('/avatar'));
+  b.card.replaceChildren(pulseTitle(b.card, b.card.id, t('avatar.title')), el('div', 'avatarnote', t('avatar.note')), make);
+  return isNew;
+}
+
 async function refreshBoards() {
   const panel = document.getElementById('panel');
   if (!panel || !window.glassShell.listBoards) return;
   let rows = [];
   try { rows = await window.glassShell.listBoards(); } catch { rows = []; }
+  const invite = avatarInviteHidden ? '' : await window.glassShell.avatarInvite().catch(() => '');
   const seen = new Set(rows.map((r) => r.name));
+  if (invite) seen.add(invite);
   for (const [name, b] of boardCards) {   // a deleted folder takes its card with it
     if (!seen.has(name)) { b.card.remove(); boardCards.delete(name); }
   }
   let added = false;
   for (const r of rows) {
     let b = boardCards.get(r.name);
-    if (!b) {
+    const placeholder = b && b.invite ? b.card : null;   // #220: the avatar is here; its card takes the placeholder's place
+    if (!b || placeholder) {
       const card = el('div', 'pcard pboard');
       card.id = boardCardId(r.name);
       const frame = document.createElement('iframe');
@@ -1439,7 +1467,7 @@ async function refreshBoards() {
       const wrap = el('div', 'boardwrap');           // resizable by its corner; the page cannot size itself (no scripts)
       wrap.appendChild(frame);
       card.appendChild(wrap);
-      panel.appendChild(card);
+      if (placeholder) placeholder.replaceWith(card); else panel.appendChild(card);
       b = { card, frame, wrap, url: '' };
       boardCards.set(r.name, b);
       added = true;
@@ -1469,6 +1497,7 @@ async function refreshBoards() {
       b.card.insertBefore(row, b.wrap);
     }
   }
+  if (invite && !rows.some((r) => r.name === invite) && paintAvatarInvite(panel, invite)) added = true;
   if (added) applyPulseOrder();   // a board the operator already moved goes back where they put it
 }
 
@@ -4708,7 +4737,7 @@ function makeTab(id, name, iconName) {
            set and must survive — that is the half of tab renaming the two v0.7.0 fixes could not cover.
            `manualName` is therefore set ONLY here, never for a session: setting it on a session
            would block the forward dance and re-create the mismatch from the other side. */
-        if (pane.isSession && !pane.exited) {
+        if (pane.isSession && !pane.exited && !pane.attached) {
           pane.manualName = false;   // #278 (review): the operator renamed the SESSION, so the tab follows the name it announces
           submitToPty(id, '/rename ' + next);
           toast(t('tab.renameSession', { name: next }));
@@ -5258,6 +5287,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
        they just set. Naming is cosmetic, so an operator's choice simply outranks the announcement;
        DELIVERABILITY below is untouched, because that needs proof and a label is not proof. */
     if (!panes.get(id)?.manualName) renamePane(id, nm);
+    if (p.attached) return;   // #299: a tmux that passes the session's title on. The tab is a view of that tmux, whatever it shows, never the session
     /* Review blocker 6: confirm against every registered session, not the panel's filtered list. */
     const running = ((pulse.lastRunning || {}).alive || (pulse.lastRunning || {}).running || []);
     /* name-ok: the FIRST guess only. When the name turns out to be ambiguous the block below
@@ -9000,6 +9030,7 @@ window.glassShell.onIntent(async (m) => {
       const hit = byName(m.name, m.id);
       const p = hit ? panes.get(hit[0]) : null;
       if (!p || p.exited) { window.glassShell.busSendResult(m.name, false, 'no pane by that name in this surface'); return; }
+      if (p.attached) { window.glassShell.busSendResult(m.name, false, 'it runs in tmux, and AIOS types nothing there'); return; }   // #299
       if (!p.isSession) { window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)'); return; }
       /* #81, #433: the last word is the pane's, with no gap: while its box holds text that was not sent, say so and type
          nothing. The bus keeps the request and does not spend an attempt on it. The one text that does not count is this
@@ -15000,6 +15031,7 @@ function openSettingsTab() {
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
       ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
     ];
+    if (await window.glassShell.avatarInvite().catch(() => '')) CARDS.push(['pAvatar', 'avatar.title']);   // #220: only while there is no avatar
     const hiddenNow = new Set(cfg.hiddenCards || []);
     const cardsBtn = document.createElement('button');
     cardsBtn.className = 'tinput tpick';
@@ -15019,6 +15051,7 @@ function openSettingsTab() {
       const list = [...hiddenNow];
       await window.glassShell.setSetting('hiddenCards', list);
       applyHiddenCards(list);
+      void refreshBoards();   // the avatar's placeholder comes or goes now, not at the next pass
       paintCardsBtn();
       toast(t('settings.saved'));
     });

@@ -11,12 +11,18 @@ import * as path from 'path';
 import type { Protocol, WebContents } from 'electron';
 import {
   BOARD_SCHEME, BOARD_MIME, BOARD_MAX_BYTES, boardId, boardRelPath, boardResponseHeaders,
-  boardRows, boardNavigationAllowed, isBoardName, type BoardEntry, type BoardRow,
+  boardRows, boardNavigationAllowed, isBoardName, avatarInviteShows, type BoardEntry, type BoardRow,
 } from '../core/boards';
 
 /** `$AIOS_BOARDS_DIR` or `~/.aios/boards`, read at call time so tests and the smoke can point it at a fixture. */
 export function boardsDir(): string {
   return process.env.AIOS_BOARDS_DIR || path.join(os.homedir(), '.aios', 'boards');
+}
+
+/** The text of a regular file. Anything else is refused before it is opened: these reads run in the main process, on a timer. */
+function readRegular(file: string): string {
+  if (!fs.statSync(file).isFile()) throw new Error('not a regular file');
+  return fs.readFileSync(file, 'utf8');
 }
 
 function readEntries(dir: string): BoardEntry[] {
@@ -34,7 +40,7 @@ function readEntries(dir: string): BoardEntry[] {
     } catch { /* not a board */ }
     const cfg = path.join(folder, 'board.json');
     if (fs.existsSync(cfg)) {
-      try { e.boardJson = fs.readFileSync(cfg, 'utf8'); } catch (err) { e.boardJsonError = `board.json: ${(err as Error).message}`.slice(0, 160); }
+      try { e.boardJson = readRegular(cfg); } catch (err) { e.boardJsonError = `board.json: ${(err as Error).message}`.slice(0, 160); }
     }
     out.push(e);
   }
@@ -44,6 +50,18 @@ function readEntries(dir: string): BoardEntry[] {
 /** The sidebar's rows. Cheap (a readdir and two stats per folder), so the renderer can poll it. */
 export function listBoards(now = Date.now()): BoardRow[] {
   return boardRows(readEntries(boardsDir()), now);
+}
+
+/** #220: the primary session's name when the sidebar should offer to make its avatar, else ''. Read only, like the rest. */
+export function avatarInvite(primary: string, root: string | undefined, home = os.homedir()): string {
+  if (!root || !isBoardName(primary)) return '';
+  let choice: string | undefined;
+  try { choice = readRegular(path.join(home, '.aios', 'avatar.json')); } catch { /* nobody has chosen yet */ }
+  return avatarInviteShows({
+    primary, choice,
+    hasCard: fs.existsSync(path.join(boardsDir(), primary, 'index.html')),
+    hasSkill: fs.existsSync(path.join(root, 'skills', 'aios', 'avatar', 'SKILL.md')),
+  }) ? primary : '';
 }
 
 /** host → the board's real folder, or null. Re-read per request: boards come and go while the App runs. */
