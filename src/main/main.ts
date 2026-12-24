@@ -75,6 +75,7 @@ import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
+import { teamCheck, teamLaunch } from './teamPlan';
 import { liveHolder } from './liveHolder';
 import { resumedId } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
@@ -2534,6 +2535,8 @@ ipcMain.handle('ask:destinations', () => ({
   agents: aios.discoverAgents().map((a) => ({ name: a.name, desc: a.description ?? '', group: a.group })),   // group: the agent's bundle folder, its colour in the chat (#109)
 }));
 ipcMain.handle('hat:agent', (_e, name: unknown) => (typeof name === 'string' ? aios.hatAgent(name) : null));   // #109: a hat line's agent, by file
+ipcMain.handle('team:check', (_e, team: unknown) => teamCheck(team));   // #187: what a project note's team plan says now
+ipcMain.handle('team:launch', (_e, team: unknown, hash: unknown) => teamLaunch(team, hash));   // only from the card's Launch button
 ipcMain.handle('hat:agents', () => aios.hatAgents());   // #109: every agent a hat line may name, read once by the chat
 ipcMain.handle('ask:send', (_e, dest: QuickBarDestination, text: unknown) => writeAskRequest(dest, String(text ?? ''), {
   inboxDir,

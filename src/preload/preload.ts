@@ -119,6 +119,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   /** The agent a hat line names, if a file agents/**\/<name>.md exists: its purpose and bundle folder (#109). */
   hatAgent: (name: string): Promise<{ name: string; desc: string; group: string } | null> => ipcRenderer.invoke('hat:agent', name),
   /** Every agent a hat line may name, by the same rule (#109). */
+  teamCheck: (team: string): Promise<unknown> => ipcRenderer.invoke('team:check', team),
+  teamLaunch: (team: string, hash: string): Promise<unknown> => ipcRenderer.invoke('team:launch', team, hash),
   hatAgents: (): Promise<Array<{ name: string; desc: string; group: string }>> => ipcRenderer.invoke('hat:agents'),
   askSend: (dest: { kind: string; name: string }, text: string) => ipcRenderer.invoke('ask:send', dest, text),
   // vault-scoped fs for explorer + viewers
