@@ -49,12 +49,12 @@ test('#433: the page and the shared module read the same box from the same scree
 test('#433: and both know the same message as the surface\'s own', () => {
   const long = 'the long brief '.repeat(65) + 'END';
   let yes = 0;
-  for (const message of ['run the brief', long]) for (const shown of ['', 'run the brief', 'run the brief please', '[Pasted text #1]', '[Pasted text #2]ND', '[Pasted text #1] and mine'])
+  for (const message of ['run the brief', long]) for (const shown of ['', 'run the brief', 'run the brief please', '[Pasted text #1]', '[Pasted text #2]ND', '[Pasted text #1] and mine', 'the long [Pasted text #4] brief [Pasted text #5] END', '[Pasted text #1]' + ' the [Pasted text #2]'.repeat(12) + ' and mine'])
     for (const untouched of [true, false]) {
       const p = Object.assign(pane(boxed('❯ ' + shown)), { busTyped: message.replace(/\s+/g, ''), busTypedAt: NOW - 20_000, lastKeyAt: untouched ? NOW - 60_000 : NOW - 10_000 });
       const shared = boxHoldsMessage(shown, message, untouched);
       if (shared) yes++;
       assert.equal(page.waiting(p), shared, `${shown || '(empty)'} · ${message.length} characters · ${untouched ? 'untouched' : 'touched'}`);
     }
-  assert.equal(yes, 4, 'control: the short text twice, the two labels once each');
+  assert.equal(yes, 5, 'control: the short text twice, three rows with labels once each');
 });

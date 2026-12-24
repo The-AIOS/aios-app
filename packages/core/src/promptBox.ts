@@ -64,5 +64,10 @@ export function boxHoldsMessage(box: string, message: string, untouched: boolean
   if (seen === sent) return true;
   const shown = seen.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
   if (shown.length < 2 || sent.length < 400 || !untouched) return false;
-  return new RegExp('^' + shown.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$').test(sent);
+  /* The pieces shown, in order, each label standing for one character or more. Leftmost first is enough, and stays quick. */
+  const last = shown.pop() as string, head = shown.shift() as string;
+  if (!sent.startsWith(head)) return false;
+  let at = head.length;
+  for (const piece of shown) { const i = sent.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
+  return sent.length - last.length > at && sent.endsWith(last);
 }

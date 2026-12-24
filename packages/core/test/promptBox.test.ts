@@ -50,5 +50,9 @@ test('a surface\'s own message, unsent: known by its text, or by the label Claud
     assert.equal(boxHoldsMessage(shown, long, false), false, `${shown}: touched since, so whose text it is is not known`);
   }
   assert.equal(boxHoldsMessage('[Pasted text #1] and mine', long, true), false);
+  const t0 = Date.now();
+  assert.equal(boxHoldsMessage('[Pasted text #1]' + 'the[Pasted text #2]'.repeat(30) + ' and mine', long, true), false);
+  assert.ok(Date.now() - t0 < 1000, 'many labels take no longer than one');
+  assert.equal(boxHoldsMessage(long.slice(0, 600) + '[Pasted text #1]' + long.slice(600), long, true), false, 'a label stands for something');
   assert.equal(boxHoldsMessage('[Pasted text #1]', 'run the brief', true), false, 'a short message is never drawn as a label');
 });

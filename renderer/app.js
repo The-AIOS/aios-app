@@ -5306,7 +5306,12 @@ function busTextWaiting(p) {
   if (box === p.busTyped) return true;
   const shown = box.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
   if (shown.length < 2 || p.busTyped.length < 400 || !p.busTypedAt || (p.lastKeyAt || 0) > p.busTypedAt) return false;
-  return new RegExp('^' + shown.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$').test(p.busTyped);
+  /* The pieces shown, in order, each label standing for one character or more. Leftmost first is enough, and stays quick. */
+  const last = shown.pop(), head = shown.shift();
+  if (!p.busTyped.startsWith(head)) return false;
+  let at = head.length;
+  for (const piece of shown) { const i = p.busTyped.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
+  return p.busTyped.length - last.length > at && p.busTyped.endsWith(last);
 }
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
