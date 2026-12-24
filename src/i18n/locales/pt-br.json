@@ -1017,6 +1017,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Fica em {path}",
   "designer.noneOfYours": "Você ainda não tem um {kind} próprio — crie um primeiro.",
+  "designer.noFolder": "A pasta do AIOS não foi encontrada, então não há nada para listar. Escolha-a em Configurações → Cofre.",
   "designer.updatingNote": "Atualizando {path} — só esse arquivo será editado.",
   "designer.createWithBuilder": "Criar este {kind} com o AIOS Builder",
   "designer.updateWithBuilder": "Atualizar este {kind} com o AIOS Builder",

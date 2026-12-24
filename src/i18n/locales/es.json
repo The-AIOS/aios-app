@@ -1017,6 +1017,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Vive en {path}",
   "designer.noneOfYours": "Todavía no tienes un {kind} propio — crea uno primero.",
+  "designer.noFolder": "No se encontró la carpeta de AIOS, así que no hay nada que mostrar. Elígela en Ajustes → Bóveda.",
   "designer.updatingNote": "Actualizando {path} — solo se editará ese archivo.",
   "designer.createWithBuilder": "Crear este {kind} con AIOS Builder",
   "designer.updateWithBuilder": "Actualizar este {kind} con AIOS Builder",
