@@ -166,6 +166,13 @@ value for every file name and digest on the draft. No updater reads a draft, so 
 first (for the App, the Intel install on the draft's universal dmg; the dmg's `shasum -a 256` must equal its
 listed digest). Record the pin with the hand check.
 
+**Rehearse an update on Windows** (#437), while the release is still a draft: **Actions → Rehearse an update (Windows) →
+Run workflow** from `main`, with the tag and the number of its *Release (Windows)* run. On a new GitHub computer it
+installs that run's signed installer, offers it the same file as the next version, and looks at what Windows has
+afterwards. It needs no approval, because it signs and publishes nothing. Compare the `sha256` it prints with
+`AIOS-x64.exe` on the draft. It does not cover the real download page, Windows' own warnings, an everyday account or
+open sessions. The Mac has its own: `scripts/rehearse-update.mjs`.
+
 After the hand check passes, start **Actions → Publish release → Run workflow** from `main`, with the tag and
 the pin. It runs in the `release` environment, so approve it like the lanes. Then the gate:
 
