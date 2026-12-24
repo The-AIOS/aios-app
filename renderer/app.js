@@ -1090,13 +1090,13 @@ function renderAgentsCard(rows) {
   }
   A.style.display = rows.length && !A.dataset.off ? '' : 'none';
 }
+const agentsRepaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
 /** Start one session per line, one after the other, and stamp each line whose session started. */
 async function runSuggestions(list) {
   const todo = list.filter((s) => !agentsStarting.has(s.raw));
-  const repaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
   if (!todo.length) return;
   for (const s of todo) agentsStarting.add(s.raw);
-  repaint();
+  agentsRepaint();
   const started = new Set();
   try {
     if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
@@ -1110,7 +1110,7 @@ async function runSuggestions(list) {
     }
   } finally {
     for (const s of todo) if (!started.has(s.raw)) agentsStarting.delete(s.raw);
-    repaint();
+    agentsRepaint();
   }
 }
 /** One session for one line, in its own tab. True when it started; when it did not, whatever stopped it has said why. */
@@ -17520,16 +17520,24 @@ async function pickDaily() {
   if (v) void runWhere('/aios:' + v, v);
 }
 async function pickSuggestion() {
-  const { suggestions } = await window.glassShell.aiosLists();
+  const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
   const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
-  if (!v) return;
-  let sent = false;
-  if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-  else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
-  /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
-     line is not handed out twice. Backing out of "run where?" hands nothing over. */
-  if (sent && v.raw) await window.glassShell.aiosStampSuggestion(v.raw);
+  if (!v || agentsStarting.has(v.raw)) return;   // the card may have started it while the list was open
+  agentsStarting.add(v.raw);   // held as the card holds one, until it is marked
+  agentsRepaint();
+  let sent = false, marked = false;
+  try {
+    if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
+    else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
+    /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
+       line is not handed out twice. Backing out of "run where?" hands nothing over. */
+    if (sent) marked = await window.glassShell.aiosStampSuggestion(v.raw).catch(() => false);
+  } finally {
+    if (!sent || marked) agentsStarting.delete(v.raw);
+    else toast(t('suggestion.notMarked', { task: suggestionLabel(v.task).slice(0, 60) }));
+    agentsRepaint();
+  }
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));

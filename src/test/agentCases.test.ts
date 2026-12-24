@@ -139,20 +139,21 @@ test('stampAgentSuggestion: the dispatched line leaves the list and the count', 
 
 // The picker lives in the renderer; these EXECUTE the real function out of renderer/app.js.
 const app = fs.readFileSync(path.join(REPO, 'renderer', 'app.js'), 'utf8');
-function pickerHarness(pick: unknown, dispatched: boolean) {
+function pickerHarness(pick: unknown, dispatched: boolean, over: { held?: string[]; stamps?: boolean; meanwhile?: string } = {}) {
   const m = /async function pickSuggestion\(\) \{[\s\S]*?\n\}/.exec(app);
   if (!m) assert.fail('pickSuggestion must be findable in renderer/app.js');
   const ran: string[] = [];
   const stamped: string[] = [];
   const window = { glassShell: {
     aiosLists: async () => ({ suggestions: [pick] }),
-    aiosStampSuggestion: async (r: string) => { stamped.push(r); return true; },
+    aiosStampSuggestion: async (r: string) => { stamped.push(r); return over.stamps !== false; },
   } };
-  const run = new Function('window', 'toast', 't', 'listModal', 'runWhere', m[0] + '\n' + pageFn('suggestionLabel') + 'return pickSuggestion;')(
-    window, () => undefined, (k: string) => k, async () => pick,
-    async (slash: string) => { ran.push(slash); return dispatched; },
+  const held = new Set(over.held || []), during: string[][] = [], toasts: string[] = [];
+  const run = new Function('window', 'toast', 't', 'listModal', 'runWhere', 'agentsStarting', 'agentsRepaint', m[0] + '\n' + pageFn('suggestionLabel') + 'return pickSuggestion;')(
+    window, (x: string) => toasts.push(x), (k: string) => k, async (_t: string, rows: unknown[]) => { assert.equal(rows.length, 1); if (over.meanwhile) held.add(over.meanwhile); return pick; },
+    async (slash: string) => { ran.push(slash); during.push([...held]); return dispatched; }, held, () => undefined,
   ) as () => Promise<void>;
-  return { run, ran, stamped };
+  return { run, ran, stamped, held, during, toasts };
 }
 
 test('picker: a dispatched agent suggestion is stamped', async () => {
@@ -174,6 +175,23 @@ test('picker: backing out of "run where?" stamps nothing', async () => {
   await h.run();
   assert.equal(h.ran.length, 1);
   assert.deepEqual(h.stamped, [], 'nothing was handed to an agent, so the line stays open');
+  assert.deepEqual([h.during, [...h.held]], [[['RAW']], []], 'held while it was being started, free again after');
+});
+
+test('picker: a line that is starting, or that started and could not be marked, is not offered, and one it starts is held the same way', async () => {
+  const line = { task: 'Draft the deck', agent: 'deck-builder', raw: 'RAW' };
+  const taken = pickerHarness(line, true, { held: ['RAW'] });
+  await taken.run();
+  assert.deepEqual([taken.ran, taken.toasts], [[], ['suggestion.none']]);
+  const raced = pickerHarness(line, true, { meanwhile: 'RAW' });
+  await raced.run();
+  assert.deepEqual([raced.ran, [...raced.held]], [[], ['RAW']], 'the card started it while the list was open');
+  const kept = pickerHarness(line, true, { stamps: false });
+  await kept.run(); await kept.run();
+  assert.deepEqual([kept.ran.length, [...kept.held], kept.toasts], [1, ['RAW'], ['suggestion.notMarked', 'suggestion.none']]);
+  const done = pickerHarness(line, true);
+  await done.run();
+  assert.deepEqual([done.during, [...done.held]], [[['RAW']], []]);
 });
 
 test('the stamp is wired end to end: one channel name, and the badge is re-posted', () => {
@@ -232,7 +250,7 @@ interface Line { task: string; agent?: string; command?: string; url?: string; r
 function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean; handoff?: boolean } = {}) {
   const note = [...open], did: string[] = [], toasts: string[] = [], tabs: string[] = [];
   const run = new Function('window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf',
-    ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions'].map(pageFn).join('') + 'return runSuggestions;')(
+    ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions'].map(pageFn).join('') + 'const agentsRepaint = () => renderAgentsCard([]);return runSuggestions;')(
     { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => (over.handoff === false ? { error: 'no room' } : p), askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
       aiosStampSuggestion: async (raw: string) => { if (over.stamps === false) return false; const i = note.findIndex((x) => x.raw === raw); if (i >= 0) note.splice(i, 1); did.push('stamped ' + raw); return i >= 0; } } },
     (x: string) => toasts.push(x), (k: string, v?: { task: string; why?: string }) => (v ? [k, v.task, v.why].filter(Boolean).join(' | ') : k), {}, () => { /* */ }, new Set(), async () => over.ready !== false, async () => true,
