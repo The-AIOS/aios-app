@@ -1440,7 +1440,7 @@
   "chat.hat.wornFailed": "Δεν ήταν δυνατό να μπει το καπέλο του {name}",
   "chat.hat.chip": "Αυτή η συνεδρία φοράει το καπέλο του {name}",
   "chat.hat.boxBusy": "Στείλε ή σβήσε πρώτα αυτό που γράφεις.",
-  "chat.queued": "Σε αναμονή · στέλνεται όταν τελειώσει αυτός ο γύρος",
+  "chat.queued": "Σε αναμονή · ο Claude το διαβάζει μόλις μπορέσει",
   "chat.copied": "αντιγράφηκαν {n} χαρακτήρες στο πρόχειρο",
   "chat.claude": "{name}",
   "chat.placeholder": "Message {name}…",
