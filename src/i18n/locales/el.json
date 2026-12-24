@@ -1017,6 +1017,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Βρίσκεται στο {path}",
   "designer.noneOfYours": "Δεν έχεις ακόμα δικό σου {kind} — δημιούργησε ένα πρώτα.",
+  "designer.noFolder": "Ο φάκελος AIOS δεν βρέθηκε, οπότε δεν υπάρχει κάτι να εμφανιστεί. Διάλεξέ τον στις Ρυθμίσεις → Vault.",
   "designer.updatingNote": "Ενημέρωση του {path} — θα τροποποιηθεί μόνο αυτό το αρχείο.",
   "designer.createWithBuilder": "Δημιουργία {kind} με AIOS Builder",
   "designer.updateWithBuilder": "Ενημέρωση {kind} με AIOS Builder",

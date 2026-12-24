@@ -8087,7 +8087,7 @@ window.glassShell.onFileChanged?.((m) => {
 /* The framework or vault just appeared (or moved). The tree was built when neither existed, so it
    is not stale — it is empty, next to a vault full of files. Rebuild it rather than waiting for a
    file event inside roots we were never watching. */
-window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); });
+window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); window.dispatchEvent(new Event('aios-roots')); });
 /* Claude's own config changed — from an inline `/config`, another session, or a hand edit. Repaint
    an OPEN Settings tab so the mirror is current without the operator reopening it. Only repaints
    what is on screen: a hidden tab rebuilds when it is shown, which is the same deferral the
@@ -14487,6 +14487,23 @@ function settingsClaudeLanguageRow(wrap) {
   void window.glassShell.claudeLanguage().then(paint).catch(() => paint(null));
 }
 
+/* Settings, at the row that says where the AIOS folder is. The row sits in the folded Advanced part, so it is unfolded for
+   this visit; the operator's own choice of fold is not changed. */
+let vaultSettingWanted = false;
+async function openVaultSetting() {
+  const settings = () => [...panes.values()].find((p) => p.path === '::settings');
+  vaultSettingWanted = true;
+  try {
+    const was = settings();
+    openSettingsTab();
+    if (was && was.rebuild) await was.rebuild();
+    for (let i = 0; i < 60; i++) {
+      const row = settings()?.el.querySelector('.setvault');
+      if (row) { row.scrollIntoView({ block: 'center' }); row.focus(); return; }
+      await new Promise((r) => setTimeout(r, 50));   // the page is built in steps
+    }
+  } finally { vaultSettingWanted = false; }
+}
 function openSettingsTab() {
   openToolTab('::settings', t('settings.title'), async (body) => {
     const wrap = document.createElement('div');
@@ -15238,6 +15255,7 @@ function openSettingsTab() {
     const h4 = el('button', 'tfold'); h4.type = 'button';
     let advOpen = false;
     try { advOpen = localStorage.getItem('settingsAdvOpen') === '1'; } catch { /* default closed */ }
+    if (vaultSettingWanted) advOpen = true;
     const advBody = el('div', 'tfoldbody');
     const paintFold = () => {
       h4.innerHTML = icon(advOpen ? 'chevD' : 'chevR', 12) + '<span>' + t('settings.advanced') + '</span>';
@@ -15272,7 +15290,7 @@ function openSettingsTab() {
        resolved so a typo is visible immediately rather than as an empty app. */
     const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', shown: '', source: 'default' }));
     const vpIn = document.createElement('input');
-    vpIn.className = 'tinput';
+    vpIn.className = 'tinput setvault';
     vpIn.value = fp.value;
     vpIn.placeholder = fp.resolved || '~/aios';
     vpIn.addEventListener('change', async () => {
@@ -16686,7 +16704,7 @@ function openDesignerTab() {
   openToolTab('::designer', t('designer.title'), (body) => {
     const wrap = el('div', 'tool');
     body.appendChild(wrap);
-    const st = { mode: 'create', kind: 'agent', targetPath: '' };
+    const st = { mode: 'create', kind: 'agent', targetPath: '', none: '' };   // none: why there is nothing to update ('mine' | 'folder')
 
     wrap.appendChild(el('div', 'tbig', t('designer.title')));
     wrap.appendChild(el('div', 'tsub', t('designer.sub')));
@@ -16714,8 +16732,8 @@ function openDesignerTab() {
     }
     const pickMine = el('button', 'vbtn dzpick');
     pickMine.addEventListener('click', async () => {
-      const list = (await window.glassShell.designerCatalog(st.kind).catch(() => [])).filter((x) => x.custom);
-      if (!list.length) { toast(t('designer.noneOfYours', { kind: t('designer.kind.' + st.kind) })); return; }
+      const list = await loadMine();
+      if (!list || !list.length) return;   // the reason is on the page
       const pick = await listModal(t('designer.pickMine'), list.map((x) => ({
         label: x.name, desc: x.description ? x.description.slice(0, 90) : x.path, icon: 'file', value: x,
       })), t('designer.pickMinePlaceholder'));
@@ -16732,7 +16750,37 @@ function openDesignerTab() {
       }
       paintAll();
     });
-    wrap.append(kindTitle, kinds, about, home, pickMine);
+    /* Nothing to update: the reason and the next step stand where the button would (#422). It was a notice that went away,
+       and the same one whether there was no custom unit or no AIOS folder at all. */
+    const none = el('div', 'dznone');
+    const noneWhy = el('div', 'dzabout');
+    const noneDo = el('button', 'vbtn');
+    noneDo.addEventListener('click', () => {
+      if (st.none === 'folder') { void openVaultSetting(); return; }
+      st.mode = 'create'; st.targetPath = ''; paintAll(); nameIn.focus();
+    });
+    none.append(noneWhy, noneDo);
+    let mineSeq = 0;
+    async function loadMine() {
+      const n = ++mineSeq;
+      const r = await window.glassShell.designerCatalog(st.kind).catch(() => null);
+      if (n !== mineSeq) return null;   // another kind was chosen meanwhile
+      const list = r ? r.list.filter((x) => x.custom) : null;
+      st.none = !r || list.length ? '' : r.found ? 'mine' : 'folder';
+      paintMine(); paintGo();
+      return list;
+    }
+    function paintMine() {
+      const upd = st.mode === 'update';
+      const kind = t('designer.kind.' + st.kind);
+      pickMine.style.display = upd && !st.none ? '' : 'none';
+      none.style.display = upd && st.none ? '' : 'none';
+      noneWhy.textContent = st.none === 'folder' ? t('designer.noFolder') : t('designer.noneOfYours', { kind });
+      noneDo.textContent = st.none === 'folder' ? t('nextSteps.phoneGo') : t('designer.create', { kind });
+    }
+    const onRoots = () => { if (!wrap.isConnected) window.removeEventListener('aios-roots', onRoots); else if (st.mode === 'update') void loadMine(); };
+    window.addEventListener('aios-roots', onRoots);   // the folder was chosen: the page says so without being reopened
+    wrap.append(kindTitle, kinds, about, home, pickMine, none);
 
     // ── 3. the brief: who · what · how ──
     // "Tell the builder" heading carries the Clear action on its right — it only appears
@@ -16789,7 +16837,8 @@ function openDesignerTab() {
         : t('designer.createWithBuilder', { kind: t('designer.kind.' + st.kind) });
       go.disabled = !named || !said || !targeted;
       clear.hidden = !(nameIn.value.trim() || descIn.value.trim() || bodyTa.value.trim() || st.targetPath);
-      goHint.textContent = !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
+      goHint.textContent = st.mode === 'update' && st.none ? ''
+        : !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
         : !named ? t('designer.needName')
         : !said ? t('designer.needBody')
         : t('designer.builderNote');
@@ -16802,12 +16851,14 @@ function openDesignerTab() {
       home.style.display = upd ? 'none' : '';
       about.textContent = t('designer.about.' + st.kind);
       home.textContent = t('designer.livesAt', { path: t('designer.home.' + st.kind) });
-      pickMine.style.display = upd ? '' : 'none';
       pickMine.textContent = st.targetPath
         ? t('designer.updatingNote', { path: st.targetPath })
         : t('designer.pickMine', { kind: t('designer.kind.' + st.kind) });
+      st.none = '';
+      paintMine();
       paintFields();
       paintGo();
+      if (upd) void loadMine();
     }
     paintAll();
   });

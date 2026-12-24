@@ -43,6 +43,7 @@ import { isWritten, isPersonalized, missingEvidence, hasPlaceholders, type Perso
 import personaPersonal from './personas/personal-family.json';
 import personaFounder from './personas/founder-operator.json';
 import { FOLDER_SORT_KEY, MASTER_SORT_KEY, normalizeSortMode, setFolderSort, type FolderSortMap, type SortMode } from '../core/sort';
+import { catalogPlace } from '../core/designer';
 import { t, setLocale, normalizeLocale, normalizeLocalePref, type Locale, type LocalePref } from '../i18n';
 import { claudeLanguageChoice, claudeLanguageSuggestion } from '@the-aios/surface-core/claudeLanguage';
 
@@ -4547,6 +4548,8 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
 // ── Agent/Skill Designer (compose in src/core/designer.ts — this is the fs glue) ──
 
 export interface DesignerEntry { name: string; description: string; group: string; path: string; custom: boolean; }
+/** `found`: there is an AIOS folder. An empty list without it means something else than an empty list with it (#422). */
+export interface DesignerCatalog { found: boolean; list: DesignerEntry[]; }
 
 /**
  * Read one of the operator's own units back into the Designer's fields, so "update mine"
@@ -4587,16 +4590,19 @@ export function designerRead(relPath: string): { description: string; body: stri
  * (bundled) or UPDATE (their own, under `custom/`). The app reads; `aios-builder` writes.
  * Paths come back relative to the framework root — that's what the brief quotes.
  */
-export function designerCatalog(kind: string): DesignerEntry[] {
+export function designerCatalog(kind: string): DesignerCatalog {
   const root = frameworkRoot();
-  if (!root) return [];
-  const rel = (abs: string) => (abs.startsWith(root) ? abs.slice(root.length).replace(/^\/+/, '') : abs);
-  const isCustom = (p: string) => /(^|\/)custom(\/|$)/.test(p);
+  if (!root || !fs.existsSync(path.join(root, 'CLAUDE.md'))) return { found: false, list: [] };   // readiness()'s marker, read fresh
+  return { found: true, list: designerEntries(root, kind) };
+}
+
+function designerEntries(root: string, kind: string): DesignerEntry[] {
+  const place = (abs: string) => catalogPlace(root, abs, path.sep);
   if (kind === 'agent') {
-    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, path: rel(a.filePath), custom: isCustom(rel(a.filePath)) }));
+    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, ...place(a.filePath) }));
   }
   if (kind === 'skill') {
-    return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, path: rel(s.filePath), custom: isCustom(rel(s.filePath)) }));
+    return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, ...place(s.filePath) }));
   }
   if (kind === 'command') {
     // A command is a file INSIDE a plugin (`<plugin>/commands/<name>.md`) — so list the
@@ -4612,7 +4618,7 @@ export function designerCatalog(kind: string): DesignerEntry[] {
         const p = path.join(pluginRel, 'commands', f);
         let description = '';
         try { description = String(parseFrontmatter(fs.readFileSync(path.join(root, p), 'utf8')).description || ''); } catch { /* fine */ }
-        out.push({ name: `${handle}:${slug}`, description, group: custom ? 'custom' : handle, path: p, custom });
+        out.push({ name: `${handle}:${slug}`, description, group: custom ? 'custom' : handle, path: place(path.join(root, p)).path, custom });
       }
     };
     for (const [dir, custom] of [['plugins', false], [path.join('plugins', 'custom'), true]] as const) {
