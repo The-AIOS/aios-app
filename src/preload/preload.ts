@@ -213,7 +213,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   starterPacks: (): Promise<{ id: string; tasks: string[]; agents: string[] }[]> => ipcRenderer.invoke('starter:packs'),
   starterApply: (id: string): Promise<{ id: string; tasks: number; agents: string[] } | null> => ipcRenderer.invoke('starter:apply', id),
   // Agent/Skill Designer: compose file + registry entry for live preview + save
-  designerCatalog: (kind: string): Promise<{ name: string; description: string; group: string; path: string; custom: boolean }[]> => ipcRenderer.invoke('designer:catalog', kind),
+  designerCatalog: (kind: string): Promise<{ found: boolean; list: { name: string; description: string; group: string; path: string; custom: boolean }[] }> => ipcRenderer.invoke('designer:catalog', kind),
   taskHandoff: (prompt: string, name?: string): Promise<string | { error: string }> => ipcRenderer.invoke('task:handoff', { prompt, name }),
   askName: (intent: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:name', intent, panes),
   askUnique: (name: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:unique', name, panes),
