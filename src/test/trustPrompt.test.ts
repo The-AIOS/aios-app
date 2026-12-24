@@ -98,6 +98,19 @@ test('wiring: main watches a bus tab, or one opened behind the others, started w
   assert.equal(/\.write\(/.test(watchBlock), false, 'the App must never answer the trust question itself');
 });
 
+test('the notice for a waiting tab is said in the person\'s language: which tab, that they answer, and how not to be asked again', () => {
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  assert.match(main, /t\('trust\.waiting', \{ name: String\(opts\.name\), command: trustRunLine\(typedShellFor\(process\.platform\)\) \}\)/);
+  const said = new Set<string>();
+  for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const b = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>, x = b['trust.waiting'];
+    said.add(x);
+    for (const part of ['{name}', '{command}', 'Claude Code', 'Yes', '/exit', 'AIOS']) assert.ok(x.includes(part), l + ': ' + part);
+    if (l !== 'en') assert.doesNotMatch(b['chat.skin.prompt.trust'] + b['chat.skin.dlg.kind.trust'], /asks whether/, l);
+  }
+  assert.equal(said.size, 5);
+});
+
 test('third review of #182: the letter clears only for the session that tab started, once it has really started', () => {
   const T = 1_800_000_000_000;
   const row = (name: string, startedAt: number, sessionId: string) => ({ name, startedAt, sessionId });

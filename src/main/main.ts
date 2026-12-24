@@ -51,7 +51,8 @@ import { QuickBar, writeAskRequest } from './quickBar';
 import { isBlockedStatus } from '@the-aios/surface-core/attention';
 import type { QuickBarDestination } from '../core/quickBar';
 import { initCommandBus, appLog, inboxDir, reportTrustBlocked, clearTrustBlocked } from './commandBus';
-import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted } from '../core/trustPrompt';
+import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted, trustRunLine } from '../core/trustPrompt';
+import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
 import { transcriptPath } from './transcriptSince';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
@@ -453,11 +454,11 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
         trustWatch.buf = (trustWatch.buf + data).slice(-16_384);
         if (isTrustPrompt(plainForTrust(trustWatch.buf))) {
           trustWatch.until = 0; trustWatch.buf = '';
-          const reason = reportTrustBlocked(String(opts.name));
+          reportTrustBlocked(String(opts.name));
           clearTrustLetterWhenLive(String(opts.name), spawnedAt);
           if (!e.sender.isDestroyed()) {
             e.sender.send('shell:intent', { name: opts.name, background: true, kind: 'focusByName' });
-            e.sender.send('shell:intent', { text: reason.replace(/`([^`]*)`/g, '"$1"'), kind: 'toast' });   // a toast is plain text: the command in quotes, not code marks (the dead letter keeps them)
+            e.sender.send('shell:intent', { text: t('trust.waiting', { name: String(opts.name), command: trustRunLine(typedShellFor(process.platform)) }), kind: 'toast' });   // the person's words, in their language; the dead letter keeps its own
           }
         }
       }
