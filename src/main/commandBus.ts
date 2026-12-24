@@ -16,8 +16,7 @@ import { aiosPlugins, typedTextRefusal, firstPromptRefusal } from '../core/busTe
 import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
-import { settingsToFile } from './advisorFile';
-import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/surface-core/contract4';
+import { contract4LaunchArgs, cleanFrom } from '@the-aios/surface-core/contract4';
 import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
 import { viewHealth, viewWaitMs, viewGoneReason } from './viewHealth';
@@ -1408,10 +1407,9 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     }
     // No task → a bootstrap prompt, so the worker runs its Session Start Ritual on turn
     // one instead of sitting idle (mirrors the `spawn` wrapper).
-    const c4 = contract4Args(req);
-    if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
+    const extraArgs = contract4LaunchArgs({ effort: req.effort });
     const cmd = buildSpawnCmd(aios.shellSettings().claudeCmd, req.name, {
-      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
+      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs, shell: typedShellFor(process.platform),
     });
     // the first prompt the worker receives is bus-typed too — record exactly that text.
     recordTyped(firstPromptText(req.task || 'Start session', taskFile, taskVia) as string, req.name, 'spawn');
@@ -1446,7 +1444,7 @@ async function resumeOrReveal(win: () => BrowserWindow | undefined, heldPath: st
        coordinator with exactly this request, so without the flag every finished worker pulled
        the operator's screen onto the coordinator's tab, mid-sentence. */
     emit(win(), 'focusByName', { name: req.name, background: true });
-    log(`resume '${req.name}' — already running, revealing and delivering${req.effort || req.advisor || req.addDirs !== undefined ? ' (effort/advisor/addDirs NOT applied: a running session cannot change them)' : ''}${req.group ? ` (group '${req.group}' NOT applied: a running session keeps its tab where it is)` : ''}`);
+    log(`resume '${req.name}' — already running, revealing and delivering${req.effort || req.addDirs !== undefined ? ' (effort/addDirs NOT applied: a running session cannot change them)' : ''}${req.group ? ` (group '${req.group}' NOT applied: a running session keeps its tab where it is)` : ''}`);
     if (req.prompt) void runSend(win, heldPath, { ...req, action: 'send' }, Date.now());
     else try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
     return;
@@ -1476,6 +1474,11 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
           + 'It was not reopened under the old name: its terminal and its tab would carry different names, and bus messages to either would be lost.');
         return;
       }
+      const held = aios.listRunningAgents().find((a) => a.sessionId === sid);   // #299: found by its transcript, though not by that name
+      if (held) {
+        markUndelivered(heldPath, req, `resume '${req.name}': that session is already running as '${held.name}' (pid ${held.pid}), so it was not started a second time. Send to '${held.name}' instead.`);
+        return;
+      }
       const refusal = firstPromptRefusal(req.prompt, busPlugins);   // a resume's prompt is a message too (core/busText)
       if (refusal) { markUndelivered(heldPath, req, `resume '${req.name}' refused, the session was not reopened: ${refusal}`); return; }
       const where = launchCwd(heldPath, req);
@@ -1495,9 +1498,8 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
         }
         taskVia = taskTransport(req.prompt as string, paneShellKind(process.platform, process.env.SHELL));
       }
-      const c4 = contract4Args(req);
-      if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
-      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform), name: req.name });
+      const extraArgs = contract4LaunchArgs({ effort: req.effort });
+      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs, shell: typedShellFor(process.platform), name: req.name });
       const typed = firstPromptText(req.prompt, taskFile, taskVia);
       if (typed) recordTyped(typed, req.name, 'resume', req.from);
       // background: the new session opens as a tab with an activity mark; the operator's
@@ -1544,16 +1546,6 @@ function launchAddDirs(heldPath: string, req: BusRequest): string[] | null {
 }
 
 /** spawn / kill act immediately once claimed — nothing about the target can refuse them. */
-/**
- * The arguments contract 4 adds to a launch: `--effort` and the advisor (as
- * `--settings {"advisorModel":…}`). A rung names a fixed model from the contract's table.
- */
-function contract4Args(req: BusRequest): { args: string[] } | { error: string } {
-  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-6),
-     never hooks/resolve-tier, which answers judgment with '' ("inherit the default"). */
-  return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
-}
-
 /* Contract 5: show a file in the viewer for a session that asked (@the-aios/surface-core/openRequest holds
    the checks; inbox-contract-5.md in the framework is the rule).
    THE ROOT is the framework root only: the workspace-folder list lives in a
@@ -1690,6 +1682,7 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
       markUndelivered(heldPath, req, req.fieldError.reason);
       return;
     }
+    if (req.advisorIgnored) log(`${req.action ?? 'spawn'} '${req.name}': its "advisor" field has no effect`);
     if (req.action === 'unknown') {
       /* Refuse a verb we do not implement rather than defaulting it to spawn — see BusAction. */
       markUndelivered(heldPath, req,
