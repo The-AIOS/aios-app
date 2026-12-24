@@ -13322,12 +13322,11 @@ function chatTeamCardState(card, cs, state) {
 }
 /* What a click says to the session is typed for the operator. It goes straight to Claude Code's prompt, never through the message
    box, so words being written there stay. While it can't go (chatTeamHeld) it is kept, and every pulse tries again. */
-/** Why nothing can be typed into this session now, or ''. What chatSkinSendNow looks at, and in terminal view, where nobody reads
- *  the dialogs for the chat, only an empty prompt box will do. */
+/** What is in the way of typing into this session now, or '': what chatSkinSendNow looks at. The chat's reading of the dialogs
+ *  counts in chat view only, the one view it is kept up to date in. */
 function chatTeamHeld(p) {
   const cs = p.chatSkin;
-  if (p.view !== 'chat') return chatSkinPromptEmpty(p) ? '' : 'draft';
-  if (cs.promptKind || cs.lostPrompt || chatSkinPanelOpen(p)) return 'panel';
+  if ((p.view === 'chat' && (cs.promptKind || cs.lostPrompt)) || chatSkinPanelOpen(p)) return 'panel';
   return cs.recording || chatSkinFooterFocus(p) || (!chatSkinPromptEmpty(p) && chatSkinAgentCursor(p) !== null) ? 'draft' : '';
 }
 async function chatTeamFlush(id, p) {
@@ -13336,7 +13335,7 @@ async function chatTeamFlush(id, p) {
   cs.teamTelling = true;
   try {
     if (p.view === 'chat' && chatSkinFooterFocus(p)) await chatSkinFooterRelease(id, p, false);
-    if (panes.get(id) !== p || p.exited || chatTeamHeld(p)) return;
+    if (panes.get(id) !== p || p.exited || chatTeamHeld(p) || !chatSkinPromptEmpty(p)) return;   // nobody pressed a key: only into a prompt box seen empty, in either view
     const text = cs.teamTold.shift();
     if (chatSkinWorking(p)) chatSkinQueueAdd(cs, text);
     cs.lastMsgAt = Date.now();

@@ -89,7 +89,7 @@ test('"closed" is said only of a session that is no longer running', () => {
 
 /* The click, with the page's own functions and a session that only records what is typed into it. */
 const fnOf = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\\(`, 'm').exec(app); assert.ok(m, n); return app.slice(m.index, app.indexOf('\n}\n', m.index) + 3); };
-type Pane = { view: string; exited?: boolean; panel?: boolean; footer?: boolean; draft?: boolean; chatSkin: { input: { value: string; focus(): void }; promptKind?: string; lostPrompt?: boolean; recording?: boolean; teamTold?: string[]; teamLaunches?: Map<string, object> } };
+type Pane = { view: string; exited?: boolean; panel?: boolean; footer?: boolean; draft?: boolean; noBox?: boolean; chatSkin: { input: { value: string; focus(): void }; promptKind?: string; lostPrompt?: boolean; recording?: boolean; teamTold?: string[]; teamLaunches?: Map<string, object> } };
 function click(over: Partial<Pane> = {}, state = 'open') {
   const p: Pane = { view: 'chat', chatSkin: { input: { value: '', focus() { /* */ } } }, ...over };
   const typed: string[] = [], toasts: string[] = [], launches: string[] = [];
@@ -100,7 +100,7 @@ function click(over: Partial<Pane> = {}, state = 'open') {
     ['chatTeamHeld', 'chatTeamFlush', 'chatTeamTell', 'chatTeamCanSay', 'chatTeamLaunchClick'].map(fnOf).join('') + 'return { click: () => chatTeamLaunchClick(cs, card), flush: () => chatTeamFlush(7, panes.get(7)), held: () => chatTeamHeld(panes.get(7)) };')(
     new Map([[7, p]]), { glassShell: { teamLaunch: (team: string, plan: string) => { launches.push(team + ' ' + plan); return new Promise((r) => { answer = r; }); } } },
     (k: string, v?: { names: string }) => (v ? `${k} ${v.names}` : k), (x: string) => toasts.push(x), () => { /* */ }, () => { /* */ }, () => { /* */ }, () => 7, (q: Pane) => !!q.panel, (q: Pane) => !!q.footer, async (_: number, q: Pane) => { q.footer = false; },
-    (q: Pane) => !q.draft, () => -1, () => false, () => { /* */ }, (_: number, __: Pane, text: string) => typed.push(text), p.chatSkin, card) as { click(): Promise<void>; flush(): Promise<void>; held(): string };
+    (q: Pane) => !q.draft && !q.noBox, (q: Pane) => (q.noBox ? null : -1), () => false, () => { /* */ }, (_: number, __: Pane, text: string) => typed.push(text), p.chatSkin, card) as { click(): Promise<void>; flush(): Promise<void>; held(): string };
   const settle = () => new Promise((r) => setImmediate(r));
   return { p, card, typed, toasts, launches, run, settle, answer: async (r: object | null) => { answer(r); await settle(); } };
 }
@@ -130,6 +130,19 @@ test('Launch: a session that cannot be told yet is told once it can, once', asyn
   assert.match(fnOf('chatSkinTeamTick'), /if \(cs && cs\.teamTold && cs\.teamTold\.length\) void chatTeamFlush\(id, p\);\n[^\n]*continue;/, 'every pulse, whatever the view');
 });
 
+test('what is kept is typed only into a prompt box seen empty, in chat and in terminal view', async () => {
+  const input = () => ({ input: { value: '', focus() { /* */ } }, teamTold: [TOLD] });
+  const flushed = async (over: Partial<Pane>) => { const c = click(over); await c.run.flush(); return [c.typed.length, c.p.chatSkin.teamTold?.length]; };
+  for (const view of ['chat', 'term']) {
+    assert.deepEqual(await flushed({ view, chatSkin: input() }), [1, 0], view);
+    for (const way of [{ noBox: true }, { draft: true }, { panel: true }]) assert.deepEqual(await flushed({ view, ...way, chatSkin: input() }), [0, 1], view + ' ' + Object.keys(way));
+  }
+  assert.deepEqual(await flushed({ view: 'term', footer: true, chatSkin: input() }), [0, 1], 'in terminal view the footer is the operator\'s: no key is pressed there');
+  assert.deepEqual(await flushed({ view: 'chat', footer: true, chatSkin: input() }), [1, 0]);
+  assert.deepEqual(await flushed({ view: 'chat', chatSkin: { ...input(), promptKind: 'permission' } }), [0, 1]);
+  assert.deepEqual(await flushed({ view: 'term', chatSkin: { ...input(), promptKind: 'permission' } }), [1, 0], 'read in chat view only: the empty box is what counts');
+});
+
 test('Launch does nothing, and says why, while the session could not be told', async () => {
   const input = (value: string) => ({ input: { value, focus() { /* */ } } });
   const cases: Array<[Partial<Pane>, string]> = [[{ chatSkin: input('a draft') }, 'chat.hat.boxBusy'], [{ panel: true }, 'chat.send.panel'], [{ draft: true }, 'chat.send.draft'],
@@ -142,8 +155,6 @@ test('Launch does nothing, and says why, while the session could not be told', a
   const f = click({ footer: true });
   void f.run.click(); await f.settle();
   assert.equal(f.launches.length, 1, 'the footer hands the keyboard back first, as a send does');
-  const term = click({ view: 'term', draft: true });
-  assert.equal(term.run.held(), 'draft', 'in terminal view, only an empty box');
 });
 
 test('Launch: a second click, a card that is not open and a refused launch', async () => {
