@@ -64,6 +64,11 @@ export function avatarInvite(primary: string, root: string | undefined, home = o
   }) ? primary : '';
 }
 
+/** #424: the framework has the command that makes a card with the operator. */
+export function canAddCard(root: string | undefined): boolean {
+  try { return !!root && fs.statSync(path.join(root, 'plugins', 'aios', 'commands', 'card.md')).isFile(); } catch { return false; }
+}
+
 /** host → the board's real folder, or null. Re-read per request: boards come and go while the App runs. */
 function boardFolderFor(host: string): { name: string; folder: string } | null {
   const dir = boardsDir();

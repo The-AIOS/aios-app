@@ -9,7 +9,7 @@ import {
   boardRows, parseBoardJson, boardRelPath, boardCsp, boardId, boardUrl, boardOrigin,
   boardNavigationAllowed, isBoardName, DEFAULT_VALID_FOR_S,
 } from '../core/boards';
-import { listBoards, serveBoardRequest, avatarInvite } from '../main/boards';
+import { listBoards, serveBoardRequest, avatarInvite, canAddCard } from '../main/boards';
 
 const NOW = Date.parse('2026-11-02T21:00:00Z');
 const MIN = 60_000;
@@ -290,4 +290,48 @@ test('the avatar placeholder in the panel: the avatar\'s own card id, /avatar in
   assert.match(app, /avatarInviteHidden = hidden\.has\('pAvatar'\)/);
   assert.match(app, /CARDS\.push\(\['pAvatar', 'avatar\.title'\]\)/, 'offered in Settings, Panel cards');
   assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /avatarInvite\(aios\.primaryNameRaw\(\)/, 'the name as declared, never the fallback');
+});
+
+/* ── #424: "Add your own card" ───── */
+
+test('Add your own card: only with the framework\'s command; it brings the live session back, or starts one', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'addcard-'));
+  try {
+    assert.deepEqual([canAddCard(undefined), canAddCard(root)], [false, false]);
+    fs.mkdirSync(path.join(root, 'plugins', 'aios', 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'plugins', 'aios', 'commands', 'card.md'), '');
+    assert.equal(canAddCard(root), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  const app = fs.readFileSync('renderer/app.js', 'utf8'), i = app.indexOf('let openingAddCard = false;'), src = app.slice(i, app.indexOf('\n}\n', i) + 3);
+  const click = (list: Array<[number, object]>) => {
+    const did: string[] = [], panes = new Map(list);
+    new Function('panes', 'setActive', 'closePane', 'createPane', 'CLAUDE', 'shq', src + 'openAddCard();')(panes, (id: number) => did.push('front ' + id),
+      (id: number) => { panes.delete(id); did.push('close ' + id); }, (o: { name: string; cmd: string }) => did.push(`${o.name}: ${o.cmd}`), 'claude', (x: string) => `'${x}'`);
+    return did;
+  };
+  const start = "card: claude --name card '/aios:card'";
+  assert.deepEqual(click([]), [start]);
+  assert.deepEqual(click([[4, { kind: 'term', name: 'card' }]]), ['front 4']);
+  assert.deepEqual(click([[4, { kind: 'term', name: 'card', exited: true }], [5, { kind: 'term', name: 'card (ended)' }]]), [start], 'one that finished is not brought back');
+  assert.deepEqual(click([[4, { kind: 'restore', name: 'card' }]]), ['close 4', start], 'a restored tab gives way');
+  /* Two clicks in a row, the first session still starting: one session. Once it is over, a click works again. */
+  let begun = 0, done: () => void = () => { /* */ };
+  const press = new Function('panes', 'setActive', 'closePane', 'createPane', 'CLAUDE', 'shq', src + 'return openAddCard;')(new Map(), () => { /* */ }, () => { /* */ },
+    () => { begun++; return new Promise<void>((r) => { done = r; }); }, 'claude', String) as () => Promise<void>;
+  const first = press();
+  void press();
+  assert.equal(begun, 1);
+  done(); await first;
+  void press();
+  assert.equal(begun, 2);
+  /* The button goes when the command is missing or the card is hidden, and comes once. */
+  const j = app.indexOf('async function paintAddCard('), paintSrc = app.slice(j, app.indexOf('\n}\n', j) + 3);
+  let there: { dataset: Record<string, string> } | null = null, can = true;
+  const button = () => { const b = { dataset: {} as Record<string, string>, addEventListener() { /* */ }, append() { /* */ }, remove() { there = null; } }; return b; };
+  const paint = (hidden: boolean) => new Function('addCardHidden', 'window', 'document', 'el', 'openAddCard', 't', 'icon', paintSrc + 'return paintAddCard;')(hidden,
+    { glassShell: { canAddCard: async () => can } }, { getElementById: () => there }, button, press, String, String)({ appendChild(b: typeof there) { assert.equal(there, null); there = b; } }) as Promise<void>;
+  await paint(false); await paint(false); assert.ok(there, 'shown, once');
+  can = false; await paint(false); assert.equal(there, null, 'the command is gone');
+  can = true; await paint(false); assert.ok(there); await paint(true); assert.equal(there, null, 'hidden in Settings');
+  assert.match(app, /addCardHidden = hidden\.has\('pAddCard'\)/, 'Settings, Panel cards hides it');
 });

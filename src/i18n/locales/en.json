@@ -1408,6 +1408,8 @@
   "boards.tip": "Board: ~/.aios/boards/{name}/index.html — written by your own tooling; the App only shows it",
   "avatar.title": "Give your AIOS a face",
   "avatar.note": "Your primary session can have its own animated face here.",
+  "boards.add": "Add your own card",
+  "boards.addTip": "A session asks what you'd like to see here and makes the card with you.",
   "avatar.make": "Create it",
   "health.job.lastResult": "(last result: {state})",
   "health.job.unreadable": "unreadable status file ({why})",
