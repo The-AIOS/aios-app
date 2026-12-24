@@ -242,3 +242,11 @@ test('#433: the bus asks first, holds with the reason, and gives up only at the 
   const send = /case 'sendByName': \{[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
   assert.doesNotMatch(send, /\\x13/, 'the text is never moved out of the way');
 });
+
+test('a tab opened on a tmux takes no message, even when it counts as a session: the sender gets the reason', async () => {
+  for (const m of [{}, { look: true }]) {
+    const r = await send(Object.assign(paneWith(['❯ ']), { attached: 920 }), m);
+    assert.deepEqual([r.wrote, r.said], [[], [[false, 'it runs in tmux, and AIOS types nothing there']]]);
+  }
+  assert.ok((await send(paneWith(['❯ ']))).wrote.length, "control: the App's own tab");
+});

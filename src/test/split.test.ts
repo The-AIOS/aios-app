@@ -266,7 +266,7 @@ test('Renaming is TWO renames — a session renames itself, a shell gets a label
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   const menu = app.slice(app.indexOf("tab.addEventListener('contextmenu'"), app.indexOf('/* ── drag to reorder'));
   /* #278: the session branch also clears a manual label the tab carried from before it was adopted, so the tab follows. */
-  assert.match(menu, /if \(pane\.isSession && !pane\.exited\) \{\s*\n\s*pane\.manualName = false;[^\n]*\n\s*submitToPty\(id, '\/rename ' \+ next\);/,
+  assert.match(menu, /if \(pane\.isSession && !pane\.exited && !pane\.attached\) \{\s*\n\s*pane\.manualName = false;[^\n]*\n\s*submitToPty\(id, '\/rename ' \+ next\);/,
     'a live session is asked to rename itself');
   const manual = menu.slice(menu.indexOf('} else {'));
   assert.match(manual, /pane\.manualName = true;\s*\n\s*renamePane\(id, next\);/,

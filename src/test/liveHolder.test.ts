@@ -99,3 +99,25 @@ test('nothing is typed into a tab opened on a tmux: Close and Stop go to the pro
   assert.match(app, /if \(id !== null && !panes\.get\(id\)\.attached\) \{[\s\S]{0,900}\} else if \(pid\) void window\.glassShell\.sessionSignal\(pid, 'SIGTERM'\);/);
   assert.match(app, /if \(hit && inTmux\(hit\)\) void window\.glassShell\.sessionSignal\(inTmux\(hit\), 'SIGINT'\);\n\s+else if \(hit\) window\.glassShell\.ptyWrite\(/);
 });
+
+test('Rename types nothing into a tab opened on a tmux, and a title that tmux passes on does not make it the session', async () => {
+  const from = app.indexOf("      else if (pick === 'rename') {"), body = app.slice(from + '      else '.length, app.indexOf('\n      }\n', from) + 9);
+  assert.ok(from > 0);
+  const rename = async (attached?: number) => {
+    const did: string[] = [], pane = { kind: 'term', name: 'demo', isSession: true, exited: false, attached };
+    await new Function('pane', 'did', `const pick = 'rename', id = 4, t = (k) => k, inputModal = async () => 'new', submitToPty = (_i, x) => did.push('typed ' + x), toast = (m) => did.push(m), renamePane = (_i, n) => did.push('label ' + n);
+      return (async () => { ${body} })();`)(pane, did);
+    return did;
+  };
+  assert.deepEqual(await rename(920), ['label new']);
+  assert.deepEqual(await rename(), ['typed /rename new', 'tab.renameSession'], "control: the App's own tab");
+
+  const start = app.indexOf('  term.onTitleChange((title) => {'), title = app.slice(start, app.indexOf('p.confirmedName = nm;', start));
+  const titled = (attached?: number) => {
+    const p: Record<string, unknown> = { kind: 'term', name: 'demo', attached };
+    new Function('p', `const TITLE_DEBUG = false, id = 4, panes = new Map([[4, p]]), claudeTopicLabel = () => {}, sessionNameFromTitle = () => 'demo', renamePane = () => {}, pulse = { lastRunning: { running: [{ name: 'demo' }] } };
+      const term = { onTitleChange: (f) => f('✳ demo') };\n${title} });`)(p);
+    return p.isSession === true;
+  };
+  assert.deepEqual([titled(920), titled()], [false, true]);
+});
