@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { taskFileInstruction } from '../core/commandBus';
 
 type Body = Record<string, unknown>;
 interface Case { id: string; body: Body; refused: boolean | string; live?: boolean; closed?: boolean; old?: boolean }
@@ -53,6 +54,7 @@ const CASES: Case[] = [
   { id: 'ok-spawn-cmd', refused: false, body: { action: 'spawn', task: '/aios:ingest x' } },
   { id: 'ok-resume', closed: true, refused: false, body: { action: 'resume', prompt: 'carry on! please' } },
   { id: 'ok-spawn', refused: false, body: { action: 'spawn', task: 'say hello! and stop' } },
+  { id: 'ok-spawn-advisor', refused: false, body: { action: 'spawn', task: 'sweep the notes', model: 'claude-sonnet-5-6', advisor: 'judgment' } },
 ];
 
 test('the bus, run for real: what it does not pass on is a dead letter that says why, and nothing is typed or started', async () => {
@@ -153,6 +155,15 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
   const pointer = /^Read (.+?) and follow the full instructions/.exec(typed.get('ok-send-lines') ?? '');
   assert.ok(pointer, 'a multi-line message is typed as the line naming its file');
   assert.equal(fs.readFileSync(pointer[1], 'utf8'), 'hello\n! touch x', 'and the file holds it whole');
+  /* #427: a request may still name an advisor, and Claude decides whether it uses it. The worker gets its task as written:
+     from 5 January 2027 a line telling it that it has an advisor would be wrong for most people. */
+  const advised = typed.get('ok-spawn-advisor') ?? '';
+  assert.match(advised, /--settings/, 'the advisor still goes to Claude');
+  /* On Windows every task goes through a file, and the line names it (taskFileInstruction): a spawn's words, not a send's. */
+  const [before, after] = taskFileInstruction('\n').split('\n');
+  const at = advised.indexOf(before), end = advised.indexOf(after, at);
+  const task = at >= 0 && end > at ? fs.readFileSync(advised.slice(at + before.length, end), 'utf8').trim() : /'(sweep the notes)'/.exec(advised)?.[1];
+  assert.equal(task, 'sweep the notes', `the line was: ${advised}`);
 
   for (const t of intervals) clearInterval(t);
   for (const w of watchers) w.close();
