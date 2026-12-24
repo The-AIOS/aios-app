@@ -8,7 +8,6 @@ import * as path from 'node:path';
 import { BUS_COMMANDS, aiosPlugins, refusedIn, typedTextRefusal, firstPromptRefusal } from '../core/busText';
 import { batchText, batchMarker, batchDelivery } from '@the-aios/surface-core/sendQueue';
 import { needsPointer, pointerText } from '@the-aios/surface-core/busPayload';
-import { ADVISOR_CONSULT_BLOCK } from '../core/advisor';
 
 const BUS_TEXT_SHA = '16a364ab44e08838';   // the same value in Glass: change the file in both, or neither
 
@@ -62,10 +61,6 @@ test('several held messages in one prompt: never typed as they are, and the line
   assert.ok(sent(merged), 'the merged text itself would be refused');
   assert.equal(batchDelivery(2, merged), 'payload', 'and it is never typed: it goes by file');
   assert.equal(sent(pointerText('/home/user/.aios/bus-payloads/worker-1.md')), undefined);
-});
-
-test('the advisor text the App adds to a task never causes a refusal', () => {
-  assert.equal(first('Start session\n' + ADVISOR_CONSULT_BLOCK), undefined);
 });
 
 /* Slash commands. */

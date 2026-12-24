@@ -325,26 +325,27 @@ test('The picker carries the current generation, ordered by the ladder; effort i
   }
 });
 
-test('An advisor weaker than the main model is flagged — the rule Claude applies silently', async () => {
-  const { canAdvise, familyRank, ADVISOR_OPTIONS } = await import('../core/advisor');
-  const { CLAUDE_KEYS, coerce } = await import('../core/claudeConfig');
-  assert.deepEqual([...ADVISOR_OPTIONS], ['fable', 'opus', 'sonnet'], 'the aliases Claude 2.1.296 offers');
-  assert.equal(canAdvise('sonnet', 'claude-opus-5-5'), false, 'measured: Opus + sonnet advisor = silently unused');
-  assert.equal(canAdvise('opus', 'claude-opus-5-5[1m]'), true, 'equal capability advises');
-  assert.equal(canAdvise('fable', 'claude-sonnet-5-5'), true);
-  assert.equal(canAdvise('opus', ''), undefined, 'an unset main model is Claude\'s default — no claim either way');
-  assert.equal(canAdvise('', 'claude-opus-5-5'), undefined, 'no advisor, nothing to say');
-  assert.equal(CLAUDE_KEYS.advisor.path, 'advisorModel');
-  assert.equal(coerce('advisor', ''), undefined, 'Off deletes the key');
-  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
-  /* The renderer cannot import core, so its copy of the rule is asserted to match. */
-  assert.match(app, /const RANKS = \[\[\/fable\/i, 4\], \[\/opus\/i, 3\], \[\/sonnet\/i, 2\], \[\/haiku\/i, 1\]\];/);
-  for (const m of ['fable', 'opus', 'sonnet', 'haiku']) assert.ok(familyRank(m));
-  assert.match(app, /const bad = advSel\.value && a !== undefined && m !== undefined && a < m;/);
-  for (const loc of ['en', 'es', 'pt-br']) {
+test('#427: Settings has no advisor row, and an advisor the operator saved is never read, changed or deleted', async () => {
+  const { CLAUDE_KEYS, seedableKeys } = await import('../core/claudeConfig');
+  const aiosMod = await import('../main/aios');
+  assert.ok(!Object.values(CLAUDE_KEYS).some((k) => k.path === 'advisorModel'), 'not in the registry of keys the App reads and writes');
+  assert.ok(!seedableKeys().includes('advisor'));
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8'), /advisor/i, 'no row, no text');
+  for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const d = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'i18n', 'locales', `${loc}.json`), 'utf8'));
-    for (const k of ['settings.advisor', 'settings.advisorHint', 'settings.advisorOff', 'settings.advisorCannot']) assert.ok(d[k], `${loc}: ${k}`);
-    assert.match(d['settings.advisorCannot'], /\{advisor\}/);
+    assert.deepEqual(Object.keys(d).filter((k) => k.startsWith('settings.advisor')), [], loc);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-kept-')), file = path.join(dir, 'settings.json');
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(file, JSON.stringify({ advisorModel: 'opus', effortLevel: 'low' }) + '\n');
+    aiosMod.setClaudeConfig('effort', 'high');                    // control: this write does land
+    aiosMod.setClaudeConfig('advisor', '');                       // what an older window could still send
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { advisorModel: 'opus', effortLevel: 'high' });
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -661,22 +662,6 @@ test('review nit: the sibling-release counter is `_releases` on both surfaces, a
   const src = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
   assert.match(src, /body\._releases = releases;/);
   assert.doesNotMatch(src, /body\.releases = /, 'the App no longer writes the old name');
-});
-
-import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
-test('review nit: an advised Sonnet/Haiku worker gets canonical\'s consult instruction; Opus, Fable and unset do not', () => {
-  assert.equal(needsConsultBlock('claude-sonnet-5-5', 'claude-opus-5-5'), true);
-  assert.equal(needsConsultBlock('claude-haiku-5-5', 'claude-opus-5-5'), true);
-  assert.equal(needsConsultBlock('claude-opus-5-5', 'claude-fable-5-1'), false, 'the instruction lowered Opus/Fable pass rates');
-  assert.equal(needsConsultBlock(undefined, 'claude-opus-5-5'), false, 'judgment = Claude\'s default, unranked');
-  assert.equal(needsConsultBlock('claude-sonnet-5-5', undefined), false, 'no advisor, nothing to consult');
-  const wrapper = path.join(os.homedir(), 'aios', 'hooks', 'claude-identity', 'install-wrappers.sh');
-  if (fs.existsSync(wrapper)) {   // the canonical text, verbatim, when a framework is present
-    const m = /cat <<'ADVISOR'\n([\s\S]*?)ADVISOR\n/.exec(fs.readFileSync(wrapper, 'utf8'));
-    if (m) assert.equal(ADVISOR_CONSULT_BLOCK, m[1], 'byte-identical to canonical\'s spawn --advisor block');
-  }
-  const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
-  assert.match(bus, /if \(needsConsultBlock\(model, advisorModelFor\(req\.advisor, req\.advisorRung\)\)\)/);
 });
 
 import { speakable as speakableText } from '../core/speakable';
