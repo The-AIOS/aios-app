@@ -444,6 +444,9 @@ async function stepAppScale(delta) {
    content survive a re-enable. */
 let avatarInviteHidden = false;   // #220: 'pAvatar' in the hidden list is the placeholder only, never the avatar's own card
 let addCardHidden = false;   // #424: 'pAddCard', the button after the last card
+/** Show a card after a refresh, or hide it when it has nothing to show. One switched off in Settings stays off (#469): every
+ *  refresh goes through here, and none sets a card's display itself. */
+function showPanelCard(card, on) { card.style.display = on && !card.dataset.off ? '' : 'none'; }
 function applyHiddenCards(list) {
   const hidden = new Set(Array.isArray(list) ? list : []);
   avatarInviteHidden = hidden.has('pAvatar');
@@ -1034,7 +1037,7 @@ function renderPulseState(m) {
     const r = pbtn(L, { emoji: 'skill', label: it.title, key: it.source, val: it.date, onClick: () => pulse.cmd('aios.openLearning', it.file, it.line) });
     feedMark(r, 'learn', (it.file || '') + '#' + (it.line || '') + '#' + it.title);
   }
-  L.style.display = (m.learnings || []).length && !L.dataset.off ? '' : 'none'; // empty OR switched off in Settings
+  showPanelCard(L, (m.learnings || []).length > 0);
   // outputs
   const O = document.getElementById('pOut');
   O.replaceChildren();
@@ -1044,7 +1047,7 @@ function renderPulseState(m) {
     const r = pbtn(O, { emoji: fileIconName(o.name), label: o.name, key: o.group, val: ext && ext !== o.name.toLowerCase() ? ext : '', onClick: () => pulse.cmd('aios.openOutput', o.path) });
     feedMark(r, 'out', o.path);
   }
-  O.style.display = (m.outputs || []).length && !O.dataset.off ? '' : 'none';
+  showPanelCard(O, (m.outputs || []).length > 0);
   // the action cards (the extension's Quick / Daily / Workspaces / Context / Reports)
   pulse.lastState = m;
   pulse.goAgents = m.goAgents || 0;
@@ -1088,7 +1091,7 @@ function renderAgentsCard(rows) {
       A.append(all);
     }
   }
-  A.style.display = rows.length && !A.dataset.off ? '' : 'none';
+  showPanelCard(A, rows.length > 0);
 }
 const agentsRepaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
 /** Start one session per line, one after the other, and stamp each line whose session started. */
@@ -1433,7 +1436,7 @@ async function refreshHealth() {
     help.addEventListener('click', () => void openHealthHelp(notGreen, badJobs));
     H.appendChild(help);
   }
-  H.style.display = rows.length || jobs.length ? '' : 'none';
+  showPanelCard(H, rows.length > 0 || jobs.length > 0);
   feedPrime('health');
 }
 
@@ -1715,7 +1718,7 @@ async function refreshConnectors() {
     C.appendChild(e);
   }
 
-  C.style.display = '';
+  showPanelCard(C, true);
 }
 
 /* Mirrors runSection — same caret, same count chip, same persistence shape, so the Connectors card
