@@ -18,7 +18,6 @@ import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
 import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/surface-core/contract4';
-import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
 import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
 import { viewHealth, viewWaitMs, viewGoneReason } from './viewHealth';
@@ -1380,10 +1379,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
         if (r.note) log(`spawn '${req.name}': ${r.note}`);
       }
     }
-    if (needsConsultBlock(model, advisorModelFor(req.advisor, req.advisorRung))) {
-      req = { ...req, task: (req.task || 'Start session') + '\n' + ADVISOR_CONSULT_BLOCK };   // canonical's block, verbatim
-    }
-    /* Checked in its final form, with anything added above: a task is a message too (core/busText). */
+    /* A task is a message too (core/busText). */
     const refusal = firstPromptRefusal(req.task, busPlugins);
     if (refusal) { markUndelivered(heldPath, req, `${req.action} '${req.name}' refused, no session was started: ${refusal}`); return; }
     /* On Windows the pane's shell is PowerShell. EVERY task goes through a temp file there: the
