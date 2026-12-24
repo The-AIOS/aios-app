@@ -3846,7 +3846,7 @@ function tgChip(gid, z) {
     try { ev.dataTransfer.setData('application/x-aios-tab', 'group:' + gid); } catch { /* older engines */ }
     c.classList.add('dragging');
   });
-  c.addEventListener('dragend', () => { dragTab = null; c.classList.remove('dragging'); clearDropHint(); });
+  c.addEventListener('dragend', () => endTabDrag(c));
   c.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void tgChipMenu(gid, z); });
   return c;
 }
@@ -4394,6 +4394,17 @@ function unsplitZone(z) {
   saveLayout();
 }
 
+/** Give a terminal tab the keyboard. In chat view the caret belongs in the composer; the xterm is only focused when a dialog
+    has brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
+function focusTerm(p) {
+  if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+}
+/** The keyboard, back to the tab in front of strip `z`, and nothing else: no tab changes, no group unfolds, nothing scrolls. */
+function keyboardToFront(z) {
+  const p = panes.get(active[z]);
+  if (p && p.kind === 'term') focusTerm(p);
+}
+
 function setActive(id) {
   const p = panes.get(id);
   if (!p) return;
@@ -4439,9 +4450,7 @@ function setActive(id) {
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
   if (p.kind === 'term') {
     p.fit.fit();
-    /* In chat view the caret belongs in the composer; the xterm is only focused when a dialog has
-       brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
-    if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+    focusTerm(p);
   }
   // auto-reveal: the explorer follows the active file tab (skips synthetic ::tabs)
   if (p.kind === 'view' && p.path && EXPLORER.autoReveal && !String(p.path).startsWith('::')) void revealPath(p.path);
@@ -4879,7 +4888,7 @@ function makeTab(id, name, iconName) {
     try { ev.dataTransfer.setData('application/x-aios-tab', String(id)); } catch { /* older engines */ }
     tab.classList.add('dragging');
   });
-  tab.addEventListener('dragend', () => { dragTab = null; tab.classList.remove('dragging'); clearDropHint(); });
+  tab.addEventListener('dragend', () => endTabDrag(tab));
   tab.addEventListener('dragover', (ev) => {
     if (!dragTab) return;
     const p = panes.get(id);
@@ -4918,9 +4927,16 @@ function makeTab(id, name, iconName) {
 function focusAfterTabDrop(d) {
   if (!d) return;
   const dp = d.group ? null : panes.get(d.id);
-  const target = dp && dp.kind !== 'restore' ? d.id : active[d.zone];
-  const tp = target === null || target === undefined ? null : panes.get(target);
-  if (tp && tp.kind !== 'restore') setActive(target);
+  if (dp && dp.kind !== 'restore') setActive(d.id); else keyboardToFront(d.zone);
+}
+/* A tab or a pill let go WITHOUT a drop (on itself, outside the strip, Escape): the press took the keyboard all the same, so
+   it goes back to the tab in front. Every drop that was taken has cleared dragTab by now. */
+function endTabDrag(el) {
+  const letGo = dragTab;
+  dragTab = null;
+  el.classList.remove('dragging');
+  clearDropHint();
+  if (letGo) keyboardToFront(letGo.zone);
 }
 
 let dragTab = null;

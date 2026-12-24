@@ -31,15 +31,15 @@ test('a tab dropped on the strip comes to the front and takes the keyboard; a pi
   assert.match(drop![0], /const moved = dragTab;\n    dragTab = null;\n    focusAfterTabDrop\(moved\);/, 'the drop ends by handing the dragged tab to focusAfterTabDrop, after the drag state is cleared');
   const fn = /function focusAfterTabDrop\(d\) \{[\s\S]*?\n\}/.exec(app);
   assert.ok(fn, 'focusAfterTabDrop was not found');
-  const run = (d: unknown, panes: Map<number, { kind: string }>, active: Record<string, number | null>): number[] => {
-    const hit: number[] = [];
-    new Function('panes', 'active', 'setActive', `${fn![0]}; return focusAfterTabDrop;`)(panes, active, (id: number) => hit.push(id))(d);
+  const run = (d: unknown, panes: Map<number, { kind: string }>, active: Record<string, number | null>): (number | string)[] => {
+    const hit: (number | string)[] = [];
+    new Function('panes', 'active', 'setActive', 'keyboardToFront', `${fn![0]}; return focusAfterTabDrop;`)(panes, active, (id: number) => hit.push(id), (z: string) => hit.push(`front of ${z}`))(d);
     return hit;
   };
   const panes = new Map([[1, { kind: 'term' }], [2, { kind: 'term' }], [3, { kind: 'restore' }]]);
   assert.deepEqual(run({ id: 2, zone: 'main' }, panes, { main: 1 }), [2], 'the dragged tab is activated');
-  assert.deepEqual(run({ id: 3, zone: 'main' }, panes, { main: 1 }), [1], 'a restored placeholder is not resumed by a move: the tab in front gets the keyboard back');
-  assert.deepEqual(run({ id: 2, zone: 'main', group: 'g1' }, panes, { main: 1 }), [1], 'a dragged group pill keeps the tab in front');
-  assert.deepEqual(run({ id: 9, zone: 'main' }, panes, { main: null }), [], 'a tab that closed mid-drag, with nothing in front, activates nothing');
+  assert.deepEqual(run({ id: 3, zone: 'main' }, panes, { main: 1 }), ['front of main'], 'a restored placeholder is not resumed by a move: the tab in front gets the keyboard back');
+  assert.deepEqual(run({ id: 2, zone: 'main', group: 'g1' }, panes, { main: 1 }), ['front of main'], 'a dragged group pill keeps the tab in front, and activates nothing: that would unfold its group');
+  assert.deepEqual(run({ id: 9, zone: 'main' }, panes, { main: null }), ['front of main'], 'a tab that closed mid-drag is not activated');
   assert.deepEqual(run(null, panes, { main: 1 }), [], 'no drag state, nothing happens');
 });

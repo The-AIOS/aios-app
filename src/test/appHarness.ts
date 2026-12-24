@@ -133,9 +133,11 @@ export function launchApp(bin: string, opts: LaunchOpts = {}): App {
 export class Cdp {
   private seq = 0;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private heard = new Map<string, (params: unknown) => void>();
   private constructor(private ws: WebSocket) {
     ws.addEventListener('message', (ev) => {
-      const m = JSON.parse(String((ev as MessageEvent).data)) as { id?: number; result?: unknown; error?: { message: string } };
+      const m = JSON.parse(String((ev as MessageEvent).data)) as { id?: number; result?: unknown; error?: { message: string }; method?: string; params?: unknown };
+      if (m.method) { const hear = this.heard.get(m.method); this.heard.delete(m.method); hear?.(m.params); return; }
       const p = m.id === undefined ? undefined : this.pending.get(m.id);
       if (!p) return;
       this.pending.delete(m.id!);
@@ -155,6 +157,13 @@ export class Cdp {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  /** The next event of this name. Ask before doing what causes it. */
+  next<T>(method: string, ms = 10_000): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.heard.delete(method); reject(new Error(`no ${method} within ${ms} ms`)); }, ms);
+      this.heard.set(method, (p) => { clearTimeout(timer); resolve(p as T); });
     });
   }
   /** Evaluate in the page's global scope (top-level `let`/`const` of app.js are visible). */
