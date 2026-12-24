@@ -125,10 +125,13 @@ test('stampAgentSuggestion: the dispatched line leaves the list and the count', 
     assert.equal(open.length, 2);
     const fn = aios.stampAgentSuggestion;
     assert.equal(fn(open[0].raw), true);
-    assert.equal(aios.countAgentSuggestions(), 1);
     assert.deepEqual(aios.listAgentSuggestions().map((s) => s.task), ['Ingest the keynote']);
     assert.equal(fn(open[0].raw), false, 'dispatching it again finds nothing to stamp');
     assert.equal(fs.readFileSync(notePath, 'utf8').split(ROCKET).length - 1, 1);
+    const old = path.join(path.dirname(notePath), '..', '2020-01', '2020-01-02.md');
+    fs.mkdirSync(path.dirname(old)); fs.renameSync(notePath, old);
+    assert.deepEqual(aios.listAgentSuggestions(), [], 'with no note for today, an older one hands out nothing');
+    assert.equal(fn('- 🤖 Ingest the keynote _(→ command: `/aios:ingest`)_'), false);
   } finally {
     if (prev === undefined) delete process.env.GLASS_FRAMEWORK_PATH; else process.env.GLASS_FRAMEWORK_PATH = prev;
   }
@@ -145,7 +148,7 @@ function pickerHarness(pick: unknown, dispatched: boolean) {
     aiosLists: async () => ({ suggestions: [pick] }),
     aiosStampSuggestion: async (r: string) => { stamped.push(r); return true; },
   } };
-  const run = new Function('window', 'toast', 't', 'listModal', 'runWhere', m[0] + '\nreturn pickSuggestion;')(
+  const run = new Function('window', 'toast', 't', 'listModal', 'runWhere', m[0] + '\n' + pageFn('suggestionLabel') + 'return pickSuggestion;')(
     window, () => undefined, (k: string) => k, async () => pick,
     async (slash: string) => { ran.push(slash); return dispatched; },
   ) as () => Promise<void>;
@@ -222,3 +225,55 @@ for (const [what, mode, live, choice, open, want, did] of [
     assert.deepEqual(h.did, did);
   });
 }
+
+/* ── #221: the card ───── */
+const pageFn = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\\(`, 'm').exec(app); assert.ok(m, n); return app.slice(m.index, app.indexOf('\n}\n', m.index) + 3); };
+interface Line { task: string; agent?: string; command?: string; url?: string; raw: string }
+function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean } = {}) {
+  const note = [...open], did: string[] = [], toasts: string[] = [], tabs: string[] = [];
+  const run = new Function('window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf',
+    ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions'].map(pageFn).join('') + 'return runSuggestions;')(
+    { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => p, askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
+      aiosStampSuggestion: async (raw: string) => { if (over.stamps === false) return false; const i = note.findIndex((x) => x.raw === raw); if (i >= 0) note.splice(i, 1); did.push('stamped ' + raw); return i >= 0; } } },
+    (x: string) => toasts.push(x), (k: string, v?: { task: string; why?: string }) => (v ? [k, v.task, v.why].filter(Boolean).join(' | ') : k), {}, () => { /* */ }, new Set(), async () => over.ready !== false, async () => true,
+    (x: string) => /\x07/.test(x), () => tabs, async (o: { name: string; cmd: string; background: boolean }) => { const ok = over.starts ? over.starts(o.name) : true; if (ok instanceof Error) throw ok; if (!ok) return null; tabs.push(o.name); did.push(`${o.name}${o.background ? ' (behind)' : ''}: ${o.cmd}`); return tabs.length; },
+    'claude', (x: string) => `'${x}'`, () => '', () => '') as (l: Line[]) => Promise<void>;
+  return { run, note, did, toasts };
+}
+const DECK: Line = { task: 'Draft the **deck**', agent: 'deck-builder', raw: 'a' }, TALK: Line = { task: 'Ingest the talk', command: '/aios:ingest', url: 'https://example.com/talk', raw: 'b' }, DECK2: Line = { task: 'Fix slide 3', agent: 'deck-builder', raw: 'c' };
+
+test('Run it: one session with the line\'s task, then the line is marked; a second tap starts nothing', async () => {
+  const c = card([DECK, TALK]);
+  await Promise.all([c.run([DECK]), c.run([DECK])]); await c.run([DECK]);
+  assert.deepEqual(c.did, ["deck-builder: claude --name deck-builder '/aios:agent deck-builder — Draft the **deck**'".replace('--name deck-builder', "--name 'deck-builder'"), 'stamped a']);
+  assert.deepEqual(c.note, [TALK]);
+});
+
+test('Go with agents: the rest, each once, each under its own name, until none is left', async () => {
+  const c = card([DECK, TALK, DECK2]), all = [...c.note];
+  await Promise.all([c.run([TALK]), c.run(all)]);
+  assert.deepEqual(c.did.filter((x) => x.includes(': ')).map((x) => x.split(': ')[0]).sort(), ['deck-builder (behind)', 'deck-builder-2 (behind)', 'ingest']);
+  assert.ok(c.did.includes("ingest: claude --name 'ingest' '/aios:ingest https://example.com/talk'"));
+  assert.deepEqual(c.note, []);
+});
+
+test('one that does not start is not marked and says why; the others still start', async () => {
+  const c = card([DECK, TALK], { starts: (n) => (n === 'ingest' ? true : new Error('no terminal')) });
+  await c.run([...c.note]);
+  assert.deepEqual([c.note, c.toasts], [[DECK], ['suggestion.failed | Draft the deck | no terminal']]);
+  const shut = card([DECK, TALK], { ready: false });
+  await shut.run([...shut.note]);
+  assert.deepEqual([shut.note.length, shut.did], [2, []], 'AIOS is not set up yet: asked once, nothing starts');
+  const odd = card([{ ...DECK, task: 'x\x07' }]);
+  await odd.run([...odd.note]);
+  assert.deepEqual([odd.note.length, odd.did], [1, []]);
+});
+
+test('a line that started and could not be marked never starts again; one finished meanwhile does not start', async () => {
+  const c = card([DECK], { stamps: false });
+  await c.run([DECK]); await c.run([DECK]);
+  assert.deepEqual([c.did.length, c.toasts], [1, ['suggestion.notMarked | Draft the deck']]);
+  const gone = card([TALK]);
+  await gone.run([DECK, TALK]);
+  assert.deepEqual(gone.did.length, 2, 'only the one still open');
+});

@@ -120,12 +120,12 @@ const NO_PUSH: Readonly<Record<string, string>> = {
  * the prompt to re-read the map above rather than a chore.
  */
 const DISPLAYED = [
-  'countAgentSuggestions',
   'countNotes',
   'discoverAgents',
   'discoverCommands',
   'discoverSkills',
   'frequentTaskCount',
+  'listAgentSuggestions',   // the card's rows (#221); the badge is their number
   'listOperatorSessions',   // the panel shows operator sessions only (daemon spares hidden)
   'nudgeState',
   'operatorName',

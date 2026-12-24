@@ -780,6 +780,7 @@ const CARD_ICONS = {
   pSpaces: 'users',      // shared spaces
   pLearn: 'sparkles',    // what Claude learned
   pOut: 'box',           // shipped
+  pAgents: 'robot',
   pReports: 'chart',
   pHealth: 'check',
   pConnectors: 'plug',
@@ -1048,9 +1049,80 @@ function renderPulseState(m) {
   pulse.lastState = m;
   pulse.goAgents = m.goAgents || 0;
   updateAgentBadge(m.goAgents);
+  renderAgentsCard(m.suggestions || []);
   renderActionCards(m);
   feedPrime('nudge', 'learn', 'out', 'rep'); // boot render isn't "new" — animate only from here on
   if (pulse.lastRunning) renderPulseRunning(pulse.lastRunning);
+}
+
+/* AGENTS CAN HANDLE (#221): today's open lines, each with Run it, and Go with agents for all of them. The rows are the badge's
+   own list. A line is stamped 🚀 only once its session has started; until then it is in `starting`, so a second click finds it
+   taken. A line that could not be stamped stays there: its session runs, and it must not start again. */
+const agentsStarting = new Set();
+/** A task as a person reads it: the note's markdown taken off. Pure. */
+function suggestionLabel(task) {
+  return String(task || '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]+/g, '').trim();
+}
+function renderAgentsCard(rows) {
+  const A = document.getElementById('pAgents');
+  if (!A) return;
+  const now = JSON.stringify([rows, [...agentsStarting], window.i18n.getLocale()]);
+  if (A.dataset.now !== now) {   // unchanged: left alone, keyboard focus included
+    A.dataset.now = now;
+    A.replaceChildren(pulseTitle(A, 'pAgents', t('pulse.agents')));
+    for (const s of rows) {
+      const row = el('div', 'pagrow'), words = el('div', 'pagwords'), run = el('button', 'phfix', t('suggestion.run'));
+      const what = el('div', 'pagtask', suggestionLabel(s.task));
+      what.title = suggestionLabel(s.task);
+      words.append(what, el('div', 'pagwho', s.agent ? t('suggestion.agentDesc', { agent: s.agent }) : t('suggestion.commandDesc', { command: s.command || '' })));
+      run.type = 'button'; run.disabled = agentsStarting.has(s.raw);
+      run.setAttribute('aria-label', t('suggestion.run') + ': ' + suggestionLabel(s.task));
+      run.addEventListener('click', () => void runSuggestions([s]));
+      row.append(words, run);
+      A.append(row);
+    }
+    if (rows.length > 1) {
+      const all = el('button', 'vbtn pagall', t('shortcuts.goAgents'));
+      all.type = 'button'; all.disabled = rows.every((s) => agentsStarting.has(s.raw));
+      all.addEventListener('click', () => void runSuggestions(rows));
+      A.append(all);
+    }
+  }
+  A.style.display = rows.length && !A.dataset.off ? '' : 'none';
+}
+/** Start one session per line, one after the other, and stamp each line whose session started. */
+async function runSuggestions(list) {
+  const todo = list.filter((s) => !agentsStarting.has(s.raw));
+  const repaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
+  if (!todo.length) return;
+  for (const s of todo) agentsStarting.add(s.raw);
+  repaint();
+  const started = new Set();
+  try {
+    if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
+    for (const s of todo) {
+      const { suggestions } = await window.glassShell.aiosLists();
+      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the card was drawn
+      if (!(await startSuggestion(s, todo.length > 1))) continue;
+      if (await window.glassShell.aiosStampSuggestion(s.raw).catch(() => false)) continue;
+      started.add(s.raw);
+      toast(t('suggestion.notMarked', { task: suggestionLabel(s.task).slice(0, 60) }));
+    }
+  } finally {
+    for (const s of todo) if (!started.has(s.raw)) agentsStarting.delete(s.raw);
+    repaint();
+  }
+}
+/** One session for one line, in its own tab. True when it started; when it did not, whatever stopped it has said why. */
+async function startSuggestion(s, background) {
+  const say = s.agent ? '/aios:agent ' + s.agent + ' — ' + s.task : s.command + (s.url ? ' ' + s.url : '');
+  if (untypable(say)) return false;
+  try {
+    const name = await window.glassShell.askUnique(safeSessionName(s.agent || String(s.command).replace(/^\/(?:[\w-]+:)?/, ''), 'task'), openPaneNames());
+    const handed = await window.glassShell.taskHandoff(say, name);
+    if (handed && typeof handed === 'object') { toast(t('handoff.failed', { why: handed.error })); return false; }
+    return (await createPane({ name, background, cmd: `${CLAUDE}${addDirArgs(taskFileOf(handed))} --name ${shq(name)} ${shq(handed)}` })) != null;
+  } catch (e) { toast(t('suggestion.failed', { task: suggestionLabel(s.task).slice(0, 60), why: String((e && e.message) || e) })); return false; }
 }
 
 /* ── panel action button — the extension's `.btn` (label · key · count) ─────── */
@@ -15363,7 +15435,7 @@ function openSettingsTab() {
     // "Needs you" is deliberately absent: it's the attention surface that appears when
     // something wants you, not a card you choose to show.
     const CARDS = [
-      ['pDaily', 'pulse.daily'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
+      ['pDaily', 'pulse.daily'], ['pAgents', 'pulse.agents'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
       ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
     ];
@@ -17434,7 +17506,7 @@ async function pickDaily() {
 async function pickSuggestion() {
   const { suggestions } = await window.glassShell.aiosLists();
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
-  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: x.task, desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
+  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
   if (!v) return;
   let sent = false;
   if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);

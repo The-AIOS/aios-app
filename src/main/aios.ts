@@ -1156,7 +1156,7 @@ export function recentReports(limit = 5): ReportFile[] {
 // Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
 // rule by its shared cases file (see parseAgentSection); Glass still carries the older text
 // until the parser moves into the surfaces' shared package. Both the bubble
-// (countAgentSuggestions) and the picker (listAgentSuggestions) derive from this
+// and the picker (both listAgentSuggestions) derive from this
 // ONE parser, so they can no longer disagree, and both inherit the two guards the
 // desktop was missing: the list-item guard (a routed task is always a `- `/`* `
 // line — so the section's prose count-header/footer no longer over-count just for
@@ -1301,9 +1301,16 @@ export function stampAgentLine(md: string, raw: string): string | null {
   return null;
 }
 
-/** Stamp a dispatched suggestion in the latest daily note. False when its line is not open there. */
+/** Today's note, or undefined. The badge, the picker, the card (#221) and the stamp all read this one: an older note's tasks are
+ *  not today's, and with no note for today there is nothing to hand out. */
+function todaysNote(): string | undefined {
+  const n = latestDailyNote();
+  return n && path.basename(n) === `${todayLocalIso()}.md` ? n : undefined;
+}
+
+/** Stamp a dispatched suggestion in today's note. False when its line is not open there. */
 export function stampAgentSuggestion(raw: string): boolean {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return false;
   try {
     const next = stampAgentLine(fs.readFileSync(note, 'utf8'), String(raw ?? ''));
@@ -1311,14 +1318,6 @@ export function stampAgentSuggestion(raw: string): boolean {
     fs.writeFileSync(note, next);
     return true;
   } catch { return false; }
-}
-
-export function countAgentSuggestions(): number {
-  const note = latestDailyNote();
-  if (!note) return 0;
-  let md = '';
-  try { md = fs.readFileSync(note, 'utf8'); } catch { return 0; }
-  return parseAgentSection(md).length;
 }
 
 // ── glass state (.glass/state.json — the App-owned glass-UI namespace) ──────
@@ -4475,14 +4474,14 @@ export function removeFrequentTask(id: string): FreqTaskLite[] {
 export interface AgentSuggestion { task: string; agent?: string; command?: string; url?: string; raw: string; }
 
 export function listAgentSuggestions(): AgentSuggestion[] {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return [];
   let md = '';
   try { md = fs.readFileSync(note, 'utf8'); } catch { return []; }
-  // Same parser as the badge count — they cannot disagree. Map the Glass-shaped
+  // The badge, the picker and the card all read this list — they cannot disagree. Map the Glass-shaped
   // suggestion to the renderer's contract (single agent + url alias).
   return parseAgentSection(md).map((s) => ({
-    task: s.task.slice(0, 120),
+    task: s.task,   // whole: it is what the session is told
     agent: s.agents[0],
     command: s.command,
     url: s.arg,
