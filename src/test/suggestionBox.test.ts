@@ -30,7 +30,7 @@ test('#382: only a lone Enter leaves a terminal with nothing put into it', () =>
   const n = api.ptyInput(1)!.n;
   for (const answer of ['\x1b[I', '\x1b[O', '\x1b[12;3R', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?2026;2$y', '\x1b]11;rgb:1/1/1\x07', '\x1b]10;rgb:1/1/1\x1b\\']) api.ptyWrite(1, answer);
   assert.deepEqual({ ...api.ptyInput(1)! }, { n, enterAt: T0 }, 'the terminal answering Claude Code is no input');
-  const inputs = { 'a key': 'a', space: ' ', escape: '\x1b', up: '\x1b[A', 'shift tab': '\x1b[Z', 'ctrl c': '\x03', 'ctrl u': '\x15', backspace: '\x7f', 'a paste': '\x1b[200~one two\x1b[201~',
+  const inputs = { 'a key': 'a', space: ' ', escape: '\x1b', up: '\x1b[A', 'shift tab': '\x1b[Z', 'ctrl c': '\x03', 'ctrl u': '\x15', 'ctrl y': '\x19', 'ctrl g': '\x07', 'ctrl s': '\x13', tab: '\t', 'start of the line': '\x01', backspace: '\x7f', 'a paste': '\x1b[200~one two\x1b[201~',
     'a pasted return': '\x1b[200~\r\x1b[201~', 'a dropped path': "'/tmp/a b.png' ", 'an input method': '\u65e5\u672c', 'text with its Enter': 'hello\r', 'a new line in the draft': '\x1b\r', 'a click': '\x1b[<0;5;5M', 'two Enters': '\r\r' };
   for (const [what, data] of Object.entries(inputs)) {
     api.ptyWrite(1, '\r');
@@ -101,7 +101,7 @@ function session() {
     getLine: (y: number) => rows[y] === undefined ? undefined : { length: 80, translateToString: () => rows[y].replace(/\s+$/, ''), getCell: (x: number, c: any) => { c.getChars = () => rows[y][x] ?? ''; c.isDim = () => 0; return c; } },
   } } } };
   const page = new Function('Date', 'window', 'pulse', 'setTimeout', line('const BUS_COMPOSE_STALE_MS') + line('const chatSkinLookBack') + line('const CS_SPINNER_LIVE') + line('const BOX_LOOK_MS') + line('const boxShows')
-    + ['chatSkinScreenText', 'chatSkinSpinnerLine', 'chatSkinCaretAtStart', 'promptBoxAt', 'boxInk', 'boxLookSoon', 'boxInput', 'boxLook', 'boxIsClaudes', 'promptBoxState', 'chatSkinPromptEmpty', 'chatSkinPromptDraft', 'busMustWait'].map(fn).join('')
+    + ['boxFromOutside', 'chatSkinScreenText', 'chatSkinSpinnerLine', 'chatSkinCaretAtStart', 'promptBoxAt', 'boxInk', 'boxLookSoon', 'boxInput', 'boxLook', 'boxIsClaudes', 'promptBoxState', 'chatSkinPromptEmpty', 'chatSkinPromptDraft', 'busMustWait'].map(fn).join('')
     + 'return { look: boxLook, empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, wait: busMustWait };')(
     { now: () => w.now }, { glassShell: { ptyInput: () => w.input, turnEnded: (_id: number, _sid: string, since: number) => { w.asked++; return Promise.resolve(w.turn && w.endedAt >= since); } } }, { get lastRunning() { return { alive: w.alive }; } }, (f: () => void) => { w.timers.push(f); return 1; });
   const draw = (text: string, working = false): void => { rows = ['⏺ ok', working ? '✻ Baking… (3s · ↓ 40 tokens)' : '', RULE, '❯ ' + text, RULE, '  ⏵⏵ auto mode on']; };
@@ -118,7 +118,7 @@ function session() {
 const LETS_GO = { send: true, bus: true, quoted: '' }, STOPS = (text = SUGGESTION) => ({ send: false, bus: false, quoted: text });
 
 test('#382: after a turn seen from its Enter to its end, a suggestion stops nothing, in any colour, with the cursor anywhere', async () => {
-  for (const x of [2, 3, 15, 40, 0]) {
+  for (const x of [2, 3, 14, 17, 40, 0]) {
     const s = session();
     await s.turn();
     s.draw(SUGGESTION); s.caret(x);
@@ -152,6 +152,43 @@ test('#382: whatever may be the person\'s still stops a send and holds a message
     await s.look(); s.pass(60_000);
     assert.deepEqual(s.goes(), STOPS(text), what + ', and after another look');
   }
+});
+
+/** The person's text, back or still in the box after `run`, stops both, now and later. */
+const still = async (what: string, run: (s: ReturnType<typeof session>) => Promise<void>, text: string): Promise<void> => {
+  const s = session();
+  await s.turn(); s.draw(SUGGESTION); await s.look();
+  assert.equal(s.goes().send, true, 'control, before: ' + what);
+  s.type(); await run(s);
+  for (let i = 0; i < 4; i++) { await s.look(); s.pass(60_000); assert.deepEqual(s.goes(), STOPS(text), `${what}, look ${i}`); }
+};
+test(`#382: an Enter proves nothing by itself: a backslash and Enter: a new line in the draft`, () => still('a backslash and Enter: a new line in the draft', async (s) => { s.enter(); s.draw('hola mundo'); }, 'hola mundo'));
+test(`#382: an Enter proves nothing by itself: an editor closed with Enter: the text comes back`, () => still('an editor closed with Enter: the text comes back', async (s) => { s.draw(''); await s.look(); s.enter(); s.draw('the edited text'); }, 'the edited text'));
+test(`#382: an Enter proves nothing by itself: a draft set aside comes back after the next message`, () => still('a draft set aside comes back after the next message', async (s) => { s.enter(); s.draw('', true); s.pass(150); await s.look(); s.draw('the draft', true); s.pass(1500); await s.look(); s.draw('the draft'); }, 'the draft'));
+test(`#382: an Enter proves nothing by itself: an old message chosen with Enter`, () => still('an old message chosen with Enter', async (s) => { s.draw(''); await s.look(); s.enter(); s.draw(''); s.pass(1500); await s.look(); s.draw('an old message'); }, 'an old message'));
+
+test('#382: text that came in without a key stays the person\'s when the cursor is right behind it, or it names a file', async () => {
+  const s = session();
+  await s.turn(); s.draw(SUGGESTION); await s.look();
+  for (const x of [15, 16]) { s.caret(x); assert.deepEqual(s.goes(), STOPS(), `cursor at ${x}`); }
+  s.caret(40); assert.deepEqual(s.goes(), LETS_GO, 'control');
+  s.draw('@notes.md#L1-20'); await s.look();
+  assert.deepEqual(s.goes(), STOPS('@notes.md#L1-20'), 'a mention from an IDE, wherever the cursor is');
+  const t = session();
+  await t.turn(); t.draw(''); await t.look(); t.pass(7000); t.draw('look at @notes.md'); await t.look();
+  assert.deepEqual(t.goes(), STOPS('look at @notes.md'), 'and with no suggestion before it');
+});
+
+test('#382: the box is read between frames', async () => {
+  const s = session();
+  s.enter(); s.pass(1500); s.draw('', true); s.p.frameOpen = true; s.p.lastPtyAt = s.w.now; await s.look();
+  s.p.frameOpen = false; s.draw(SUGGESTION); await s.look();
+  assert.deepEqual(s.goes(), STOPS(), 'blank only in the middle of a frame');
+  const t = session();
+  t.enter(); t.pass(1500); t.draw('', true); t.p.frameOpen = true;
+  for (let i = 0; i < 12; i++) { t.pass(150); t.p.lastPtyAt = t.w.now; await t.look(); }
+  t.draw(SUGGESTION); t.pass(400); await t.look();
+  assert.deepEqual(t.goes(), LETS_GO, 'a cursor hidden for good is no frame');
 });
 
 test('#382: a turn not seen whole, or not ended by itself, proves nothing', async () => {

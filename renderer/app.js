@@ -5332,10 +5332,10 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
     if (e.type === 'keydown' && handleChord(e)) return false; // ⌘⌥G chords win everywhere
     if ((e.metaKey || e.ctrlKey) && ['k', 'p', 'j'].includes(e.key.toLowerCase())) return false; // app shortcuts win
     /* Option types the character your keyboard makes, when it makes a plain one. */
-    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
+    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); noteKeys(id, ch); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
     /* Shift+Enter is a newline, not a send (see shiftEnterSeq) — in a Claude session only. A plain shell has no use for ESC CR:
        bash rings the bell and the command does not run (0.15.1 review). */
-    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
+    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); noteKeys(id, nl); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
     const clip = termClipboardKey(e, IS_MAC, term.hasSelection(), IS_LINUX);
     if (clip === 'copy') {
       // preventDefault so the keystroke stays handled: no ^C for the pty, and on Ctrl+Shift+C
@@ -5370,11 +5370,11 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
        Claude Code were being read as a series of submissions instead of one block. The
        hand-rolled path was not just redundant, it was the wrong one. ⌘C still needs help
        (xterm has no native copy for a terminal selection), which is why it stays. */
-    if (k === 'ArrowLeft') { window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
-    if (k === 'ArrowRight') { window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
+    if (k === 'ArrowLeft') { noteKeys(id, '\x01'); window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
+    if (k === 'ArrowRight') { noteKeys(id, '\x05'); window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
     if (k === 'ArrowUp') { term.scrollToTop(); return false; }
     if (k === 'ArrowDown') { term.scrollToBottom(); return false; }
-    if (k === 'Backspace') { window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
+    if (k === 'Backspace') { noteKeys(id, '\x15'); window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
     return true;
   });
   // the container can change size without a window resize (splitter drag, zone expand,
@@ -5524,6 +5524,12 @@ function busTextWaiting(p) {
   let at = head.length;
   for (const piece of shown) { const i = p.busTyped.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
   return p.busTyped.length - last.length > at && p.busTyped.endsWith(last);
+}
+/* Every key counts the same, whichever way it goes in: the ones attachCustomKeyEventHandler writes itself (⌘← ⌘→ ⌘⌫, Shift+Enter,
+   a character made with Option) are noted here as term.onData notes the rest. */
+function noteKeys(id, d) {
+  const p = panes.get(id);
+  if (p) { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); }
 }
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
@@ -5752,6 +5758,8 @@ function fitTerms() {
 window.glassShell.onPtyData((m) => {
   const p = panes.get(m.id);
   if (!p || p.kind !== 'term') return;
+  const drawn = m.data.lastIndexOf('\x1b[?25h'), hid = m.data.lastIndexOf('\x1b[?25l');
+  if (drawn !== hid) p.frameOpen = hid > drawn;   // Claude Code hides the cursor while it paints a frame (chatSkinFrameState)
   p.lastPtyAt = Date.now();   // the chat view's "working" indicator and stalled-transcript check read this
   p.term.write(m.data, p.chatSkin && p.view === 'chat' ? () => { chatSkinFrameState(p.chatSkin, m.data); chatSkinScreenSoon(m.id, p); } : undefined);   // the callback fires once xterm has PARSED the bytes
   boxLookSoon(m.id, p);   // #382
@@ -6891,6 +6899,7 @@ function mountLivePane(m, s, o, u) {
   const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
               isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
   if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  p.caretMoved = true;   // what was typed here before is not known (a reloaded window), so the caret's place proves nothing until the next Enter
   if (s && s.manual) p.manualName = true;
   const group = (s && s.group) || (o && o.group) || '';
   if (group && tabGroups.has(group)) p.group = group;
@@ -7765,7 +7774,7 @@ function openTerminalHere(p, isDir) {
 }
 function sendPathToTerminal(p) {
   const id = active.term != null ? active.term : (active.main != null && panes.get(active.main)?.kind === 'term' ? active.main : null);
-  if (id != null) { if (untypable(p)) return; window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
+  if (id != null) { if (untypable(p)) return; noteKeys(id, 'path'); window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
   else toast(t('ctx.openTerminalFirst'));
 }
 
@@ -11869,12 +11878,23 @@ function promptBoxAt(p) {
 /* #382: is the text in the box known to be Claude Code's own, whatever its colour and wherever the cursor is? Only on proof, for
    the last Enter this window sent to that terminal:
     · nothing was put there after it (preload ptyInput: no key, paste, drop or text the App types; and no input method open);
-    · the box was then seen blank while the turn ran, so the Enter took what was in it;
+    · the box was then seen blank, between frames, while the turn ran. The Enter alone proves nothing: it can add a line, close
+      an editor, bring an old message back or be lost, and the text is then still there or there again;
     · that turn ended by itself, in a session that runs here only (main session:turnEnded);
-    · and it is still the text that was there when all of that was checked.
+    · it is still the text that was there when all of that was checked;
+    · and the cursor is not right behind it, and it names no file with @: that is how text looks that came in without a key (a
+      connected IDE's mention, a message stopped from the phone).
    Anything else keeps the answer the rest of promptBoxState gives. */
-const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8;
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10;
 const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
+/* Could this text have come in without a key? */
+function boxFromOutside(at) {
+  const b = at.b, y = b.baseY + b.cursorY;
+  let last = at.bottom - 1;
+  while (last > at.top && !b.getLine(last).translateToString(true).trim()) last--;
+  const end = b.getLine(last).translateToString(true).length;
+  return (y === last && (b.cursorX === end || b.cursorX === end + 1)) || (y === last + 1 && b.cursorX <= 2) || /@/.test(boxShows(at));
+}
 /* What is drawn after the ❯: 'text', 'grey' (all of it dim), or '' when there is nothing. */
 function boxInk(at) {
   const { b, top, bottom } = at;
@@ -11901,6 +11921,9 @@ function boxLook(id, p) {
   let s = p.boxSeen;
   if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, not: false };
   if (s.not) return;
+  /* Between frames only. A cursor that stays hidden is no frame: after a while it is looked at all the same. */
+  if (p.frameOpen && Date.now() - (p.lastPtyAt || 0) < BOX_FRAME_MS && (p.frameWaits = (p.frameWaits || 0) + 1) < BOX_FRAME_WAITS) { boxLookSoon(id, p); return; }
+  p.frameWaits = 0;
   const at = promptBoxAt(p);
   if (chatSkinSpinnerLine(p)) {
     /* Working again after it had stopped: another turn, which this Enter did not start. Its own end is what counts now. A frame
@@ -11928,7 +11951,7 @@ function boxLook(id, p) {
 }
 function boxIsClaudes(p, at) {
   const s = p.boxSeen;
-  if (!s || !s.own || s.not || at.cut) return false;
+  if (!s || !s.own || s.not || at.cut || boxFromOutside(at)) return false;
   const inp = boxInput(s.id, p);
   const alive = (pulse.lastRunning && pulse.lastRunning.alive) || [];
   return !!inp && inp.n === s.n && p.sessionId === s.sid && alive.filter((a) => a.id === s.sid).length === 1 && boxShows(at) === s.text;
