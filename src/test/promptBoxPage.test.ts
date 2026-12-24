@@ -12,7 +12,7 @@ const NOW = 1_800_000_000_000;
 const page = new Function('Date', 'const BUS_COMPOSE_STALE_MS = 180000;' + line('const chatSkinLookBack')
   + ['chatSkinCaretAtStart', 'promptBoxAt', 'promptBoxState', 'chatSkinPromptDraft', 'busTextWaiting'].map(fn).join('')
   + 'return { state: promptBoxState, draft: chatSkinPromptDraft, waiting: busTextWaiting };')({ now: () => NOW }) as {
-    state: (p: object) => string; draft: (p: object) => string; waiting: (p: object) => boolean };
+    state: (p: object) => string; draft: (p: object, part?: boolean) => string; waiting: (p: object) => boolean };
 
 /** What is between « and » is drawn dim. */
 function pane(rows: string[], height = 50): { term: { rows: number; buffer: { active: any } } } & Record<string, unknown> {
@@ -27,6 +27,7 @@ function pane(rows: string[], height = 50): { term: { rows: number; buffer: { ac
   return { term: { rows: height, buffer: { active } }, caretMoved: true };
 }
 const RULE = '─'.repeat(60);
+const UP = '─── ↑ 5 more ' + '─'.repeat(30) + ' lead ─', DOWN = '─── ↓ 2 more ' + '─'.repeat(40);
 const boxed = (...rows: string[]) => ['⏺ ok', '', RULE, ...rows, RULE, '  ⏵⏵ auto mode on'];
 
 test('#433: the page and the shared module read the same box from the same screen', () => {
@@ -35,15 +36,30 @@ test('#433: the page and the shared module read the same box from the same scree
     empty: boxed('❯ '), text: boxed('❯ half a prompt'), wrapped: boxed('❯ half a', '  prompt'), grey: boxed('❯ «run the tests»'), both: boxed('❯ run« the tests»'),
     shell: boxed('! ls'), 'shell, empty': boxed('! '), 'no box': ['⏺ ok', '❯ old'], dialog: [RULE, '❯ old', RULE, RULE, ' Pick one', RULE],
     '13 rows': boxed(...tall(13)), '35 rows': boxed(...tall(35)), 'far up': [...boxed('❯ typed'), ...Array.from({ length: 60 }, () => '')],
+    'cut above': [UP, '  w8 w9', '  ! END', RULE], 'cut below': [RULE, '❯ w0 w1', '  w2', DOWN], 'cut twice': [UP, '  w8 w9', DOWN], 'cut, grey': [UP, '  «the tests»', RULE], 'cut, history': ['─── History 3/9 · ↑ 6 more lines ' + '─'.repeat(20), '  old', RULE],
   };
   const seen = new Set<string>();
   for (const [name, rows] of Object.entries(screens)) for (const height of [24, 80]) {
     const p = pane(rows, height); const shared = readPromptBox(p.term.buffer.active, height);
     seen.add(shared.state);
     assert.equal(page.state(p), shared.state, `${name}, ${height} rows`);
-    if (!rows.some((r) => r.startsWith('!'))) assert.equal(page.draft(p), shared.text, `${name}, ${height} rows: the text`);
+    if (!rows.some((r) => r.startsWith('!'))) {
+      assert.equal(page.draft(p, true), shared.text, `${name}, ${height} rows: the text`);
+      assert.equal(page.draft(p), shared.cut ? '' : shared.text, `${name}: a part is never given for the whole`);
+    }
   }
   assert.deepEqual([...seen].sort(), ['empty', 'text', 'unknown'], 'control: the screens reach all three answers');
+});
+
+test('#433: and the end of a message in a box that shows only a part', () => {
+  const message = Array.from({ length: 120 }, (_, i) => `w${i}`).join(' '); let yes = 0;
+  for (const [shown, untouched] of [['w118 w119', true], ['w118 w119', false], ['w117 w118', true]] as Array<[string, boolean]>) {
+    const p = Object.assign(pane([UP, '  ' + shown, RULE]), { busTyped: message.replace(/\s+/g, ''), busTypedAt: NOW - 20_000, lastKeyAt: untouched ? NOW - 60_000 : NOW - 10_000 });
+    const box = readPromptBox(p.term.buffer.active as never, 50), ours = boxHoldsMessage(box.text, message, untouched, box.cut);
+    if (ours) yes++;
+    assert.equal(page.waiting(p), ours, `${shown} ${untouched}`);
+  }
+  assert.equal(yes, 1);
 });
 
 test('#433: and both know the same message as the surface\'s own', () => {
