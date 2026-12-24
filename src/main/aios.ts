@@ -1156,7 +1156,7 @@ export function recentReports(limit = 5): ReportFile[] {
 // Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
 // rule by its shared cases file (see parseAgentSection); Glass still carries the older text
 // until the parser moves into the surfaces' shared package. Both the bubble
-// (countAgentSuggestions) and the picker (listAgentSuggestions) derive from this
+// and the picker (both listAgentSuggestions) derive from this
 // ONE parser, so they can no longer disagree, and both inherit the two guards the
 // desktop was missing: the list-item guard (a routed task is always a `- `/`* `
 // line — so the section's prose count-header/footer no longer over-count just for
@@ -1301,9 +1301,16 @@ export function stampAgentLine(md: string, raw: string): string | null {
   return null;
 }
 
-/** Stamp a dispatched suggestion in the latest daily note. False when its line is not open there. */
+/** Today's note, or undefined. The badge, the picker, the card (#221) and the stamp all read this one: an older note's tasks are
+ *  not today's, and with no note for today there is nothing to hand out. */
+function todaysNote(): string | undefined {
+  const n = latestDailyNote();
+  return n && path.basename(n) === `${todayLocalIso()}.md` ? n : undefined;
+}
+
+/** Stamp a dispatched suggestion in today's note. False when its line is not open there. */
 export function stampAgentSuggestion(raw: string): boolean {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return false;
   try {
     const next = stampAgentLine(fs.readFileSync(note, 'utf8'), String(raw ?? ''));
@@ -1311,14 +1318,6 @@ export function stampAgentSuggestion(raw: string): boolean {
     fs.writeFileSync(note, next);
     return true;
   } catch { return false; }
-}
-
-export function countAgentSuggestions(): number {
-  const note = latestDailyNote();
-  if (!note) return 0;
-  let md = '';
-  try { md = fs.readFileSync(note, 'utf8'); } catch { return 0; }
-  return parseAgentSection(md).length;
 }
 
 // ── glass state (.glass/state.json — the App-owned glass-UI namespace) ──────
@@ -1799,7 +1798,7 @@ export function normalizeClaudeView(raw: { claudeView?: unknown; chatViewDefault
   return fresh ? 'chat' : 'terminal';
 }
 
-export interface ShellSettings { claudeCmd: string; showHints: boolean; showNudges: boolean; showMemory: boolean; theme: string; termFontSize: number; chatFontFamily: string; chatFontSize: number; claudeView: ClaudeView; appFontSize: number; hiddenCards: string[]; showHidden: boolean; fileIcons: boolean; autoReveal: boolean; openExports: ExportOpenMode; showWeekNumbers: boolean; killBehavior: 'ask' | 'kill' | 'capture'; terminalMode: 'auto' | 'ask'; caffeinate: CaffeinateMode; lidAwake: LidMode; lidAsked: boolean; openNotesIn: 'rendered' | 'source'; tabSizing: 'scroll' | 'shrink'; ignorePaths: string[]; locale: LocalePref; attention: NotifyLevel; busFocus: 'stay' | 'follow'; menuBar: boolean; quickBarShortcut: string; chatBubble: string; }
+export interface ShellSettings { claudeCmd: string; showHints: boolean; showNudges: boolean; showMemory: boolean; theme: string; termFontSize: number; chatFontFamily: string; chatFontSize: number; chatStyle: 'bubbles' | 'plain'; oneTapAnswers: boolean; claudeView: ClaudeView; appFontSize: number; hiddenCards: string[]; showHidden: boolean; fileIcons: boolean; autoReveal: boolean; openExports: ExportOpenMode; showWeekNumbers: boolean; killBehavior: 'ask' | 'kill' | 'capture'; terminalMode: 'auto' | 'ask'; caffeinate: CaffeinateMode; lidAwake: LidMode; lidAsked: boolean; openNotesIn: 'rendered' | 'source'; tabSizing: 'scroll' | 'shrink'; ignorePaths: string[]; locale: LocalePref; attention: NotifyLevel; busFocus: 'stay' | 'follow'; menuBar: boolean; quickBarShortcut: string; chatBubble: string; }
 
 /** Operator-defined names/globs the explorer hides AND git status ignores
  *  (no pending-commit bubble) — the desktop analog of VS Code's `files.exclude`
@@ -1839,6 +1838,8 @@ export function shellSettings(): ShellSettings {
     chatFontSize: Math.min(28, Math.max(10, Number(raw.chatFontSize) || 14)),
     /* The operator's chat message colour: a palette id the renderer knows, 'coral' when unset or unknown. */
     chatBubble: typeof (raw as { chatBubble?: unknown }).chatBubble === 'string' && /^[a-z]{3,12}$/.test((raw as { chatBubble: string }).chatBubble) ? (raw as { chatBubble: string }).chatBubble : 'coral',
+    chatStyle: (raw as { chatStyle?: unknown }).chatStyle === 'plain' ? 'plain' : 'bubbles',   // #356
+    oneTapAnswers: (raw as { oneTapAnswers?: unknown }).oneTapAnswers !== false,   // #222: on unless switched off
     claudeView: normalizeClaudeView(raw, fresh),
     // interface scale, in the same "font size" language as the terminal's — 13 is 100%.
     // Applied as a real zoom factor (crisp text) rather than restyling every rule.
@@ -4475,14 +4476,14 @@ export function removeFrequentTask(id: string): FreqTaskLite[] {
 export interface AgentSuggestion { task: string; agent?: string; command?: string; url?: string; raw: string; }
 
 export function listAgentSuggestions(): AgentSuggestion[] {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return [];
   let md = '';
   try { md = fs.readFileSync(note, 'utf8'); } catch { return []; }
-  // Same parser as the badge count — they cannot disagree. Map the Glass-shaped
+  // The badge, the picker and the card all read this list — they cannot disagree. Map the Glass-shaped
   // suggestion to the renderer's contract (single agent + url alias).
   return parseAgentSection(md).map((s) => ({
-    task: s.task.slice(0, 120),
+    task: s.task,   // whole: it is what the session is told
     agent: s.agents[0],
     command: s.command,
     url: s.arg,

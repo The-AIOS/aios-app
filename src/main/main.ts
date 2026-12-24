@@ -51,7 +51,8 @@ import { QuickBar, writeAskRequest } from './quickBar';
 import { isBlockedStatus } from '@the-aios/surface-core/attention';
 import type { QuickBarDestination } from '../core/quickBar';
 import { initCommandBus, appLog, inboxDir, reportTrustBlocked, clearTrustBlocked } from './commandBus';
-import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted } from '../core/trustPrompt';
+import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted, trustRunLine } from '../core/trustPrompt';
+import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
 import { transcriptPath } from './transcriptSince';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
@@ -406,7 +407,7 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }) => {
   /* #199: a protected pane has its own shell, folder and environment (main/protectedSession). This throws rather than start it any other way. */
   const held = opts.mustCwd ? protectedSession.protectedStart(opts.cwd) : null;
   const shell = held?.shell ?? defaultShell();
@@ -437,12 +438,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
   const modes = new ModeTracker();
   ptyModes.set(id, modes);
-  /* #182: a tab the BUS opened with --add-dir (a spawn or resume) can stop on Claude Code's
+  /* #182: a tab the BUS opened with --add-dir (a spawn or resume), or one opened behind the others (Go with agents, #221), can stop on Claude Code's
      folder-trust question before the session exists. Watch its first output for that question;
      on a match, mark the tab, tell the operator and leave a dead letter, removed once the session
-     starts. Never answer it. A tab the operator opened is in front of them: not watched. */
+     starts. Never answer it. A tab the operator opened in front of them is not watched. */
   const spawnedAt = Date.now();
-  const trustWatch = opts.bus === true && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
+  const trustWatch = (opts.bus === true || opts.behind === true) && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
   p.onData((data) => {
     /* not to a page whose process died: Electron logs every send to it, one per chunk, until the page is back (viewRecovery) */
     if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:data', { id, data });
@@ -453,11 +454,11 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
         trustWatch.buf = (trustWatch.buf + data).slice(-16_384);
         if (isTrustPrompt(plainForTrust(trustWatch.buf))) {
           trustWatch.until = 0; trustWatch.buf = '';
-          const reason = reportTrustBlocked(String(opts.name));
+          reportTrustBlocked(String(opts.name));
           clearTrustLetterWhenLive(String(opts.name), spawnedAt);
           if (!e.sender.isDestroyed()) {
             e.sender.send('shell:intent', { name: opts.name, background: true, kind: 'focusByName' });
-            e.sender.send('shell:intent', { text: reason.replace(/`([^`]*)`/g, '"$1"'), kind: 'toast' });   // a toast is plain text: the command in quotes, not code marks (the dead letter keeps them)
+            e.sender.send('shell:intent', { text: t('trust.waiting', { name: String(opts.name), command: trustRunLine(typedShellFor(process.platform)) }), kind: 'toast' });   // the person's words, in their language; the dead letter keeps its own
           }
         }
       }
@@ -2545,7 +2546,7 @@ ipcMain.handle('ask:send', (_e, dest: QuickBarDestination, text: unknown) => wri
   log: (m) => appLog('ask', m),
 }));
 ipcMain.handle('quickBar:status', () => ({ available: QUICK_BAR_ALLOWED(), shortcut: aios.shellSettings().quickBarShortcut, held: quickBar?.shortcut ?? '', ok: quickBarShortcutOk }));
-ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
+ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'chatStyle' | 'oneTapAnswers' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
   if (key === 'chatBubble' && (typeof value !== 'string' || !/^[a-z]{3,12}$/.test(value))) return aios.shellSettings();   // a palette id, nothing else
   if (key === 'menuBar' && typeof value !== 'boolean') return aios.shellSettings();   // a boolean or nothing
   if (key === 'quickBarShortcut' && typeof value !== 'string') return aios.shellSettings();   // an accelerator, or '' for none

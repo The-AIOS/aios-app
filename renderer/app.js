@@ -780,6 +780,7 @@ const CARD_ICONS = {
   pSpaces: 'users',      // shared spaces
   pLearn: 'sparkles',    // what Claude learned
   pOut: 'box',           // shipped
+  pAgents: 'robot',
   pReports: 'chart',
   pHealth: 'check',
   pConnectors: 'plug',
@@ -1048,9 +1049,80 @@ function renderPulseState(m) {
   pulse.lastState = m;
   pulse.goAgents = m.goAgents || 0;
   updateAgentBadge(m.goAgents);
+  renderAgentsCard(m.suggestions || []);
   renderActionCards(m);
   feedPrime('nudge', 'learn', 'out', 'rep'); // boot render isn't "new" — animate only from here on
   if (pulse.lastRunning) renderPulseRunning(pulse.lastRunning);
+}
+
+/* AGENTS CAN HANDLE (#221): today's open lines, each with Run it, and Go with agents for all of them. The rows are the badge's
+   own list. A line is stamped 🚀 only once its session has started; until then it is in `starting`, so a second click finds it
+   taken. A line that could not be stamped stays there: its session runs, and it must not start again. */
+const agentsStarting = new Set();
+/** A task as a person reads it: the note's markdown taken off. Pure. */
+function suggestionLabel(task) {
+  return String(task || '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]+/g, '').trim();
+}
+function renderAgentsCard(rows) {
+  const A = document.getElementById('pAgents');
+  if (!A) return;
+  const now = JSON.stringify([rows, [...agentsStarting], window.i18n.getLocale()]);
+  if (A.dataset.now !== now) {   // unchanged: left alone, keyboard focus included
+    A.dataset.now = now;
+    A.replaceChildren(pulseTitle(A, 'pAgents', t('pulse.agents')));
+    for (const s of rows) {
+      const row = el('div', 'pagrow'), words = el('div', 'pagwords'), run = el('button', 'phfix', t('suggestion.run'));
+      const what = el('div', 'pagtask', suggestionLabel(s.task));
+      what.title = suggestionLabel(s.task);
+      words.append(what, el('div', 'pagwho', s.agent ? t('suggestion.agentDesc', { agent: s.agent }) : t('suggestion.commandDesc', { command: s.command || '' })));
+      run.type = 'button'; run.disabled = agentsStarting.has(s.raw);
+      run.setAttribute('aria-label', t('suggestion.run') + ': ' + suggestionLabel(s.task));
+      run.addEventListener('click', () => void runSuggestions([s]));
+      row.append(words, run);
+      A.append(row);
+    }
+    if (rows.length > 1) {
+      const all = el('button', 'vbtn pagall', t('shortcuts.goAgents'));
+      all.type = 'button'; all.disabled = rows.every((s) => agentsStarting.has(s.raw));
+      all.addEventListener('click', () => void runSuggestions(rows));
+      A.append(all);
+    }
+  }
+  A.style.display = rows.length && !A.dataset.off ? '' : 'none';
+}
+const agentsRepaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
+/** Start one session per line, one after the other, and stamp each line whose session started. */
+async function runSuggestions(list) {
+  const todo = list.filter((s) => !agentsStarting.has(s.raw));
+  if (!todo.length) return;
+  for (const s of todo) agentsStarting.add(s.raw);
+  agentsRepaint();
+  const started = new Set();
+  try {
+    if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
+    for (const s of todo) {
+      const { suggestions } = await window.glassShell.aiosLists();
+      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the card was drawn
+      if (!(await startSuggestion(s, todo.length > 1))) continue;
+      if (await window.glassShell.aiosStampSuggestion(s.raw).catch(() => false)) continue;
+      started.add(s.raw);
+      toast(t('suggestion.notMarked', { task: suggestionLabel(s.task).slice(0, 60) }));
+    }
+  } finally {
+    for (const s of todo) if (!started.has(s.raw)) agentsStarting.delete(s.raw);
+    agentsRepaint();
+  }
+}
+/** One session for one line, in its own tab. True when it started; when it did not, whatever stopped it has said why. */
+async function startSuggestion(s, background) {
+  const say = s.agent ? '/aios:agent ' + s.agent + ' — ' + s.task : s.command + (s.url ? ' ' + s.url : '');
+  if (untypable(say)) return false;
+  try {
+    const name = await window.glassShell.askUnique(safeSessionName(s.agent || String(s.command).replace(/^\/(?:[\w-]+:)?/, ''), 'task'), openPaneNames());
+    const handed = await window.glassShell.taskHandoff(say, name);
+    if (handed && typeof handed === 'object') { toast(t('handoff.failed', { why: handed.error })); return false; }
+    return (await createPane({ name, background, cmd: `${CLAUDE}${addDirArgs(taskFileOf(handed))} --name ${shq(name)} ${shq(handed)}` })) != null;
+  } catch (e) { toast(t('suggestion.failed', { task: suggestionLabel(s.task).slice(0, 60), why: String((e && e.message) || e) })); return false; }
 }
 
 /* ── panel action button — the extension's `.btn` (label · key · count) ─────── */
@@ -5053,7 +5125,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
   let oscPane = null;
   term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, behind: background, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
   if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
@@ -9856,7 +9928,7 @@ const CHAT_KEY_OK = /^(?:\x1b\[[AB]|\r|[0-9])+$/;
 const CHAT_KEY_CHUNK = /\x1b\[[0-9;]*[A-Za-z]|\r|[^\x1b\r]/g;
 /* One preference pair for every chat view: changing the font in one conversation changing it in
    the others is what "my chat font" means. Seeded from shellConfig on each entry. */
-const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral' };
+const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral', style: 'bubbles', oneTap: true };
 /* The operator's message colour in the chat view (0.15 round 3): coral by default, or one of the tab-group hues, each
    deepened until white text holds at least as well as on the coral (3.95:1). Only the operator's bubble and the sticky
    prompt take it; the brand coral everywhere else is untouched. */
@@ -10229,11 +10301,14 @@ function chatStyleSkin(cs) {
   const b = chatBubbleOf(chatPrefs.bubble);
   if (b.id === 'coral') cs.root.style.removeProperty('--chat-user-bg');   // the theme's own coral
   else cs.root.style.setProperty('--chat-user-bg', b.bg);
+  cs.root.classList.toggle('plain', chatPrefs.style === 'plain');   // #356: a page instead of two bubbles; theme.css does the rest
 }
 function chatReadPrefs(c) {
   if (!c) return;
   if (typeof c.chatFontFamily === 'string') chatPrefs.family = c.chatFontFamily;
   if (typeof c.chatBubble === 'string') chatPrefs.bubble = chatBubbleOf(c.chatBubble).id;
+  if (typeof c.oneTapAnswers === 'boolean') chatPrefs.oneTap = c.oneTapAnswers;
+  if (typeof c.chatStyle === 'string') chatPrefs.style = c.chatStyle === 'plain' ? 'plain' : 'bubbles';
   const n = Number(c.chatFontSize);
   if (Number.isFinite(n) && n >= 8 && n <= 40) chatPrefs.size = n;
 }
@@ -10725,6 +10800,10 @@ function chatSkinBuild(id, p) {
   const queueEl = el('div', 'chat-queue');
   queueEl.hidden = true;
   wrap.append(slashPop, box);
+  const oneTapEl = el('div', 'chat-onetap');   // #222: painted by chatSkinOneTap
+  oneTapEl.hidden = true;
+  oneTapEl.setAttribute('role', 'group'); oneTapEl.setAttribute('aria-label', t('settings.oneTap'));
+  wrap.insertBefore(oneTapEl, slashPop);
   wrap.insertBefore(queueEl, slashPop);   // above the card, in the flow; the popup still floats against the card
   wrap.appendChild(effortPop);
   input.setAttribute('role', 'combobox');
@@ -10756,7 +10835,7 @@ function chatSkinBuild(id, p) {
   p.el.appendChild(root);
 
   const cs = {
-    id, pane: p, who: chatSkinWho(p), root, log, stickyEl, queueEl, queued: [], stateEl, stateIco, stateTitle, stateText, stateTips, stateBtn, workEl, alertEl, alertIco, alertTitle, alertText, alertBtn, alertBack, input, sendBtn, stopBtn, jumpBtn, compose, box, wrap, meta, bar, barParts, modelSeg, effortSeg, hatSeg,
+    id, pane: p, who: chatSkinWho(p), root, log, stickyEl, oneTapEl, queueEl, queued: [], stateEl, stateIco, stateTitle, stateText, stateTips, stateBtn, workEl, alertEl, alertIco, alertTitle, alertText, alertBtn, alertBack, input, sendBtn, stopBtn, jumpBtn, compose, box, wrap, meta, bar, barParts, modelSeg, effortSeg, hatSeg,
     effort: { open: false, off: null, pop: effortPop, opts: effortOpts },   // the effort menu: see chatSkinEffortMenu
     slash: { open: false, items: [], index: 0, seq: 0, pop: slashPop, list: slashList },   // the slash popup: see chatSkinSlashRefresh
     items: new Map(),            // transcript uuid -> { node, role, … }
@@ -10812,7 +10891,7 @@ function chatSkinBuild(id, p) {
     e.preventDefault();
     void window.glassShell.openExternal(a.getAttribute('href'));
   });
-  input.addEventListener('input', () => { cs.hist = null; chatSkinAutosize(cs); chatSkinControls(p); chatSkinSlashRefresh(cs, p); chatSkinSuggestPaint(p); });   // typing leaves the history walk
+  input.addEventListener('input', () => { cs.hist = null; chatSkinAutosize(cs); chatSkinControls(p); chatSkinSlashRefresh(cs, p); chatSkinSuggestPaint(p); chatSkinOneTap(p); });   // typing leaves the history walk
   input.addEventListener('blur', () => chatSkinSlashClose(cs));
   chatSkinDropBind(cs);
   /* REGISTERED BEFORE the Enter listener below, and it stops the event for it: with the popup open Enter (and Tab)
@@ -11104,6 +11183,7 @@ function chatSkinLayout(p) {
   if (gen && !gen.hidden && (!on || cs.promptKind)) { gen.hidden = true; if (gen.off) gen.off(); }   // so is a model/mode/agents menu (review: a pick could land in the dialog)
   chatSkinCardPaint(p);
   chatSkinControls(p);
+  if (typeof chatSkinOneTap === 'function') chatSkinOneTap(p);   // a dialog opening takes the chips away at once
   chatSkinPaintAlert(p);
   chatSkinPaintState(p);
   if (typeof chatSkinStickySoon === 'function') chatSkinStickySoon(cs);   // a dialog opening or closing hides or brings back the strip
@@ -12827,8 +12907,10 @@ function chatSkinMakeItem(role, cs) {
    the operator long after the bus typed them are the operator's (0.20.1 hand test, A4). */
 function chatSkinBusLabel(rec, text, ts) {
   const gs = typeof window !== 'undefined' ? window.glassShell : null;
+  rec.fromBus = undefined;   // not known yet
   if (!text.trim() || !gs || typeof gs.chatBusFrom !== 'function') return;
   Promise.resolve(gs.chatBusFrom(text, typeof ts === 'string' ? ts : undefined)).then((r) => {
+    if (rec.text === text) rec.fromBus = !!r;
     if (!r || rec.text !== text || !rec.node.isConnected) return;
     rec.node.classList.add('from-bus');
     let tag = rec.node.querySelector('.chat-from');
@@ -13958,6 +14040,101 @@ function chatSkinSendKey(id, p, key) {
   return true;
 }
 
+/* ONE-TAP ANSWERS (#222). A reply that ends on one plain yes-or-no question gets two chips above the message box. Which question is
+   plain is decided here, from the words alone, in the App's five languages, and any doubt means no chips: a missing chip costs one
+   typed "yes", a wrong one offers an answer that doesn't fit.
+   open: a word that asks for more than yes or no where a question starts · told: the same, asked through "do you know …" · not: a choice
+   between two things, or a question where a plain "yes" could mean either ("you don't want it pushed, right?", "would you mind …", "unless you'd rather I wait?") · ask: asks the person to do or bring something, or for anything else they have in mind · words: what tells the language. */
+const CHAT_ASK = {
+  en: { open: 'what|which|who|whom|whose|when|where|why|how', told: 'know|remember|tell me|say|decide|choose|pick|prefer|rather', not: 'or|unless|mind|not|no|never|cannot|[a-z]+n[’\']t',
+    ask: '(?:can|could|will|would) you(?! (?:like|want|prefer|mind if|rather))|any|anything|something|thoughts|questions|preferences|ideas|feedback|do you have|is there|are there',
+    words: 'the|you|your|want|me|to|shall|should|i|do|does|did|is|are|it|this|that|these|would|like|go|ahead|proceed|can|and|ready|now|with|have|look|good|right|sound|ok|okay|of|for' },
+  es: { open: 'qué|cuál|cuáles|quién|quiénes|cuándo|dónde|adónde|cómo|cuánto|cuánta|cuántos|cuántas', told: 'sabes|sabe|recuerdas|dime|decides|eliges|prefieres|prefiere', not: 'o|u|salvo|a menos|importa|molesta|no|nunca',
+    ask: '(?:me |nos )?(?:puedes|puede|podrías|podría)|algo|alguna?|algún|otra cosa|ideas|dudas|preguntas|preferencias|tienes|tiene|hay',
+    words: 'el|la|los|las|lo|un|una|quieres|quiere|que|te|le|parece|hago|sigo|seguimos|procedo|debo|puedo|está|están|es|bien|listo|así|ahora|y|de|del|con|para|en|esto|eso|todo|al|mi|tu|abro|borro|publico|envío' },
+  'pt-br': { open: 'o que|que|qual|quais|quem|quando|onde|como|por que|quanto|quanta|quantos|quantas', told: 'sabe|lembra|me diga|decide|escolhe|prefere', not: 'ou|salvo|a menos|a não ser|importa|incomoda|não|nunca',
+    ask: '(?:você )?(?:me )?(?:pode|poderia|consegue)|algo|alguma?|algum|mais alguma|outra coisa|ideias|dúvidas|perguntas|preferências|(?:você )?tem|há',
+    words: 'o|a|os|as|um|uma|você|quer|que|eu|posso|devo|faço|sigo|prossigo|continuo|está|estão|é|bom|pronto|assim|agora|e|de|do|da|com|para|em|no|na|isso|isto|tudo|não|ao|seu|sua|abro|apago|publico|envio' },
+  fr: { open: 'que|quoi|quel|quelle|quels|quelles|qui|quand|où|comment|pourquoi|combien|qu[’\']est-ce', told: 'savez|sais|dites-moi|dis-moi|choisissez|choisis|préférez|préfères|préférez-vous|préfères-tu|savez-vous|sais-tu', not: 'ou|sauf|à moins|dérange|gêne|pas|ne|non|jamais',
+    ask: '(?:pouvez|pourriez)-vous|(?:peux|pourrais)-tu|vous (?:pouvez|pourriez)|tu (?:peux|pourrais)|autre chose|quelque chose|des|une idée|une question|une préférence|avez-vous|vous avez|as-tu|tu as|y a-t-il|il y a',
+    words: 'le|la|les|un|une|des|vous|voulez|voulez-vous|souhaitez|souhaitez-vous|veux|veux-tu|tu|je|j|que|dois|dois-je|puis-je|est|est-ce|c|ça|cela|on|continue|continuer|et|de|du|pour|avec|dans|maintenant|tout|bien|prêt|votre|ton' },
+  el: { open: 'τι|ποιος|ποια|ποιο|ποιοι|ποιες|ποιον|πότε|πού|πώς|γιατί|πόσο|πόσα|πόσοι|πόσες', told: 'ξέρεις|ξέρετε|θυμάσαι|πες μου|πείτε μου|προτιμάς|προτιμάτε|διαλέγεις', not: 'ή|εκτός|πειράζει|ενοχλεί|δεν|μην|μη|όχι',
+    ask: '(?:μπορείς|μπορείτε|μπορούσες|θα μπορούσες|θα μπορούσατε)|κάτι|κάποια|κάποιο|τίποτα|ιδέες|ερωτήσεις|απορίες|έχεις|έχετε|υπάρχει|υπάρχουν', words: '' },
+};
+/** The language of the one plain yes-or-no question `text` ends on, or ''. `locale` settles a tie between two languages. Pure. */
+function chatYesNo(text, locale) {
+  const plain = String(text || '').replace(/(```|~~~)[\s\S]*?(\1|$)/g, '\n').replace(/`[^`\n]*`/g, 'x').replace(/!?\[([^\][\n]*)\]\([^()\n]*\)/g, '$1').replace(/https?:\/\/\S+/g, 'x').replace(/[*_~]+/g, '').trim();
+  const greek = /[α-ωά-ώ]/i.test(plain.slice(-200));
+  const marks = plain.match(greek ? /[?;\u037e]/g : /\?/g) || [];
+  if (marks.length !== 1 || !/[?;\u037e][\s"'”’»)\]\p{Extended_Pictographic}\ufe0f]*$/u.test(plain)) return '';
+  const line = plain.split('\n').pop().trim();
+  if (/^(?:[-+•>|#]|\d+[.)])/.test(line)) return '';   // an item of a list, a quote or a heading is one of several
+  const said = line.replace(/[?;\u037e][^?;\u037e]*$/, '').split(/[.!…]\s+|¿/).pop().trim().toLowerCase();
+  if (!said) return '';
+  const W = '(?<![\\p{L}\\p{N}])', E = '(?![\\p{L}\\p{N}])', has = (list, from) => new RegExp((from || W) + '(?:' + list + ')' + E, 'u').test(said);
+  let lang = greek ? 'el' : /¿/.test(line) ? 'es' : '';
+  if (!lang) {   // the words of the question count three times, those of the reply's end once
+    const count = (s, words) => (s.toLowerCase().match(new RegExp(W + '(?:' + words + ')' + E, 'gu')) || []).length;
+    const score = Object.keys(CHAT_ASK).filter((l) => l !== 'el').map((l) => [l, 3 * count(said, CHAT_ASK[l].words) + count(plain.slice(-400), CHAT_ASK[l].words)]).sort((a, b) => b[1] - a[1]);
+    const top = score.filter((x) => x[1] === score[0][1]).map((x) => x[0]);
+    if (score[0][1] < 3) return '';   // none of the five
+    lang = top.length === 1 ? top[0] : top.includes(locale) ? locale : '';
+    if (!lang) return '';
+  }
+  const q = CHAT_ASK[lang];
+  /* Where a question starts: at the front, or after a comma, a colon or a dash, with a small word before it at most ("and in which …"). */
+  const start = '(?:^|[,:(—–] ?| - )(?:(?:and|so|then|y|e|et|και|entonces|então|alors) )?(?:(?:in|on|at|for|to|with|from|by|of|a|en|de|con|por|para|desde|em|com|à|avec|pour|dans|σε|με|από|για) )?';
+  if (has(q.open, start) || has(q.ask, start) || has(q.not)) return '';
+  if (new RegExp(W + '(?:' + q.told + ')' + E + '.*' + W + '(?:' + q.open + ')' + E, 'u').test(said)) return '';
+  return lang;
+}
+/** The reply the chips answer, with its question's language, or null. Only the last thing in the column, only when the turn is over, and
+ *  only an answer to the person: a message from another session, or one whose sender isn't looked up yet, offers nothing. */
+function chatOneTapFor(cs, p) {
+  if (chatPrefs.oneTap === false || p.exited || p.view !== 'chat' || cs.state !== 'live' || cs.recording || cs.promptKind || cs.lostPrompt || cs.turnOpen || cs.stream || cs.agentViewing) return null;
+  if (cs.input.value || (cs.queued && cs.queued.length)) return null;
+  const rows = [...cs.items.values()].filter((r) => !r.node.hidden && r.node.isConnected);
+  const at = new Map([...cs.log.children].map((n, i) => [n, i]));
+  rows.sort((a, b) => (at.get(a.node) ?? -1) - (at.get(b.node) ?? -1));   // older history is added to the map last but stands first
+  const rec = rows.pop();
+  if (!rec || rec.role !== 'assistant' || rec.team || rec.hatCard || cs.oneTapUsed === rec.uuid) return null;
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i].role !== 'user') i--;
+  if (i < 0) return null;
+  for (; i >= 0 && rows[i].role === 'user'; i--) if (rows[i].fromBus !== false) return null;
+  if (!rec.yesNo || rec.yesNo.text !== rec.text) rec.yesNo = { text: rec.text, lang: chatYesNo(rec.text, window.i18n.getLocale()) };
+  if (!rec.yesNo.lang || chatSkinWorking(p) || chatSkinPanelOpen(p) || !chatSkinPromptEmpty(p)) return null;   // the screen last: it costs the most to read
+  return rec;
+}
+function chatSkinOneTap(p) {
+  const cs = p && p.chatSkin;
+  if (!cs || !cs.oneTapEl) return;
+  const rec = chatOneTapFor(cs, p), box = cs.oneTapEl, key = rec ? rec.uuid + ' ' + rec.yesNo.lang : '';
+  if ((box.dataset.for || '') === key) return;
+  box.dataset.for = key;
+  box.hidden = !rec;
+  box.replaceChildren();
+  if (!rec) return;
+  const shown = Date.now();
+  for (const k of ['yes', 'no']) {
+    const text = window.i18n.tIn(rec.yesNo.lang, 'chat.oneTap.' + k);
+    const b = el('button', 'vbtn', text);
+    b.type = 'button'; b.lang = rec.yesNo.lang; b.dataset.act = k;
+    b.addEventListener('click', () => {
+      if (Date.now() - shown < 500) return;   // they appear where a click may already be on its way
+      const id = chatSkinPaneIdOf(cs);
+      if (!id || panes.get(id) !== p || chatOneTapFor(cs, p) !== rec) { chatSkinOneTap(p); return; }   // looked at again under the finger
+      cs.oneTapUsed = rec.uuid;   // once per question
+      cs.input.value = text;
+      chatSkinSendNow(id, p);   // the box's own path: if something is in the way, the words stay in the box and it says why
+      chatSkinOneTap(p);
+      cs.input.focus();
+    });
+    box.append(b);
+  }
+  chatSkinScroll(cs);
+}
+
 /* ── actions ──────────────────────────────────────────────────────────────── */
 function chatSkinSendNow(id, p, retried) {
   const cs = p.chatSkin;
@@ -14443,6 +14620,7 @@ function chatSkinTick() {
     if (p.view !== 'chat' || !cs) continue;
     chatSkinControls(p);
     chatSkinSuggestPaint(p);
+    chatSkinOneTap(p);
     const busyNow = chatSkinWorking(p, now);
     if (busyNow && !cs.workSince) cs.workSince = now;   // a working stretch begins: its clock starts here
     else if (!busyNow) cs.workSince = 0;
@@ -15332,6 +15510,20 @@ function openSettingsTab() {
     }
     paintSwatches();
     const chatBubbleRow = row(wrap, t('settings.chatBubble'), bubbleRow, t('settings.chatBubbleHint'));
+    /* Message style (#356): bubbles, or plain text with a line beside yours. Applies at once to every open chat, as the colour does. */
+    const chatStyleSel = chatPrefSelect([[t('settings.chatStyle.bubbles'), 'bubbles'], [t('settings.chatStyle.plain'), 'plain']], chatPrefs.style);
+    chatStyleSel.addEventListener('change', async () => {
+      chatPrefs.style = chatStyleSel.value;
+      chatApplyPrefs();
+      await window.glassShell.setSetting('chatStyle', chatPrefs.style);
+      toast(t('settings.saved'));
+    });
+    /* One-tap answers (#222). Its own listener: the open chats follow at once, on their next pulse. */
+    const oneTapIn = document.createElement('input');
+    oneTapIn.type = 'checkbox'; oneTapIn.className = 'ttoggle'; oneTapIn.checked = chatPrefs.oneTap;
+    oneTapIn.addEventListener('change', async () => { chatPrefs.oneTap = oneTapIn.checked; await window.glassShell.setSetting('oneTapAnswers', oneTapIn.checked); toast(t('settings.saved')); });
+    const chatStyleRow = row(wrap, t('settings.chatStyle'), chatStyleSel, t('settings.chatStyleHint'));
+    const oneTapRow = row(wrap, t('settings.oneTap'), oneTapIn, t('settings.oneTapHint'));
     wrap.appendChild(chatSample);
     const paintClaudeView = () => {
       if (!claudeViewSel.isConnected && claudeViewSel.dataset.painted) { chatModeSubs.delete(paintClaudeView); return; }   // the page was closed
@@ -15339,7 +15531,7 @@ function openSettingsTab() {
       claudeViewSel.value = chatMode;
       /* 0.17.1: the chat's own rows stay visible in either view (hand test): a setting you cannot see is one you cannot find,
          and they apply the moment the view is Chat. */
-      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatSample]) n.hidden = false;
+      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatStyleRow, oneTapRow, chatSample]) n.hidden = false;
     };
     chatModeSubs.add(paintClaudeView);
     paintClaudeView();
@@ -15368,7 +15560,7 @@ function openSettingsTab() {
     // "Needs you" is deliberately absent: it's the attention surface that appears when
     // something wants you, not a card you choose to show.
     const CARDS = [
-      ['pDaily', 'pulse.daily'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
+      ['pDaily', 'pulse.daily'], ['pAgents', 'pulse.agents'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
       ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
     ];
@@ -17437,16 +17629,24 @@ async function pickDaily() {
   if (v) void runWhere('/aios:' + v, v);
 }
 async function pickSuggestion() {
-  const { suggestions } = await window.glassShell.aiosLists();
+  const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
-  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: x.task, desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
-  if (!v) return;
-  let sent = false;
-  if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-  else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
-  /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
-     line is not handed out twice. Backing out of "run where?" hands nothing over. */
-  if (sent && v.raw) await window.glassShell.aiosStampSuggestion(v.raw);
+  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
+  if (!v || agentsStarting.has(v.raw)) return;   // the card may have started it while the list was open
+  agentsStarting.add(v.raw);   // held as the card holds one, until it is marked
+  agentsRepaint();
+  let sent = false, marked = false;
+  try {
+    if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
+    else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
+    /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
+       line is not handed out twice. Backing out of "run where?" hands nothing over. */
+    if (sent) marked = await window.glassShell.aiosStampSuggestion(v.raw).catch(() => false);
+  } finally {
+    if (!sent || marked) agentsStarting.delete(v.raw);
+    else toast(t('suggestion.notMarked', { task: suggestionLabel(v.task).slice(0, 60) }));
+    agentsRepaint();
+  }
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));

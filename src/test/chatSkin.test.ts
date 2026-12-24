@@ -629,7 +629,7 @@ guarded('the chat font and size are chosen in Settings, in the same section as t
     return together
       && /chatPrefs\.family = chatFontSel\.value/.test(fontHandler) && /chatApplyPrefs\(\)/.test(fontHandler) && /setSetting\('chatFontFamily', chatPrefs\.family\)/.test(fontHandler)
       && /chatPrefs\.size = v/.test(sizeHandler) && /chatApplyPrefs\(\)/.test(sizeHandler) && /setSetting\('chatFontSize', v\)/.test(sizeHandler)
-      && /for \(const n of \[chatFontRow, chatSizeRow, chatBubbleRow, chatSample\]\) n\.hidden = false;/.test(st)   // 0.17.1: shown in either view
+      && /for \(const n of \[chatFontRow, chatSizeRow, chatBubbleRow, chatStyleRow, oneTapRow, chatSample\]\) n\.hidden = false;/.test(st)   // 0.17.1: shown in either view
       && /chatReadPrefs\(cfg\)/.test(st)   // seeded from the config this page was built from, not from whatever a chat view last read
       && /CHAT_FONTS\.map/.test(st) && /CHAT_SIZES\.map/.test(st);
   },
@@ -1934,7 +1934,7 @@ test('the slash popup wires: the box is a combobox over a listbox, input asks, s
   assert.match(b, /slashFoot\.setAttribute\('aria-hidden', 'true'\)/, 'the footer hint is not read inside the listbox');
   assert.match(b, /wrap\.append\(slashPop, box\)/, 'the popup floats against the card');
   assert.match(b, /slashPop\.addEventListener\('mousedown', \(e\) => e\.preventDefault\(\)\)/, 'a press on a row keeps the caret in the box');
-  assert.match(b, /input\.addEventListener\('input', \(\) => \{ cs\.hist = null; chatSkinAutosize\(cs\); chatSkinControls\(p\); chatSkinSlashRefresh\(cs, p\);(?: chatSkinSuggestPaint\(p\);)? \}\)/);
+  assert.match(b, /input\.addEventListener\('input', \(\) => \{ cs\.hist = null; chatSkinAutosize\(cs\); chatSkinControls\(p\); chatSkinSlashRefresh\(cs, p\);(?: chatSkinSuggestPaint\(p\);)?(?: chatSkinOneTap\(p\);)? \}\)/);
   assert.match(b, /input\.addEventListener\('blur', \(\) => chatSkinSlashClose\(cs\)\)/);
   assert.match(fnBody(skin, 'chatSkinSendNow'), /chatSkinSlashClose\(cs\)/);
   assert.match(fnBody(skin, 'chatSkinLayout'), /if \(!on \|\| cs\.promptKind\) chatSkinSlashClose\(cs\)/);
@@ -5178,4 +5178,18 @@ test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U t
 
   /* The wiring: the mode is read before the key is noted, and the clear is watched after it, for every key the terminal sends. */
   assert.match(app, /term\.onData\(\(d\) => \{ noteVimMode\(p\); noteOperatorKeys\(p, d\); watchCaretClear\(p, d\); window\.glassShell\.ptyWrite\(id, d\); \}\);/);
+});
+
+test('#356: Plain draws both sides without a bubble, with a line in the chosen colour; Bubbles stays the default and untouched', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8'), css = fs.readFileSync('renderer/theme.css', 'utf8');
+  const fn = (n: string) => { const i = app.indexOf(`function ${n}(`); return app.slice(i, app.indexOf('\n}\n', i) + 3); };
+  const prefs = { family: '', size: 14, bubble: 'coral', style: 'bubbles' }, classes = new Set<string>(), props: Record<string, string> = {};
+  const root = { style: { setProperty: (k: string, v: string) => { props[k] = v; }, removeProperty: (k: string) => { delete props[k]; } }, classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); } } };
+  const read = new Function('chatPrefs', 'chatBubbleOf', 'cs', fn('chatReadPrefs') + fn('chatStyleSkin') + 'return (c) => { chatReadPrefs(c); chatStyleSkin(cs); };')(prefs, (id: string) => ({ id, bg: '#123456' }), { root }) as (c: object) => void;
+  for (const [saved, plain] of [[{}, false], [{ chatStyle: 'plain', chatBubble: 'blue' }, true], [{ chatStyle: 'nonsense' }, false], [{ chatStyle: 'plain' }, true], [{ chatStyle: 'bubbles' }, false]] as Array<[object, boolean]>) { read(saved); assert.equal(classes.has('plain'), plain, JSON.stringify(saved)); }
+  assert.equal(props['--chat-user-bg'], '#123456', 'the line takes the chosen colour');
+  assert.match(css, /\.chatskin\.plain \.who-user \.chat-bubble \{[^}]*border-left: 3px solid var\(--chat-user-bg\)/);
+  const rules = css.split('\n').filter((l) => l.includes('.chatskin.plain') && l.includes('{'));
+  assert.ok(rules.length >= 9 && rules.every((l) => /^\.chatskin\.plain /.test(l)), 'every rule of Plain is under its class, so Bubbles looks as before');
+  assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /chatStyle === 'plain' \? 'plain' : 'bubbles'/, 'anything else in the settings file is Bubbles');
 });
