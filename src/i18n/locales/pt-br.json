@@ -1317,6 +1317,8 @@
   "caffeinate.lidOn": "Sempre — continuar trabalhando com a tampa fechada",
   "caffeinate.lidRemove": "Remover",
   "caffeinate.lidFailed": "Não foi possível instalar:",
+  "caffeinate.lidBroken": "Isto não está funcionando: é preciso instalar o ajudante de novo. Até lá, fechar a tampa pode fazer o computador dormir.",
+  "caffeinate.lidAgain": "Instalar de novo",
   "caffeinate.lidPrompt": "O AIOS quer instalar um pequeno ajudante para que suas sessões continuem trabalhando com a tampa fechada.",
   "caffeinate.lidAsk": "Continuar trabalhando também com a tampa fechada?\n\nEnquanto a xícara estiver ligada, fechar a tampa não vai suspender o computador; quando suas sessões terminarem, ele suspende. Sua senha será pedida uma vez.\n\nOK = Sim, sempre · Cancelar = Não. Nos Ajustes você pode escolher \"Enquanto estiver na tomada\".",
   "caffeinate.lidPromptRemove": "O AIOS quer remover seu ajudante de tampa fechada.",

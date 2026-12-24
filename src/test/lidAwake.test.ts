@@ -15,9 +15,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   desiredLidHold, lidModeOf, type LidMode, guardScript, sudoersRule, daemonPlist, installCommand, uninstallCommand,
-  parseSleepDisabled, LID_GRACE_MS, LID_BATTERY_FLOOR, GUARD_PATH, SUDOERS_PATH, DAEMON_PATH,
+  lidHelper, lidRetryDelay, parseSleepDisabled, LID_GRACE_MS, LID_BATTERY_FLOOR, GUARD_PATH, SUDOERS_PATH, DAEMON_PATH,
 } from '../core/lidAwake';
 
 const base = { platform: 'darwin', mode: 'always' as LidMode, onBattery: false, installed: true, blockerWanted: false, lastWantedAt: 0, now: 1_000_000 };
@@ -281,7 +282,7 @@ test('0.15.0: the stored value — new strings, an old boolean, and the default'
 test('0.15.0: the driver passes the power source and re-applies when it changes; Settings offers three modes', () => {
   const c = fs.readFileSync('src/main/caffeinate.ts', 'utf8');
   assert.match(c, /mode: aios\.shellSettings\(\)\.lidAwake, onBattery: onBattery\(\)/);
-  assert.match(c, /powerMonitor\.on\('on-ac', onPower\); powerMonitor\.on\('on-battery', onPower\);/);
+  assert.match(c, /powerMonitor\.on\('on-ac', onPlugged\); powerMonitor\.on\('on-battery', onPower\);/);
   assert.match(c, /export async function lidEnable\(mode: LidMode, prompt: string\)/);
   const app = fs.readFileSync('renderer/app.js', 'utf8');
   assert.match(app, /\[t\('caffeinate\.lidOn'\), 'always'\], \[t\('caffeinate\.lidPlugged'\), 'plugged'\], \[t\('caffeinate\.lidOff'\), 'off'\]/);
@@ -289,5 +290,138 @@ test('0.15.0: the driver passes the power source and re-applies when it changes;
   for (const l of ['en', 'es', 'pt-br', 'el']) {
     const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
     assert.ok(j['caffeinate.lidPlugged'], `${l}: While plugged in`);
+  }
+});
+
+/* ── aios-app#430: the setting was on, sudo refused the guard, and the App asked again every 2 seconds without a word ── */
+
+test('#430: the helper is ready only when all three files are this build\'s and this user\'s', () => {
+  const size = (u: string): number => Buffer.byteLength(sudoersRule(u), 'utf8');
+  const ok = { guard: guardScript(), ruleSize: size('someuser'), daemon: true };
+  assert.equal(lidHelper(ok, 'someuser'), 'ready', 'control');
+  assert.equal(lidHelper({ guard: null, ruleSize: null, daemon: false }, 'someuser'), 'absent');
+  assert.equal(size('someuser') + 2, size('someuser10'), 'the two rules differ by the name alone');
+  assert.equal(lidHelper(ok, 'someuser10'), 'stale', 'the rule is another user\'s');
+  assert.equal(lidHelper({ ...ok, guard: guardScript() + '\n' }, 'someuser'), 'stale', 'another build\'s guard');
+  assert.equal(lidHelper({ ...ok, guard: null }, 'someuser'), 'stale');
+  assert.equal(lidHelper({ ...ok, ruleSize: null }, 'someuser'), 'stale');
+  assert.equal(lidHelper({ ...ok, daemon: false }, 'someuser'), 'stale');
+  assert.equal(lidHelper(ok, 'a name'), 'stale', 'a name the rule cannot carry never throws');
+});
+
+test('#430: each short hold in a row waits twice as long, up to ten minutes; a hold that lasted waits for nothing', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 50].map((n) => lidRetryDelay(n) / 1000), [0, 30, 60, 120, 240, 480, 600, 600]);
+});
+
+/** The real driver, with the clock, the three files and `sudo` replaced. No process is ever started. */
+async function withDriver(run: (d: {
+  lid: typeof import('../main/lidAwake'); children: FakeChild[]; logs: string[]; tick(want: boolean, seconds: number): Promise<void>; files: { ruleUser: string };
+}) => Promise<void>): Promise<void> {
+  const cp = require('node:child_process') as { spawn: unknown; execFile: unknown };
+  const nodeFs = require('node:fs') as Record<string, unknown>;
+  const nodeOs = require('node:os') as Record<string, unknown>;
+  const real = { spawn: cp.spawn, execFile: cp.execFile, read: nodeFs.readFileSync, stat: nodeFs.statSync, exists: nodeFs.existsSync, user: nodeOs.userInfo, now: Date.now, log: console.log, platform: process.platform };
+  const files = { ruleUser: 'someuser' };
+  const children: FakeChild[] = [];
+  const logs: string[] = [];
+  let now = 1_000_000_000;
+  const mod = require.resolve('../main/lidAwake');
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    Date.now = () => now;
+    console.log = (...a: unknown[]) => { logs.push(a.join(' ')); };
+    nodeOs.userInfo = () => ({ username: 'someuser' });
+    nodeFs.readFileSync = (p: string, ...r: unknown[]) => (p === GUARD_PATH ? guardScript() : (real.read as (...x: unknown[]) => unknown)(p, ...r));
+    nodeFs.statSync = (p: string, ...r: unknown[]) => (p === SUDOERS_PATH ? { size: Buffer.byteLength(sudoersRule(files.ruleUser)) } : (real.stat as (...x: unknown[]) => unknown)(p, ...r));
+    nodeFs.existsSync = (p: string) => (p === DAEMON_PATH ? true : (real.exists as (x: string) => boolean)(p));
+    cp.spawn = (cmd: string, args: string[]) => { const c = new FakeChild(cmd, args); children.push(c); return c; };
+    cp.execFile = (_cmd: string, args: string[], cb: (e: null, o: string, s: string) => void) => { if (args[0] === '-e') files.ruleUser = 'someuser'; cb(null, '', ''); };
+    delete require.cache[mod];
+    const lid = require('../main/lidAwake') as typeof import('../main/lidAwake');
+    await run({ lid, children, logs, files, tick: async (want, seconds) => { for (let t = 0; t < seconds; t += 2) { await lid.sync(want); now += 2000; } } });
+  } finally {
+    Object.assign(cp, { spawn: real.spawn, execFile: real.execFile });
+    Object.assign(nodeFs, { readFileSync: real.read, statSync: real.stat, existsSync: real.exists });
+    nodeOs.userInfo = real.user; Date.now = real.now; console.log = real.log;
+    Object.defineProperty(process, 'platform', { value: real.platform });
+    delete require.cache[mod];
+  }
+}
+class FakeChild extends EventEmitter {
+  stdout = new EventEmitter();
+  stderr = new EventEmitter();
+  constructor(readonly cmd: string, readonly args: string[]) { super(); }
+  holds(): void { this.stdout.emit('data', Buffer.from('held\n')); }
+  ends(code: number, said = ''): void { if (said) this.stderr.emit('data', Buffer.from(said + '\n')); this.emit('exit', code); }
+}
+
+test('#430: a refused guard is asked for less and less often, logged once, and reported as broken', async () => {
+  await withDriver(async ({ lid, children, logs, tick }) => {
+    assert.equal(lid.state().broken, false, 'control: the files match, nothing was refused yet');
+    for (let t = 0; t < 50 * 60; t += 2) {
+      await tick(true, 2);
+      const c = children.at(-1) as FakeChild;
+      if (c.listenerCount('exit') && lid.state().holding === false && !c.args.includes('done')) { c.args.push('done'); c.ends(1, 'sudo: a password is required'); }
+    }
+    assert.ok(children.length >= 5 && children.length <= 12, `50 minutes: ${children.length} tries, not 1,500`);
+    assert.equal(logs.filter((l) => l.includes('a password is required')).length, 1, 'said once');
+    assert.deepEqual([lid.state().broken, lid.state().holding, lid.state().error], [true, false, 'sudo: a password is required']);
+
+    const before = children.length;
+    await lid.install('prompt');
+    assert.deepEqual([lid.state().broken, lid.state().error], [false, ''], 'installed again: a clean slate');
+    await tick(true, 2);
+    assert.equal(children.length, before + 1, 'and it is tried at once');
+    children.at(-1)?.holds();
+    assert.deepEqual([lid.state().holding, lid.state().broken], [true, false]);
+  });
+});
+
+test('#430: a rule written for another user is never tried, and installing again replaces it', async () => {
+  await withDriver(async ({ lid, children, tick, files }) => {
+    files.ruleUser = 'someuser10';
+    await tick(true, 60);
+    assert.equal(children.length, 0);
+    assert.deepEqual([lid.state().installed, lid.state().broken], [false, true]);
+    await lid.install('prompt');
+    assert.deepEqual([lid.state().installed, lid.state().broken], [true, false]);
+  });
+});
+
+test('#430: a hold that lasted is taken again at once; one that ends at once waits, until the power cable goes in', async () => {
+  await withDriver(async ({ lid, children, tick }) => {
+    await tick(true, 2);
+    children[0].holds();
+    await tick(true, 120);
+    assert.equal(children.length, 1, 'one guard while it holds');
+    children[0].ends(0);
+    await tick(true, 2);
+    assert.equal(children.length, 2, 'at once');
+    children[1].holds();
+    children[1].ends(0, 'battery at or below 10%');
+    assert.equal(lid.state().broken, false, 'a low battery is not a broken helper');
+    await tick(true, 20);
+    assert.equal(children.length, 2, 'it waits');
+    lid.retryNow();
+    await tick(true, 2);
+    assert.equal(children.length, 3);
+    children[2].holds();
+    await lid.sync(false);
+    children[2].ends(0);
+    assert.equal(lid.state().holding, false);
+    await tick(true, 2);
+    assert.equal(children.length, 4, 'an end the App asked for is not a failure');
+  });
+});
+
+test('#430: Settings says that the hold cannot work, and offers to install the helper again', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8');
+  assert.match(app, /const lidOn = \(l\) => !!l && \(l\.installed \|\| l\.broken\)/, 'the stored mode stays visible');
+  assert.match(app, /lidAgain\.addEventListener\('click', async \(\) => \{[\s\S]{0,120}caffeinateLid\(lidSel\.value, t\('caffeinate\.lidPrompt'\)\)/);
+  const main = fs.readFileSync('src/main/caffeinate.ts', 'utf8');
+  assert.match(main, /if \(mode !== 'off' && \(!lid\.installed\(\) \|\| lid\.state\(\)\.broken\)\) \{\s*await lid\.install\(prompt\);/);
+  for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const j = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>;
+    assert.ok(j['caffeinate.lidBroken'] && j['caffeinate.lidAgain'], l);
   }
 });

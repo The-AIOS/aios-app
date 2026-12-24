@@ -200,10 +200,11 @@ export function init(onState: (s: CaffeinateState) => void, tickMs: number): () 
   const timer = setInterval(apply, tickMs);
   /* "While plugged in" must let go the moment the cable comes out, not on the next tick. */
   const onPower = (): void => { apply(); };
-  try { powerMonitor.on('on-ac', onPower); powerMonitor.on('on-battery', onPower); } catch { /* no power monitor */ }
+  const onPlugged = (): void => { lid.retryNow(); apply(); };   // a guard that let go on a low battery can hold again
+  try { powerMonitor.on('on-ac', onPlugged); powerMonitor.on('on-battery', onPower); } catch { /* no power monitor */ }
   return () => {
     clearInterval(timer);
-    try { powerMonitor.removeListener('on-ac', onPower); powerMonitor.removeListener('on-battery', onPower); } catch { /* gone */ }
+    try { powerMonitor.removeListener('on-ac', onPlugged); powerMonitor.removeListener('on-battery', onPower); } catch { /* gone */ }
     /* Release on shutdown. The blocker dies with the process anyway — this is not what makes that
        true, and nothing may come to depend on it. It exists so a quit that lingers does not hold
        the machine awake while it does. */
@@ -215,12 +216,12 @@ export function init(onState: (s: CaffeinateState) => void, tickMs: number): () 
   };
 }
 
-/** Settings chose a lid mode: install on the first choice that needs it (Always ↔ While plugged in
- *  needs no reinstall), then re-apply at once. */
+/** Settings chose a lid mode, or asked to install the helper again: install when there is no helper that works
+ *  (Always ↔ While plugged in needs no reinstall), then re-apply at once. */
 export async function lidEnable(mode: LidMode, prompt: string): Promise<CaffeinateState> {
-  if (mode !== 'off' && !lid.installed()) {
+  if (mode !== 'off' && (!lid.installed() || lid.state().broken)) {
     await lid.install(prompt);
-    if (!lid.installed()) return snapshot();   // cancelled or failed — nothing changes
+    if (!lid.installed() || lid.state().broken) return snapshot();   // cancelled or failed — nothing changes
   }
   aios.setShellSetting('lidAwake', mode);
   return apply();
