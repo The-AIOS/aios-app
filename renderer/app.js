@@ -14044,26 +14044,26 @@ function chatSkinSendKey(id, p, key) {
    plain is decided here, from the words alone, in the App's five languages, and any doubt means no chips: a missing chip costs one
    typed "yes", a wrong one offers an answer that doesn't fit.
    open: a word that asks for more than yes or no where a question starts · told: the same, asked through "do you know …" · not: a choice
-   between two things, or a question where "yes, go ahead" could mean the opposite ("you don't want it pushed, right?", "would you mind …") · ask: asks the person to do or bring something, or for anything else they have in mind · words: what tells the language. */
+   between two things, or a question where a plain "yes" could mean either ("you don't want it pushed, right?", "would you mind …", "unless you'd rather I wait?") · ask: asks the person to do or bring something, or for anything else they have in mind · words: what tells the language. */
 const CHAT_ASK = {
-  en: { open: 'what|which|who|whom|whose|when|where|why|how', told: 'know|remember|tell me|say|decide|choose|pick|prefer|rather', not: 'or|mind|not|no|never|cannot|[a-z]+n[’\']t',
+  en: { open: 'what|which|who|whom|whose|when|where|why|how', told: 'know|remember|tell me|say|decide|choose|pick|prefer|rather', not: 'or|unless|mind|not|no|never|cannot|[a-z]+n[’\']t',
     ask: '(?:can|could|will|would) you(?! (?:like|want|prefer|mind if|rather))|any|anything|something|thoughts|questions|preferences|ideas|feedback|do you have|is there|are there',
     words: 'the|you|your|want|me|to|shall|should|i|do|does|did|is|are|it|this|that|these|would|like|go|ahead|proceed|can|and|ready|now|with|have|look|good|right|sound|ok|okay|of|for' },
-  es: { open: 'qué|cuál|cuáles|quién|quiénes|cuándo|dónde|adónde|cómo|cuánto|cuánta|cuántos|cuántas', told: 'sabes|sabe|recuerdas|dime|decides|eliges|prefieres|prefiere', not: 'o|u|importa|molesta|no|nunca',
+  es: { open: 'qué|cuál|cuáles|quién|quiénes|cuándo|dónde|adónde|cómo|cuánto|cuánta|cuántos|cuántas', told: 'sabes|sabe|recuerdas|dime|decides|eliges|prefieres|prefiere', not: 'o|u|salvo|a menos|importa|molesta|no|nunca',
     ask: '(?:me |nos )?(?:puedes|puede|podrías|podría)|algo|alguna?|algún|otra cosa|ideas|dudas|preguntas|preferencias|tienes|tiene|hay',
     words: 'el|la|los|las|lo|un|una|quieres|quiere|que|te|le|parece|hago|sigo|seguimos|procedo|debo|puedo|está|están|es|bien|listo|así|ahora|y|de|del|con|para|en|esto|eso|todo|al|mi|tu|abro|borro|publico|envío' },
-  'pt-br': { open: 'o que|que|qual|quais|quem|quando|onde|como|por que|quanto|quanta|quantos|quantas', told: 'sabe|lembra|me diga|decide|escolhe|prefere', not: 'ou|importa|incomoda|não|nunca',
+  'pt-br': { open: 'o que|que|qual|quais|quem|quando|onde|como|por que|quanto|quanta|quantos|quantas', told: 'sabe|lembra|me diga|decide|escolhe|prefere', not: 'ou|salvo|a menos|a não ser|importa|incomoda|não|nunca',
     ask: '(?:você )?(?:me )?(?:pode|poderia|consegue)|algo|alguma?|algum|mais alguma|outra coisa|ideias|dúvidas|perguntas|preferências|(?:você )?tem|há',
     words: 'o|a|os|as|um|uma|você|quer|que|eu|posso|devo|faço|sigo|prossigo|continuo|está|estão|é|bom|pronto|assim|agora|e|de|do|da|com|para|em|no|na|isso|isto|tudo|não|ao|seu|sua|abro|apago|publico|envio' },
-  fr: { open: 'que|quoi|quel|quelle|quels|quelles|qui|quand|où|comment|pourquoi|combien|qu[’\']est-ce', told: 'savez|sais|dites-moi|dis-moi|choisissez|choisis|préférez|préfères|préférez-vous|préfères-tu|savez-vous|sais-tu', not: 'ou|dérange|gêne|pas|ne|non|jamais',
+  fr: { open: 'que|quoi|quel|quelle|quels|quelles|qui|quand|où|comment|pourquoi|combien|qu[’\']est-ce', told: 'savez|sais|dites-moi|dis-moi|choisissez|choisis|préférez|préfères|préférez-vous|préfères-tu|savez-vous|sais-tu', not: 'ou|sauf|à moins|dérange|gêne|pas|ne|non|jamais',
     ask: '(?:pouvez|pourriez)-vous|(?:peux|pourrais)-tu|vous (?:pouvez|pourriez)|tu (?:peux|pourrais)|autre chose|quelque chose|des|une idée|une question|une préférence|avez-vous|vous avez|as-tu|tu as|y a-t-il|il y a',
     words: 'le|la|les|un|une|des|vous|voulez|voulez-vous|souhaitez|souhaitez-vous|veux|veux-tu|tu|je|j|que|dois|dois-je|puis-je|est|est-ce|c|ça|cela|on|continue|continuer|et|de|du|pour|avec|dans|maintenant|tout|bien|prêt|votre|ton' },
-  el: { open: 'τι|ποιος|ποια|ποιο|ποιοι|ποιες|ποιον|πότε|πού|πώς|γιατί|πόσο|πόσα|πόσοι|πόσες', told: 'ξέρεις|ξέρετε|θυμάσαι|πες μου|πείτε μου|προτιμάς|προτιμάτε|διαλέγεις', not: 'ή|πειράζει|ενοχλεί|δεν|μην|μη|όχι',
+  el: { open: 'τι|ποιος|ποια|ποιο|ποιοι|ποιες|ποιον|πότε|πού|πώς|γιατί|πόσο|πόσα|πόσοι|πόσες', told: 'ξέρεις|ξέρετε|θυμάσαι|πες μου|πείτε μου|προτιμάς|προτιμάτε|διαλέγεις', not: 'ή|εκτός|πειράζει|ενοχλεί|δεν|μην|μη|όχι',
     ask: '(?:μπορείς|μπορείτε|μπορούσες|θα μπορούσες|θα μπορούσατε)|κάτι|κάποια|κάποιο|τίποτα|ιδέες|ερωτήσεις|απορίες|έχεις|έχετε|υπάρχει|υπάρχουν', words: '' },
 };
 /** The language of the one plain yes-or-no question `text` ends on, or ''. `locale` settles a tie between two languages. Pure. */
 function chatYesNo(text, locale) {
-  const plain = String(text || '').replace(/(```|~~~)[\s\S]*?(\1|$)/g, '\n').replace(/`[^`\n]*`/g, 'x').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, 'x').replace(/[*_~]+/g, '').trim();
+  const plain = String(text || '').replace(/(```|~~~)[\s\S]*?(\1|$)/g, '\n').replace(/`[^`\n]*`/g, 'x').replace(/!?\[([^\][\n]*)\]\([^()\n]*\)/g, '$1').replace(/https?:\/\/\S+/g, 'x').replace(/[*_~]+/g, '').trim();
   const greek = /[α-ωά-ώ]/i.test(plain.slice(-200));
   const marks = plain.match(greek ? /[?;\u037e]/g : /\?/g) || [];
   if (marks.length !== 1 || !/[?;\u037e][\s"'”’»)\]\p{Extended_Pictographic}\ufe0f]*$/u.test(plain)) return '';
@@ -14115,11 +14115,13 @@ function chatSkinOneTap(p) {
   box.hidden = !rec;
   box.replaceChildren();
   if (!rec) return;
+  const shown = Date.now();
   for (const k of ['yes', 'no']) {
     const text = window.i18n.tIn(rec.yesNo.lang, 'chat.oneTap.' + k);
     const b = el('button', 'vbtn', text);
     b.type = 'button'; b.lang = rec.yesNo.lang; b.dataset.act = k;
     b.addEventListener('click', () => {
+      if (Date.now() - shown < 500) return;   // they appear where a click may already be on its way
       const id = chatSkinPaneIdOf(cs);
       if (!id || panes.get(id) !== p || chatOneTapFor(cs, p) !== rec) { chatSkinOneTap(p); return; }   // looked at again under the finger
       cs.oneTapUsed = rec.uuid;   // once per question

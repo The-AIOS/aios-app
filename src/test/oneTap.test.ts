@@ -26,6 +26,15 @@ const YES: Record<string, string[]> = {
     "Do you want me to open the pull request when the tests pass?",
     "See https://example.com/a?b=1 for details. Want me to follow it?",
     "Shall I go on? 🙂",
+    "Should I stop here?",
+    "Do you want me to wait?",
+    "Shall I hold off?",
+    "Shall I leave it as it is?",
+    "Should I skip it?",
+    "Do you want to look at it before I push?",
+    "Should I wait for your review before merging?",
+    "I can delete it now. Do you still need the old folder?",
+    "Read [the notes](https://example.com/a?b=1) first. Shall I start?",
   ],
   "es": [
     "¿Quieres que siga?",
@@ -37,6 +46,11 @@ const YES: Record<string, string[]> = {
     "¿Puedo borrar la carpeta vieja?",
     "¿Sigo?",
     "Todo pasó. ¿Abro el pull request?",
+    "¿Paro aquí?",
+    "¿Quieres que espere?",
+    "¿Lo dejo como está?",
+    "¿Prefieres hacerlo tú?",
+    "¿Quieres revisarlo antes de que lo publique?",
   ],
   "pt-br": [
     "Quer que eu continue?",
@@ -47,6 +61,10 @@ const YES: Record<string, string[]> = {
     "Tudo passou. Posso abrir o pull request quando você terminar?",
     "Isso está bom para você?",
     "Prossigo com a mudança?",
+    "Posso parar aqui?",
+    "Quer que eu espere?",
+    "Devo parar aqui?",
+    "Você quer revisar antes de eu publicar?",
   ],
   "fr": [
     "Voulez-vous que je continue ?",
@@ -57,6 +75,9 @@ const YES: Record<string, string[]> = {
     "Tu veux que je continue ?",
     "Ça vous va ?",
     "Souhaitez-vous que j’ouvre la pull request ?",
+    "Dois-je attendre ?",
+    "Je m'arrête ici ?",
+    "Voulez-vous relire avant que je publie ?",
   ],
   "el": [
     "Θέλεις να συνεχίσω;",
@@ -66,6 +87,10 @@ const YES: Record<string, string[]> = {
     "Να σβήσω τον παλιό φάκελο;",
     "Σου φαίνεται καλό;",
     "Θέλεις να ανοίξω το pull request όταν περάσουν τα τεστ?",
+    "Να περιμένω;",
+    "Να σταματήσω εδώ;",
+    "Να το αφήσω όπως είναι;",
+    "Θέλεις να το δεις πριν το δημοσιεύσω;",
   ],
 };
 const NO: Record<string, string[]> = {
@@ -101,6 +126,7 @@ const NO: Record<string, string[]> = {
     "Would you mind if I renamed it?",
     "You don't want me to push it, right?",
     "Shouldn’t we test it first?",
+    "I'll push it now, unless you'd rather I wait?",
   ],
   "es": [
     "¿Qué hago ahora?",
@@ -118,6 +144,8 @@ const NO: Record<string, string[]> = {
     "¿Hay una fecha límite?",
     "¿Te importa si lo renombro?",
     "¿No quieres que lo publique?",
+    "Lo publico ahora, ¿salvo que quieras que espere?",
+    "¿Lo publico, a menos que quieras esperar?",
   ],
   "pt-br": [
     "O que eu faço agora?",
@@ -133,6 +161,7 @@ const NO: Record<string, string[]> = {
     "Você tem alguma preferência?",
     "Você não quer que eu publique?",
     "Você se importa se eu renomear?",
+    "Posso publicar agora, a menos que você queira esperar?",
   ],
   "fr": [
     "Que dois-je faire maintenant ?",
@@ -148,6 +177,7 @@ const NO: Record<string, string[]> = {
     "Y a-t-il une date limite ?",
     "Cela vous dérange si je le renomme ?",
     "Vous ne voulez pas que je le publie ?",
+    "Je le publie, sauf si vous voulez attendre ?",
   ],
   "el": [
     "Τι να κάνω τώρα;",
@@ -162,6 +192,7 @@ const NO: Record<string, string[]> = {
     "Έχεις κάποια προτίμηση;",
     "Δεν θέλεις να το δημοσιεύσω;",
     "Σε πειράζει να το μετονομάσω;",
+    "Να το δημοσιεύσω, εκτός αν θέλεις να περιμένω;",
   ],
   "other": [
     "Soll ich weitermachen?",
@@ -177,6 +208,12 @@ test('#222: a reply that ends on one plain yes-or-no question is recognised, in 
 test('#222: an open question, more than one, a choice, a request or a negative one gets no chips', () => {
   for (const [lang, texts] of Object.entries(NO)) for (const x of texts) for (const locale of ['en', lang]) assert.equal(yesNo(x, locale), '', x);
 });
+test('#222: a very long reply of brackets is read at once', () => {
+  for (const x of ['[', '![', '[](', '`', '```']) {
+    const from = Date.now(); yesNo('x ' + x.repeat(200_000) + '\nShall I go on?', 'en');
+    assert.ok(Date.now() - from < 1500, x + ': ' + (Date.now() - from) + ' ms');
+  }
+});
 
 type Row = { uuid: string; role: string; text: string; fromBus?: boolean; node: { hidden: boolean; isConnected: boolean } };
 function chat() {
@@ -185,11 +222,11 @@ function chat() {
   const rows: Row[] = [{ uuid: 'u1', role: 'user', text: 'Look at it', fromBus: false, node: node() }, { uuid: 'a1', role: 'assistant', text: 'Found it. ¿Lo corrijo?', node: node() }];
   const cs: Record<string, unknown> & { input: { value: string; focus: () => void }; queued: unknown[]; oneTapEl: ReturnType<typeof el> } = { state: 'live', input: { value: '', focus: () => { /* */ } }, queued: [], oneTapEl: el('div', 'chat-onetap'),
     get items() { return new Map(rows.map((r) => [r.uuid, r])); }, get log() { return { children: rows.map((r) => r.node) }; } } as never;
-  const p: Record<string, unknown> = { view: 'chat', chatSkin: cs }, screen = { working: false, panel: false, empty: true }, sent: string[] = [], prefs = { oneTap: true };
-  const paint = new Function('chatPrefs', 'el', 'window', 'chatSkinPaneIdOf', 'panes', 'chatSkinWorking', 'chatSkinPanelOpen', 'chatSkinPromptEmpty', 'chatSkinSendNow', 'chatSkinScroll',
+  const p: Record<string, unknown> = { view: 'chat', chatSkin: cs }, screen = { working: false, panel: false, empty: true }, sent: string[] = [], prefs = { oneTap: true }, clock = { now: 1_000 };
+  const paint = new Function('chatPrefs', 'el', 'window', 'chatSkinPaneIdOf', 'panes', 'chatSkinWorking', 'chatSkinPanelOpen', 'chatSkinPromptEmpty', 'chatSkinSendNow', 'chatSkinScroll', 'Date',
     rule + part('function chatOneTapFor(', '/* ── actions') + 'return chatSkinOneTap;')(prefs, el, { i18n: { getLocale: () => 'en', tIn: (l: string, k: string) => l + ':' + k } }, () => 't1', new Map([['t1', p]]),
-    () => screen.working, () => screen.panel, () => screen.empty, () => { sent.push(cs.input.value); cs.input.value = ''; }, () => { /* */ }) as (p: unknown) => void;
-  return { rows, cs, p, screen, sent, prefs, node, chips: () => { paint(p); return cs.oneTapEl.hidden ? [] : cs.oneTapEl.kids as ReturnType<typeof el>[]; } };
+    () => screen.working, () => screen.panel, () => screen.empty, () => { sent.push(cs.input.value); cs.input.value = ''; }, () => { /* */ }, { now: () => clock.now }) as (p: unknown) => void;
+  return { rows, cs, p, screen, sent, prefs, node, clock, chips: (after = 600) => { paint(p); clock.now += after; return cs.oneTapEl.hidden ? [] : cs.oneTapEl.kids as ReturnType<typeof el>[]; } };
 }
 test('#222: two chips in the language of the question; a tap sends its words once', () => {
   const c = chat(), two = c.chips();
@@ -200,6 +237,11 @@ test('#222: two chips in the language of the question; a tap sends its words onc
   assert.deepEqual(c.chips(), []);
   c.rows.push({ uuid: 'u2', role: 'user', text: 'yes', fromBus: false, node: c.node() }, { uuid: 'a2', role: 'assistant', text: 'Done. ¿Lo publico?', node: c.node() });
   assert.equal(c.chips().length, 2, 'the next question has its own');
+});
+test('#222: a tap in the first half second is not an answer', () => {
+  const c = chat(), two = c.chips(499);
+  two[0].click(); assert.deepEqual(c.sent, []);
+  c.clock.now += 1; two[0].click(); assert.deepEqual(c.sent, ['es:chat.oneTap.yes']);
 });
 test('#222: no chips for another session, over a prompt, while it works, while the person writes, or when switched off', () => {
   const none: Record<string, (c: ReturnType<typeof chat>) => void> = {
@@ -220,7 +262,8 @@ test('#222: every language has its answers, and the setting is on unless switche
   const w = {} as { i18n: { tIn: (l: string, k: string) => string; setLocale: (l: string) => void } };
   new Function('window', fs.readFileSync('renderer/i18n.js', 'utf8'))(w);
   w.i18n.setLocale('fr');
-  assert.equal(w.i18n.tIn('en', 'chat.oneTap.yes'), 'Yes, go ahead');
+  /* The plain word and nothing more: it answers "Should I stop here?" as well as "Shall I go on?". */
+  assert.deepEqual(['en', 'es', 'pt-br', 'fr', 'el'].map((l) => w.i18n.tIn(l, 'chat.oneTap.yes') + '/' + w.i18n.tIn(l, 'chat.oneTap.no')), ['Yes/No', 'Sí/No', 'Sim/Não', 'Oui/Non', 'Ναι/Όχι']);
   assert.equal(new Set(['en', 'es', 'pt-br', 'fr', 'el'].map((l) => w.i18n.tIn(l, 'chat.oneTap.yes'))).size, 5);
   assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /oneTapAnswers !== false/);
   assert.match(app, /rec\.fromBus = !!r;/, 'the sender lookup is what says a message is the person\'s own');
