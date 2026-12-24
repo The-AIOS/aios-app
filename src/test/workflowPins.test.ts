@@ -37,3 +37,17 @@ test('INVARIANT: the secret scan runs trufflehog pinned by commit, with the rele
   }
   assert.ok(seen >= 1, 'the secret scan uses trufflehog');
 });
+
+test('INVARIANT: CI stops an older run only for the same pull request, and never on main, by hand or for a release branch', () => {
+  const ci = fs.readFileSync(path.join(DIR, 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const m = /^concurrency:\n {2}group: ci-\$\{\{ (.+) \}\}\n {2}cancel-in-progress: true\n/m.exec(ci);
+  assert.ok(m, 'one group for the whole workflow');
+  assert.equal((ci.match(/concurrency:/g) ?? []).length, 1);
+  /* The expression in GitHub's own words: ==, !, && and || mean the same in both languages for these values. */
+  const group = (event_name: string, run_id: number, number?: number, head_ref = '') =>
+    new Function('github', 'startsWith', `return ${m![1]}`)({ event_name, run_id, head_ref, event: { pull_request: { number } } }, (s: string, p: string) => s.startsWith(p)) as unknown;
+  assert.equal(group('pull_request', 1, 460, 'feat/x'), group('pull_request', 2, 460, 'feat/x'), 'a new push to the same pull request');
+  assert.notEqual(group('pull_request', 1, 460, 'feat/x'), group('pull_request', 2, 461, 'feat/x'), 'another pull request');
+  for (const [why, e, n, h] of [['main', 'push', undefined, ''], ['by hand', 'workflow_dispatch', undefined, ''], ['a release branch', 'pull_request', 470, 'release/0.22.0']] as [string, string, number | undefined, string][])
+    assert.notEqual(group(e, 1, n, h), group(e, 2, n, h), why);
+});
