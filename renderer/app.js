@@ -3846,7 +3846,7 @@ function tgChip(gid, z) {
     try { ev.dataTransfer.setData('application/x-aios-tab', 'group:' + gid); } catch { /* older engines */ }
     c.classList.add('dragging');
   });
-  c.addEventListener('dragend', () => { dragTab = null; c.classList.remove('dragging'); clearDropHint(); });
+  c.addEventListener('dragend', () => endTabDrag(c));
   c.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void tgChipMenu(gid, z); });
   return c;
 }
@@ -4394,6 +4394,17 @@ function unsplitZone(z) {
   saveLayout();
 }
 
+/** Give a terminal tab the keyboard. In chat view the caret belongs in the composer; the xterm is only focused when a dialog
+    has brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
+function focusTerm(p) {
+  if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+}
+/** The keyboard, back to the tab in front of strip `z`, and nothing else: no tab changes, no group unfolds, nothing scrolls. */
+function keyboardToFront(z) {
+  const p = panes.get(active[z]);
+  if (p && p.kind === 'term') focusTerm(p);
+}
+
 function setActive(id) {
   const p = panes.get(id);
   if (!p) return;
@@ -4439,9 +4450,7 @@ function setActive(id) {
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
   if (p.kind === 'term') {
     p.fit.fit();
-    /* In chat view the caret belongs in the composer; the xterm is only focused when a dialog has
-       brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
-    if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+    focusTerm(p);
   }
   // auto-reveal: the explorer follows the active file tab (skips synthetic ::tabs)
   if (p.kind === 'view' && p.path && EXPLORER.autoReveal && !String(p.path).startsWith('::')) void revealPath(p.path);
@@ -4879,7 +4888,7 @@ function makeTab(id, name, iconName) {
     try { ev.dataTransfer.setData('application/x-aios-tab', String(id)); } catch { /* older engines */ }
     tab.classList.add('dragging');
   });
-  tab.addEventListener('dragend', () => { dragTab = null; tab.classList.remove('dragging'); clearDropHint(); });
+  tab.addEventListener('dragend', () => endTabDrag(tab));
   tab.addEventListener('dragover', (ev) => {
     if (!dragTab) return;
     const p = panes.get(id);
@@ -4902,9 +4911,32 @@ function makeTab(id, name, iconName) {
     if (dragTab.group) tgMoveGroup(dragTab.zone, dragTab.group, id, (ev.clientX - r.left) > r.width / 2);   // a pill was dragged: the whole group moves
     else moveTab(dragTab.zone, dragTab.id, id, (ev.clientX - r.left) > r.width / 2);
     clearDropHint();
+    const moved = dragTab;
     dragTab = null;
+    focusAfterTabDrop(moved);
   });
   return tab;
+}
+
+/* A DROPPED TAB COMES TO THE FRONT, as in a browser. A tab is a button, so pressing it to drag takes the
+   keyboard out of the terminal; a drag never ends in a click, and the click is the only thing that
+   activates a tab and puts the caret back. Without this the keyboard stayed on the dragged button, or on
+   nothing once the strip was repainted, and typing reached no session.
+   Two cases keep what was in front and only get the keyboard back: a group pill (it names no single tab),
+   and a restored placeholder, which resumes its session when activated — moving it must not do that. */
+function focusAfterTabDrop(d) {
+  if (!d) return;
+  const dp = d.group ? null : panes.get(d.id);
+  if (dp && dp.kind !== 'restore') setActive(d.id); else keyboardToFront(d.zone);
+}
+/* A tab or a pill let go WITHOUT a drop (on itself, outside the strip, Escape): the press took the keyboard all the same, so
+   it goes back to the tab in front. Every drop that was taken has cleared dragTab by now. */
+function endTabDrag(el) {
+  const letGo = dragTab;
+  dragTab = null;
+  el.classList.remove('dragging');
+  clearDropHint();
+  if (letGo) keyboardToFront(letGo.zone);
 }
 
 let dragTab = null;
@@ -14655,8 +14687,8 @@ async function planMyDay() {
    Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
-   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more, at least 7 days
+   later. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
    DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
@@ -14721,7 +14753,7 @@ function watchCountSeen(parent) {
     for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
   }, 250);
 }
-/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+/** After updating into 0.21.0 (or, once more, at least 7 days after the question was closed): an install that already
  *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
  *  if that question was never in view, it is asked here at the next launch. */
 async function maybeShowCountNotice() {
