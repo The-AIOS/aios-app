@@ -67,7 +67,7 @@ test('every place that reopens a session goes through that gate', () => {
   const starts = [...app.matchAll(/^.*--resume.*$/gm)].map((m) => m[0]).filter((l) => /\$\{CLAUDE\}|CLAUDE \+/.test(l));
   assert.equal(starts.length, 3, 'the running list, a restored tab, and Claude\'s own picker: ' + starts.join('\n'));
   assert.match(starts.join('\n'), /createPane\(\{ name: a\.name, cmd: `\$\{CLAUDE\} --resume/);
-  assert.match(fn(/async function materializeRestore\(id\) \{[\s\S]*?\n\}/), /if \(held\) \{ closePane\(id\); await goToHolder\(held, ph\.name\); return true; \}/);
+  assert.match(fn(/async function materializeRestore\(id\) \{[\s\S]*?\n\}/), /if \(held\) \{ closePane\(id\); await goToHolder\(held, ph\.name, \{ background: ph\.behind === true \}\); return true; \}/);
   assert.match(fs.readFileSync('src/main/commandBus.ts', 'utf8'), /const held = aios\.listRunningAgents\(\)\.find\(\(a\) => a\.sessionId === sid\);[\s\S]{0,60}\n\s+if \(held\) \{\n\s+markUndelivered\(/, 'the bus answers its sender');
   assert.match(fn(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/), /!p\.isSession && !p\.attached\)/, 'a tmux tab is not saved as an empty terminal');
 });

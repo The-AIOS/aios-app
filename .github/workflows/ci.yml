@@ -318,6 +318,12 @@ jobs:
           GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
           AIOS_SMOKE_STRICT: '1'
 
+      # The same strict run as in the Apple-silicon smoke job, on this CPU.
+      - name: The page's lifecycle, end to end (strict)
+        run: npm run test:e2e:view
+        env:
+          AIOS_VIEW_E2E_STRICT: '1'
+
       # The SAME targets the release builds (package.json's build.mac: universal dmg + zip), so the
       # x64 slice that runs here is the one Intel users get. identity=null skips signing (there is none
       # on a PR runner) and so notarization; nothing else differs from release.yml's build.

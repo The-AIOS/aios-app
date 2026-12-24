@@ -274,8 +274,8 @@ test('#24 contrast: every text token clears 4.5:1 on every surface, in both them
 
 test('Contract-4 launch args go before the prompt, quoted; a bad field is dead-lettered by name', async () => {
   const { buildSpawnCmd, buildResumeCmd, parseRequest } = await import('../core/commandBus');
-  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low', '--settings', '{"advisorModel":"claude-opus-5-5"}'] });
-  assert.equal(spawn, `claude --name worker '--effort' 'low' '--settings' '{"advisorModel":"claude-opus-5-5"}' 'sweep the notes'`);
+  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low'] });
+  assert.equal(spawn, `claude --name worker '--effort' 'low' 'sweep the notes'`);
   const resume = buildResumeCmd('claude', 'abc-123', { prompt: 'go on', extraArgs: ['--effort', 'high'] });
   assert.equal(resume, `claude --resume 'abc-123' '--effort' 'high' 'go on'`);
   assert.equal(buildSpawnCmd('claude', 'w', { task: 'x' }), `claude --name w 'x'`, 'a contract-3 request builds exactly as before');

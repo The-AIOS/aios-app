@@ -12,7 +12,17 @@ import * as path from 'node:path';
 import { taskFileInstruction } from '../core/commandBus';
 
 type Body = Record<string, unknown>;
-interface Case { id: string; body: Body; refused: boolean | string; live?: boolean; closed?: boolean; old?: boolean }
+interface Case { id: string; body: Body; refused: boolean | string; live?: boolean; closed?: boolean; old?: boolean; arrives?: 'mid-turn' | 'command' }
+
+/* The record Claude Code writes when it takes a typed message: a user turn; for one taken in the middle of a turn, a
+   queued_command attachment (#436); for a command, its name and arguments apart (#414). */
+function arrival(c: Case, text: string): string {
+  const timestamp = new Date().toISOString();
+  if (c.arrives === 'mid-turn') return JSON.stringify({ isSidechain: false, attachment: { type: 'queued_command', prompt: text, commandMode: 'prompt', origin: { kind: 'human' }, timestamp }, type: 'attachment', timestamp });
+  const [name, ...args] = text.split(' ');
+  const content = c.arrives === 'command' ? `<command-name>${name}</command-name>\n<command-message>${name.slice(1)}</command-message>\n<command-args>${args.join(' ')}</command-args>` : text;
+  return JSON.stringify({ type: 'user', timestamp, message: { role: 'user', content } });
+}
 
 const CASES: Case[] = [
   { id: 'send-plain', live: true, refused: true, body: { action: 'send', prompt: '! touch x' } },
@@ -50,6 +60,8 @@ const CASES: Case[] = [
   { id: 'ok-send-plugin', live: true, refused: false, body: { action: 'send', prompt: '/mine:money now' } },
   { id: 'ok-spawn-line', refused: false, body: { action: 'spawn', task: 'review it:\n/code-review the PR' } },
   { id: 'ok-resume-line', closed: true, refused: false, body: { action: 'resume', prompt: 'go on:\n/code-review the PR' } },
+  { id: 'ok-send-midturn', live: true, refused: false, arrives: 'mid-turn', body: { action: 'send', prompt: 'The build is green, please start the review' } },
+  { id: 'ok-send-model', live: true, refused: false, arrives: 'command', body: { action: 'send', prompt: '/model claude-sonnet-5-6' } },
   { id: 'ok-send-path', live: true, refused: false, body: { action: 'send', prompt: '/home/x/file.md read this' } },
   { id: 'ok-spawn-cmd', refused: false, body: { action: 'spawn', task: '/aios:ingest x' } },
   { id: 'ok-resume', closed: true, refused: false, body: { action: 'resume', prompt: 'carry on! please' } },
@@ -86,6 +98,7 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
   }
   delete process.env.GLASS_FRAMEWORK_PATH;
 
+  const times = new Map<string, number>();          // name → how many times a message was typed into it
   const typed = new Map<string, string>();         // name → what the page was told to type, or the command line of its tab
   const win = {
     isDestroyed: () => false,
@@ -96,7 +109,8 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
         typed.set(m.name, String(m.text ?? m.cmd));
         /* the "session" records what it received, so the bus sees its message arrive and is done with it */
         const i = CASES.findIndex((c) => c.id === m.name);
-        if (m.kind === 'sendByName') fs.appendFileSync(path.join(projects, `${sid(i)}.jsonl`), JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: m.text } }) + '\n');
+        if (m.kind === 'sendByName') fs.appendFileSync(path.join(projects, `${sid(i)}.jsonl`), arrival(CASES[i], String(m.text)) + '\n');
+        times.set(m.name, (times.get(m.name) ?? 0) + 1);
       },
     },
   };
@@ -146,6 +160,7 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
     } else {
       assert.ok(typed.get(c.id), `${c.id}: delivered`);
       assert.equal(fs.existsSync(file(c, '.undelivered')), false, `${c.id}: no dead letter`);
+      if (c.live) assert.equal(times.get(c.id), 1, `${c.id}: typed once`);
     }
   }
   assert.equal(typed.get('ok-send-cmd'), '/aios:close-session --auto');
@@ -155,10 +170,11 @@ test('the bus, run for real: what it does not pass on is a dead letter that says
   const pointer = /^Read (.+?) and follow the full instructions/.exec(typed.get('ok-send-lines') ?? '');
   assert.ok(pointer, 'a multi-line message is typed as the line naming its file');
   assert.equal(fs.readFileSync(pointer[1], 'utf8'), 'hello\n! touch x', 'and the file holds it whole');
-  /* #427: a request may still name an advisor, and Claude decides whether it uses it. The worker gets its task as written:
-     from 5 January 2027 a line telling it that it has an advisor would be wrong for most people. */
+  /* #427: a request may still name an advisor. It has no effect: the worker starts as if the field were not there. */
   const advised = typed.get('ok-spawn-advisor') ?? '';
-  assert.match(advised, /--settings/, 'the advisor still goes to Claude');
+  assert.doesNotMatch(advised, /--settings|--advisor|advisorModel/);
+  const busLog = fs.readFileSync(path.join(tmp, '.aios', 'logs', 'command-bus.log'), 'utf8');
+  assert.equal((busLog.match(/spawn 'ok-spawn-advisor': its "advisor" field has no effect/g) || []).length, 1, 'and the log says so, once');
   /* On Windows every task goes through a file, and the line names it (taskFileInstruction): a spawn's words, not a send's. */
   const [before, after] = taskFileInstruction('\n').split('\n');
   const at = advised.indexOf(before), end = advised.indexOf(after, at);
