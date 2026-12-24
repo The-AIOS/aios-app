@@ -31,12 +31,14 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { whatsInIt } from './rehearse-whats-in-it.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i === -1 ? d : process.argv[i + 1]; };
 const OUT = path.resolve(arg('--out', path.join(os.tmpdir(), 'aios-rehearsal')));
 const PORT = Number(arg('--port', '8765'));
 const CDP = Number(arg('--cdp', '9333'));
+const INSPECT = Number(arg('--inspect', '9334'));   // the candidate's main process
 const SKIP_BUILD = process.argv.includes('--skip-build');
 const NAME = 'AIOS Rehearsal';
 
@@ -78,11 +80,11 @@ function build(version) {
   if (r.status !== 0) { console.error(r.stderr?.slice(-2000)); throw new Error(`build ${version} failed — see build-${version}.log`); }
 }
 
-async function cdpEval(expression) {
-  const list = await (await fetch(`http://127.0.0.1:${CDP}/json/list`)).json();
-  const page = list.find((t) => t.type === 'page' && /index\.html/.test(t.url));
-  if (!page) throw new Error('no renderer page yet');
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
+async function evalAt(port, pick, expression) {
+  const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const target = list.find(pick);
+  if (!target) throw new Error('nothing to talk to there yet');
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   const out = await new Promise((res) => {
     ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id === 1) res(d.result?.result?.value); };
@@ -91,6 +93,8 @@ async function cdpEval(expression) {
   ws.close();
   return out;
 }
+const cdpEval = (expression) => evalAt(CDP, (t) => t.type === 'page' && /index\.html/.test(t.url), expression);
+const mainEval = (expression) => evalAt(INSPECT, () => true, expression);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bundleVersion = () => { try { return execFileSync('defaults', ['read', path.join(APP, 'Contents', 'Info.plist'), 'CFBundleShortVersionString'], { encoding: 'utf8' }).trim(); } catch { return ''; } };
 const appPids = () => { try { return execFileSync('pgrep', ['-f', `${APP}/Contents/MacOS/`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number); } catch { return []; } };
@@ -138,7 +142,7 @@ async function main() {
 
   const env = { ...process.env, HOME, AIOS_BUS_DISABLED: '1', CLAUDE_CONFIG_DIR: path.join(HOME, '.claude'), GLASS_FRAMEWORK_PATH: path.join(HOME, 'aios') };
   const logFile = fs.openSync(path.join(OUT, 'candidate.log'), 'w');
-  const first = spawn(path.join(APP, 'Contents', 'MacOS', NAME), [`--remote-debugging-port=${CDP}`], { env, stdio: ['ignore', logFile, logFile], detached: true });
+  const first = spawn(path.join(APP, 'Contents', 'MacOS', NAME), [`--inspect=127.0.0.1:${INSPECT}`, `--remote-debugging-port=${CDP}`], { env, stdio: ['ignore', logFile, logFile], detached: true });
   first.unref();
 
   // 1. The pill appears, downloads, then reads ready — and is a real, clickable button.
@@ -153,18 +157,9 @@ async function main() {
   step('pill renders as a pill (not the 26px box) and takes the click', !!pill && pill.w > 40 && pill.h >= 20 && pill.radius === '999px' && pill.hit && !/rgba\(0, 0, 0, 0\)/.test(pill.bg), pill && { w: pill.w, h: pill.h, radius: pill.radius, bg: pill.bg, hit: pill.hit });
   step('"What\'s in it?" shown beside it', !!pill?.explain && pill.explain.w > 40, pill?.explain);
 
-  // 2. "What's in it?" responds. On a signed-in machine it opens `explainer` as a named session. This
-  //    isolated home is deliberately NOT signed in to Claude, so the App's readiness gate must answer
-  //    instead — a toast naming what is missing, and the Setup tab. Either is a working button; a
-  //    click that does nothing is the failure. The explainer's own answer is NOT exercised here.
-  const before = await cdpEval('[...panes.values()].map((p) => p.name)');
-  await cdpEval(`document.querySelectorAll('#toasts .toast').forEach((t) => t.remove()); document.getElementById('updExplain').click()`);
-  await sleep(3000);
-  const after = await cdpEval('({ panes: [...panes.values()].map((p) => ({ name: p.name, cmd: p.cmd || "" })), toasts: [...document.querySelectorAll("#toasts .toast")].map((t) => t.textContent), ready: null })');
-  const opened = (after?.panes || []).some((p) => /explainer/.test(p.name) || /explainer/.test(p.cmd));
-  const gated = (after?.toasts || []).length > 0 && (after?.panes || []).some((p) => /set ?up/i.test(p.name));
-  step('"What\'s in it?" responds (explainer opens, or the not-signed-in gate explains)', opened || gated, { before, after, opened, gated });
-  record.explainerAgentExercised = opened;
+  // 2. "What's in it?" opens the releases page (#274), recorded instead of handed to a browser.
+  const notes = await whatsInIt(cdpEval, mainEval).catch((e) => ({ ok: false, why: String(e && e.message || e) }));
+  step('"What\'s in it?" opens the releases page', notes.ok, notes);
 
   // 3. Click the pill → confirm → quit, Squirrel installs, the app relaunches as N+1.
   await cdpEval(`window.confirm = () => true; document.getElementById('updPill').click(); 'clicked'`).catch(() => 'clicked (page went away)');
