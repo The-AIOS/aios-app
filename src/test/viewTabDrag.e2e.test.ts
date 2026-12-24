@@ -15,29 +15,37 @@ const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
 const { bin, why } = electronBinary(STRICT);
 const skip = !bin && !STRICT ? `skipped: ${why}` : false;
 
-interface Box { x: number; y: number; w: number; h: number }
-const boxOf = (page: Cdp, el: string): Promise<Box> => page.eval<Box>(`(() => { const r = (${el}).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+interface Point { x: number; y: number }
 const tabOf = (id: number | string): string => `panes.get(${JSON.stringify(id)}).tab`;
 const PILL = `document.querySelector('.tgchip')`;
+const OUTSIDE: Point = { x: 600, y: 500 };
 
-/** Press on `from`, drag, and let go over `at`; `drop` false ends it as Escape does. */
-async function drag(page: Cdp, from: string, at: { x: number; y: number }, drop = true): Promise<void> {
-  const a = await boxOf(page, from);
-  const x = a.x + a.w / 3, y = a.y + a.h / 2;
+/** Scroll to `el` and give the point `part` of the way across it, once that point really is on it: a press on anything else
+ *  would start no drag. If it never is, the error says what is there and how big the page is. */
+async function on(page: Cdp, el: string, part: number): Promise<Point> {
+  let at: (Point & { hit: string; size: string }) | undefined;
+  await waitFor(`${el} to be in view`, async () => {
+    at = await page.eval(`(() => { const e = ${el}; e.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'instant' }); const r = e.getBoundingClientRect(); const x = r.left + r.width * ${part}, y = r.top + r.height / 2; const o = document.elementFromPoint(x, y); return { x, y, hit: e.contains(o) ? '' : o ? o.outerHTML.slice(0, 160) : 'nothing', size: innerWidth + 'x' + innerHeight }; })()`);
+    return at!.hit === '';
+  }, 5_000).catch(() => { /* said below */ });
+  assert.equal(at!.hit, '', `${el} is not what is at ${Math.round(at!.x)},${Math.round(at!.y)} on a page of ${at!.size}`);
+  return { x: at!.x, y: at!.y };
+}
+
+/** Press on `from`, drag, and let go: on the right-hand side of the tab `to` (a drop there puts the dragged one after it), or
+ *  over a point, which ends the drag without a drop, as Escape does. */
+async function drag(page: Cdp, from: string, to: string | Point): Promise<void> {
+  const { x, y } = await on(page, from, 1 / 3);
   const mouse = (type: string, px: number, py: number): Promise<unknown> => page.send('Input.dispatchMouseEvent', { type, x: px, y: py, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
   const started = page.next<{ data: unknown }>('Input.dragIntercepted');
   await mouse('mousePressed', x, y);
   await mouse('mouseMoved', x + 6, y);
   await mouse('mouseMoved', x + 12, y);
   const { data } = await started;
-  for (const type of ['dragEnter', 'dragOver', drop ? 'drop' : 'dragCancel']) await page.send('Input.dispatchDragEvent', { type, ...at, data });
+  const at = typeof to === 'string' ? await on(page, to, 0.8) : to;
+  for (const type of ['dragEnter', 'dragOver', typeof to === 'string' ? 'drop' : 'dragCancel']) await page.send('Input.dispatchDragEvent', { type, ...at, data });
   await mouse('mouseReleased', at.x, at.y);
   await waitFor('the drag to end', () => page.eval<boolean>(`dragTab === null && !document.querySelector('.dragging')`), 5_000);
-}
-/** The right-hand side of a tab: a drop there puts the dragged one after it. */
-async function after(page: Cdp, id: number | string): Promise<{ x: number; y: number }> {
-  const b = await boxOf(page, tabOf(id));
-  return { x: b.x + b.w * 0.8, y: b.y + b.h / 2 };
 }
 
 /** Press the keys of `text`, wherever the keyboard is; the terminals that show it. */
@@ -60,6 +68,9 @@ test('after a tab is dragged, typing reaches a session: the dropped tab, or the 
     await waitFor('the page and its first state', () => page.eval<boolean>('window.__workbenchOk === true && !!pulse.lastState').catch(() => false), 60_000);
     await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });   // the window is hidden: its page behaves as the one in use
     await page.send('Input.setInterceptDrags', { enabled: true });
+    /* The same page on every computer: the App's window follows the screen, and on a small one the strip hides some tabs. */
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 860, deviceScaleFactor: 1, mobile: false });
+    await waitFor('the page at its size', () => page.eval<boolean>('innerWidth === 1360 && innerHeight === 860'), 5_000);
     /* A tab not yet reopened is resumed by starting claude: here that is only written down, so nothing can start. */
     await page.eval('window.resumed = []; materializeRestore = async (id) => { resumed.push(id); return false; }; 0');
     const ids: number[] = [];
@@ -73,13 +84,13 @@ test('after a tab is dragged, typing reaches a session: the dropped tab, or the 
     await inFront(tres);
     assert.deepEqual(await reaches(page, ids, 'antes'), [tres], 'before any drag');
 
-    await drag(page, tabOf(uno), await after(page, dos));
+    await drag(page, tabOf(uno), tabOf(dos));
     assert.deepEqual(await order(), [dos, uno, tres, later], 'the tab moved');
     assert.equal(await front(), uno, 'the dropped tab is in front');
     assert.deepEqual(await reaches(page, ids, 'soltada'), [uno], 'typing reaches the dropped tab');
 
     // a tab not yet reopened: moved, not resumed
-    await drag(page, tabOf(later), await after(page, dos));
+    await drag(page, tabOf(later), tabOf(dos));
     assert.deepEqual(await order(), [dos, later, uno, tres]);
     assert.equal(await front(), uno);
     assert.deepEqual(await reaches(page, ids, 'guardada'), [uno]);
@@ -88,22 +99,20 @@ test('after a tab is dragged, typing reaches a session: the dropped tab, or the 
     await page.eval(`tabGroups.set('g', { name: 'G', color: 'blue', fold: {} }); panes.get(${dos}).group = 'g'; tgRepaint(); setActive(${dos}); tgToggle('g', zoneOf(panes.get(${dos}))); 0`);
     const folded = (): Promise<boolean> => page.eval<boolean>(`tgFoldedIn('g', zoneOf(panes.get(${dos})))`);
     assert.equal(await folded(), true);
-    await drag(page, PILL, await after(page, tres));
+    await drag(page, PILL, tabOf(tres));
     assert.deepEqual(await order(), [later, uno, tres, dos], 'the group moved');
     assert.equal(await front(), dos);
     assert.equal(await folded(), true, 'moving a folded group does not unfold it');
     assert.deepEqual(await reaches(page, ids, 'grupo'), [dos]);
 
     // let go without a drop: on itself, outside the strip, a pill
-    const outside = { x: 600, y: 500 };
     await inFront(tres);
     const before = await order();
-    const self = await boxOf(page, tabOf(uno));
-    await drag(page, tabOf(uno), { x: self.x + self.w / 2, y: self.y + self.h / 2 });
+    await drag(page, tabOf(uno), tabOf(uno));
     assert.deepEqual(await reaches(page, ids, 'misma'), [tres], 'let go on itself');
-    await drag(page, tabOf(uno), outside, false);
+    await drag(page, tabOf(uno), OUTSIDE);
     assert.deepEqual(await reaches(page, ids, 'fuera'), [tres], 'let go outside the strip');
-    await drag(page, PILL, outside, false);
+    await drag(page, PILL, OUTSIDE);
     assert.deepEqual(await reaches(page, ids, 'pastilla'), [tres], 'a pill let go outside the strip');
     assert.equal(await front(), tres);
     assert.deepEqual(await order(), before, 'nothing moved');
