@@ -477,7 +477,7 @@ guarded('the mode opens every NEW Claude pane in its view, restored and resumed 
     return /createPane/.test(fnBody(src, 'createPane')) && /chatSkinMaybeDefault\(id, p\)/.test(fnBody(src, 'createPane'))
       && /paneIsClaude\(p\.cmd\)/.test(dflt) && /claudeView === 'chat'/.test(dflt) && /chatSkinSetView\(id, 'chat'\)/.test(dflt)
       && !/chatViewDefault/.test(dflt)
-      && /await createPane\(\{ name: ph\.name, cmd, cwd: ph\.cwd \|\| undefined \}\)/.test(src);   // restore/resume path: `claude --resume` via createPane
+      && /await createPane\(\{ name: ph\.name, cmd, cwd: ph\.cwd \|\| undefined, background: ph\.behind === true \}\)/.test(src);   // restore/resume path: `claude --resume` via createPane
   },
   (src) => src.replace("(await window.glassShell.shellConfig()).claudeView === 'chat'", "(await window.glassShell.shellConfig()).claudeView === 'terminal'"));
 

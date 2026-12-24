@@ -4260,7 +4260,7 @@ function setActive(id) {
   /* #28 — OPENING A RESTORED TAB IS WHAT RESUMES IT. The placeholder never becomes the active
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
-  if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; }   // opened by hand: it comes to the front
   if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
@@ -4291,7 +4291,9 @@ function setActive(id) {
       if (nm) nm.classList.remove('unseen');
     }, UNSEEN_CLEAR_ON_CHOOSE_MS);
   }
-  if (p.sessionId) persistSessions();   // #28 — which one to resume first, next launch
+  /* Which tab is in front is part of what a restart brings back: a session (#28), a file, a page, a browser tab, or Home
+     over them (#363). With nothing else open there is nothing to save, and at launch a save would empty the one on offer. */
+  if (p.sessionId || [...panes.values()].some((q) => q.sessionId || q.kind === 'browser' || (q.kind === 'term' && !q.exited) || (q.kind === 'view' && !/^::(home|whatsnew)$/.test(q.path || '')))) persistSessions();
   setVisible(z);
   // keep the active tab reachable when the strip has scrolled past the window
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
@@ -6328,7 +6330,7 @@ function sessionsSnapshot() {
     for (const id of tabOrder[z]) {
       const p = panes.get(id);
       if (!p || p.sessionId) continue;
-      const group = tgOf(id) ? { group: tgOf(id) } : {};
+      const group = { ...(tgOf(id) ? { group: tgOf(id) } : {}), ...(active[z] === id ? { front: true } : {}) };   // #363: the tab in front of its half
       if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
       else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
@@ -6397,7 +6399,7 @@ function createRestoreTab(s) {
   const tab = makeTab(id, s.name, 'term');
   tab.classList.add('restoring');
   tab.title = t('restore.tabHint');
-  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '',
+  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '', behind: s.behind === true,
               manualName: !!s.manual, exited: false, group: s.group && tabGroups.has(s.group) ? s.group : '',
               groupDef: s.group && tabGroups.has(s.group) ? { ...tabGroups.get(s.group), fold: { ...tgFold(tabGroups.get(s.group)) } } : null };   // to bring the group back if it was pruned meanwhile
   go.addEventListener('click', () => void materializeRestore(id));
@@ -6426,7 +6428,7 @@ async function materializeRestore(id) {
     return true;
   }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
-  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined });
+  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —
        dropping it would lose the one thing the operator asked to keep. */
@@ -6460,7 +6462,7 @@ async function materializeRestore(id) {
     tgRepaint();
   }
   paintStrip(z);
-  setActive(newId);
+  if (!ph.behind) setActive(newId);   // read again here: the operator may have opened it while it started
   persistSessions();
   return true;
 }
@@ -6477,18 +6479,21 @@ function tgAdopt(saved) {
 
 /* The terminals and file tabs of the last run, back in their groups (see sessionsSnapshot). Cheap and processless to bring back,
    so they come with the sessions: in unattended mode, on the operator's yes to the offer, or on their own when nothing else was open. */
-async function restoreOthers(saved) {
+async function restoreOthers(saved, keepFront = null) {
   const list = Array.isArray(saved.others) ? saved.others.slice(0, 40) : [];
   if (!list.length) return;
   tgAdopt(saved);
   tgPruneHold++;
+  /* #363: every tab comes back BEHIND, and then the one that was in front of its half comes forward, whatever its kind.
+     Not in the half of `keepFront` (the terminal a recovered page has just put in front). */
+  const front = [];
   try {
     for (const o of list) {
       let id = null;
       if (o && o.kind === 'term') {
         id = await createPane({ name: String(o.name || 'terminal').slice(0, 60), cwd: typeof o.cwd === 'string' && o.cwd ? o.cwd : undefined, background: true });
       } else if (o && o.kind === 'view' && typeof o.path === 'string') {
-        await openViewer(o.path);
+        await openViewer(o.path, { background: true });
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
       } else if (o && o.kind === 'browser' && browserRestoreUrl(o.url)) {
@@ -6504,14 +6509,24 @@ async function restoreOthers(saved) {
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
+      if (np && o.front === true) front.push(id);
     }
   } catch (e) { console.error('[restore] other tabs', e); }
   finally { tgPruneHold--; }
   tgRepaint();
+  const kept = keepFront != null ? panes.get(keepFront) : null;
+  for (const id of front) {
+    const p = panes.get(id);
+    if (p && !(kept && zoneOf(kept) === zoneOf(p))) setActive(id);
+  }
   persistSessions();
 }
 
 /** On launch: offer back what was open, lazily. */
+/* Another tab was in front of the half the sessions live in (a plain terminal; a file, a page or a browser tab when there is
+   one half): what the launch starts by itself stays behind it (#363). */
+const otherWasInFront = (saved) => (Array.isArray(saved.others) ? saved.others : []).some((o) => o && o.front === true
+  && zoneOf({ kind: o.kind === 'term' ? 'term' : 'view' }) === zoneOf({ kind: 'restore' }));
 async function offerRestore() {
   if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
@@ -6519,12 +6534,12 @@ async function offerRestore() {
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
   let where = {};
   try { where = await window.glassShell.locateSessions(saved.sessions.map((x) => x.sessionId)); } catch { where = {}; }
-  const ready = [], missing = [], elsewhere = [];
+  const ready = [], missing = [], elsewhere = [], behind = otherWasInFront(saved);
   for (const x of saved.sessions) {
     const w = where[x.sessionId];
     if (!w || !w.exists) missing.push(x.name);
     else if (w.live) elsewhere.push(x.name);
-    else ready.push(x);
+    else ready.push(behind ? { ...x, behind } : x);
   }
   const report = (n) => [
     n ? t('restore.done', { n: String(n) }) : '',
@@ -6550,7 +6565,7 @@ async function offerRestore() {
     void restoreOthers(saved);
     toast([t('unattended.restoring', { n: String(order.length) }), report(0)].filter(Boolean).join(' · '));
     void materializeInSequence(ids).then(() => {
-      const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
+      const back = saved.active && [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
       if (back) setActive(back[0]);
     }).catch((e) => console.error('[unattended] restore sequence failed', e));
     return;
@@ -6632,7 +6647,7 @@ async function adoptLivePtys() {
   const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
   const front = back ? back[0] : live[0].id;
   setActive(front);
-  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') }, front);
   tgRepaint();
   if (panes.has(front)) setActive(front);
   persistSessions();
@@ -6940,10 +6955,11 @@ async function openViewer(p, o = {}) {
   seenExport(p);   // an opened export is no longer new
   const ro = !!o.bus;
   const behind = ro && openBehind(o);
+  const background = !ro && !!o.background;   // restored (#363)
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === p && !!pane.readOnly === ro) {
       if (ro) { closePane(id); break; }   // asked again: the old snapshot goes, the fresh one opens below
-      setActive(id);
+      if (!background) setActive(id);
       return;
     }
   }
@@ -6982,7 +6998,7 @@ async function openViewer(p, o = {}) {
   const paneObj = { kind: 'view', name, el, tab, path: file.path, readOnly: ro };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
-  homePane(id, paneObj, { fresh: true });
+  homePane(id, paneObj, { fresh: !background });
 
   const renderable = MD_EXT.test(name) || HTML_EXT.test(name) || IMG_EXT.test(name) || PDF_EXT.test(name);
   const editable = !ro && !(IMG_EXT.test(name) || PDF_EXT.test(name));
@@ -7287,7 +7303,7 @@ async function openViewer(p, o = {}) {
 
   paint();
   if (behind) { markActivity(id); toast(t('viewer.openedBehind', { by: String(o.by || ''), name })); }
-  else setActive(id);
+  else if (!background) setActive(id);
   persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
