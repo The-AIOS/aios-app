@@ -406,7 +406,7 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }) => {
   /* #199: a protected pane has its own shell, folder and environment (main/protectedSession). This throws rather than start it any other way. */
   const held = opts.mustCwd ? protectedSession.protectedStart(opts.cwd) : null;
   const shell = held?.shell ?? defaultShell();
@@ -437,12 +437,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
   const modes = new ModeTracker();
   ptyModes.set(id, modes);
-  /* #182: a tab the BUS opened with --add-dir (a spawn or resume) can stop on Claude Code's
+  /* #182: a tab the BUS opened with --add-dir (a spawn or resume), or one opened behind the others (Go with agents, #221), can stop on Claude Code's
      folder-trust question before the session exists. Watch its first output for that question;
      on a match, mark the tab, tell the operator and leave a dead letter, removed once the session
-     starts. Never answer it. A tab the operator opened is in front of them: not watched. */
+     starts. Never answer it. A tab the operator opened in front of them is not watched. */
   const spawnedAt = Date.now();
-  const trustWatch = opts.bus === true && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
+  const trustWatch = (opts.bus === true || opts.behind === true) && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
   p.onData((data) => {
     /* not to a page whose process died: Electron logs every send to it, one per chunk, until the page is back (viewRecovery) */
     if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:data', { id, data });
