@@ -739,11 +739,11 @@ guarded('in chat view a session is still found by name/id, written to by the bus
     const snap = fnBody(src, 'sessionsSnapshot');
     const noView = (x: string): boolean => x.length > 40 && !/\.view\b|chatSkin(?!Teardown)/.test(x);
     return noView(by) && noView(amb) && noView(send) && noView(prim) && noView(snap)
-      && /submitToPty\(hit\[0\], m\.text\)/.test(send) && /submitToPty\(hit\[0\], slash\)/.test(prim)
+      && /submitToPty\(hit\[0\], m\.text, /.test(send) && /submitToPty\(hit\[0\], slash\)/.test(prim)
       && close.indexOf('chatSkinTeardown(id, p)') > 0 && close.indexOf('chatSkinTeardown(id, p)') < close.indexOf('window.glassShell.ptyKill(id)')
       && /panes\.delete\(id\)/.test(close);
   },
-  (src) => src.replace('submitToPty(hit[0], m.text);\n      // a bus send', 'if (panes.get(hit[0]).view === "chat") return;\n      submitToPty(hit[0], m.text);\n      // a bus send'));
+  (src) => src.replace('submitToPty(hit[0], m.text, ', 'if (panes.get(hit[0]).view === "chat") return;\n        submitToPty(hit[0], m.text, '));
 
 guarded('every route that opens a Claude session — new, resume, restore, bus, primary — goes through createPane, where the chat default is applied',
   (src) => {
@@ -3749,7 +3749,7 @@ test('a prompt box at the top of a tall pane is still seen: the mic works, and a
      it. These screens copy what Claude Code 2.1.316 painted in a real pty; `dim` marks a greyed suggestion. */
   const grab = (head: string): string => skin.slice(skin.indexOf(head), skin.indexOf('\n', skin.indexOf(head)) + 1);
   const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name), skin.indexOf('\n}\n', skin.indexOf('function ' + name)) + 2);
-  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinCaretAtStart') + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
     + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, screen: chatSkinScreenText };')();
   const paneOf = (rows: number, prompt: string, dim = false) => {
     const top = ['⏺ ok', '', '─'.repeat(60), '❯ ' + prompt, '─'.repeat(60), '  [Opus] aios | main', '  ⏵⏵ auto mode on'];
@@ -3787,7 +3787,7 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
   const grabLine = (src: string, head: string): string => src.slice(src.indexOf(head), src.indexOf('\n', src.indexOf(head)) + 1);
   const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name + '('), skin.indexOf('\n}\n', skin.indexOf('function ' + name + '(')) + 2);
   const api = new Function(grabLine(app, 'const BUS_COMPOSE_STALE_MS') + grabLine(skin, 'const chatSkinLookBack') + fn('chatSkinCaretAtStart')
-    + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft') + fn('chatSkinSendNow')
+    + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft') + fn('chatSkinSendNow')
     + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, sendNow: chatSkinSendNow };')() as {
       empty: (p: unknown) => boolean; draft: (p: unknown) => string; sendNow: (id: string, p: unknown) => void;
     };
@@ -4312,7 +4312,7 @@ function loadSuggest(src: string): { suggestion: (p: unknown) => string } {
   const s = slice(src);
   const fn = (name: string): string => s.slice(s.indexOf('function ' + name + '('), s.indexOf('\n}\n', s.indexOf('function ' + name + '(')) + 2);
   const grab = (head: string): string => s.slice(s.indexOf(head), s.indexOf('\n', s.indexOf(head)) + 1);
-  return new Function(grab('const chatSkinLookBack') + fn('chatSkinPromptSuggestion') + 'return { suggestion: chatSkinPromptSuggestion };')();
+  return new Function(grab('const chatSkinLookBack') + fn('promptBoxAt') + fn('chatSkinPromptSuggestion') + 'return { suggestion: chatSkinPromptSuggestion };')();
 }
 
 test('the suggestion reader keeps only the greyed text, and nothing when anything is typed or no box is on screen', () => {
@@ -5081,7 +5081,7 @@ test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U t
   const api = new Function('window', 'setTimeout',
     line1('const BUS_COMPOSE_STALE_MS') + line1('const TERM_REPLY') + line1('const CARET_MOVE') + line1('const CARET_CLICK') + line1('const chatSkinLookBack')
     + line1('const VIM_MODE_LINE') + line1('const CARET_CLEAR_READ_MS')
-    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
     + 'return { note: noteOperatorKeys, vim: noteVimMode, watch: watchCaretClear, empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft };')(
     { glassShell: { busComposing: () => {} } }, (f: () => void, ms: number) => { assert.equal(ms, 300); timers.push(f); }) as {
       note: (p: object, d: string) => void; vim: (p: object) => void; watch: (p: object, d: string) => void;

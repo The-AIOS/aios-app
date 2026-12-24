@@ -38,7 +38,7 @@ import {
   triedBy, withTried, fulfillerId, type SendTarget,
   queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, batchRetires, writtenName, type QueuedSend,
 } from '@the-aios/surface-core/sendQueue';
-import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
+import { landedBeforeRetype, operatorComposing } from '@the-aios/surface-core/sendGuards';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
 import { MY_SURFACE } from './surface';
 import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/surface-core/busPayload';
@@ -1215,26 +1215,26 @@ async function runSendOnce(
       log(`delivered → '${req.name}' (verified late, before a re-type)`);
       return;
     }
-    /* #81: the operator is writing in that pane — hold like a busy target, never type into the draft.
-       Before the first type this waits under the queue ceiling; after it, under MAX_HOLD_MS (below). */
-    const stash = hasPromptStash(target?.version);   // the target's own Claude Code decides the draft limit
-    if (operatorComposing(composing.get(sessionKey(req.name)), Date.now(), composeStaleMs(stash))) {
-      if (!heldForDraft) { heldForDraft = true; log(`holding a message for '${req.name}': its operator is writing in that session`); }
-      if (firstTypedAt && Date.now() - firstTypedAt >= MAX_HOLD_MS) {
-        markUndelivered(heldPath, req, `the operator kept a draft open in '${req.name}' for ${Math.round(MAX_HOLD_MS / 60000)} min`);
-        return;
-      }
-      if (!fs.existsSync(heldPath)) return;
-      noteHold('draft', holdText('draft', req.name));
-      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
-      continue;
-    }
     /* The page types it (renderer sendByName). A page that is gone or still loading types nothing and answers nothing, and
        the old path read that silence as "no information", spent all three attempts on it, and then held the request. So wait
        for the page here, before an attempt is spent; nothing has been typed, so a sibling can still be handed it. */
     if (!viewHealth.isReady()) {
       if (!(await waitForView(heldPath, req, 'send'))) return;
       continue;   // the target may have changed while the page was away: decide again from the top
+    }
+    /* #433: while the session's input box holds text that was not sent, the message waits. Before the first type the wait ends
+       at the queue's ceiling; after it, at MAX_HOLD_MS. */
+    if (await boxHoldsText(win, req.name, attempts > 0)) {
+      if (!heldForDraft) { heldForDraft = true; log(`holding a message for '${req.name}': its input box holds text that was not sent`); }
+      const heldMs = Date.now() - (firstTypedAt || queuedAt);
+      if (heldMs >= (firstTypedAt ? MAX_HOLD_MS : TIMINGS.QUEUE_CEILING_MS)) {
+        markUndelivered(heldPath, req, `the input box of '${req.name}' still held text that was not sent when this message's waiting time ran out (${Math.round(heldMs / 60000)} min), so it was not typed${firstTypedAt ? ' again' : ''}`);
+        return;
+      }
+      if (!fs.existsSync(heldPath)) return;
+      noteHold('draft', holdText('draft', req.name));
+      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+      continue;
     }
     /* The text exactly as it will be typed: stamped, merged with others, or a line naming its file. */
     const refusedNow = typedTextRefusal(deliverText, deliverText, busPlugins);
@@ -1249,7 +1249,7 @@ async function runSendOnce(
     noteHold(null);   // no longer waiting: being typed, then verified
     if (curSpill) spills.pointed.add(curSpill);   // #365: this file's pointer may now be typed: it stays
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
-    emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
+    emit(win(), 'sendByName', { name: req.name, text: deliverText, again: attempts > 1 });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
        on a message that was never typed is how one request consumed its entire sibling-release
        budget and then retired — 20 minutes after the fact, with nobody watching. */
@@ -1261,16 +1261,10 @@ async function runSendOnce(
        So: hand it back first, and only retire when the release budget is genuinely gone. */
     const sendResult = await awaitSendVerdict(req.name, emittedAt);
     if (sendResult && !sendResult.ok && sendResult.reason === DEFERRED_TYPING) {
-      /* #81: the pane typed nothing because its operator is writing. Not a failure and not an
-         attempt: give the attempt back, keep the request, and wait for the draft to be sent. */
+      /* #81: text came into the box between the two questions, and the pane typed nothing. Not a failure and not an attempt:
+         give the attempt back, keep the request, and ask again. */
       attempts--;
       if (firstTry) firstTypedAt = 0;
-      const prev = composing.get(sessionKey(req.name));   // keep the pane's own draft state: this is a timed hold
-      /* A reported draft keeps ITS clock. The pane reports at most every 2 s, so its last key can be
-         up to 2 s newer than prev.at; restarting at now turned a 3 min hold into 6 (measured in the
-         0.13.0 round). Keeping prev.at re-asks every HOLD_TICK_MS until the pane's own limit passes.
-         With no reported draft (the pane deferred on a key just pressed), hold briefly from now. */
-      composing.set(sessionKey(req.name), { composing: !!prev && prev.composing, at: prev && prev.composing ? prev.at : Date.now() });
       if (!fs.existsSync(heldPath)) return;
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
@@ -1336,6 +1330,17 @@ async function runSendOnce(
     markUndelivered(heldPath, req, `sent to '${req.name}' — ${miss.reason}`);
     return;
   }
+}
+/** Does the session's input box hold text that was not sent? Only the page can read it, and the question types nothing, so asking
+ *  again every few seconds costs no attempt and leaves no record. `again`: this message was typed before, and its own text still
+ *  in the box does not count. No answer is a no: the page is asked once more when the message is typed. */
+async function boxHoldsText(win: () => BrowserWindow | undefined, name: string, again: boolean): Promise<boolean> {
+  const askedAt = Date.now();
+  sendVerdicts.delete(name);
+  emit(win(), 'askByName', { name, look: true, again });
+  const v = await awaitSendVerdict(name, askedAt);
+  sendVerdicts.delete(name);   // never read as the answer to the type that follows
+  return !!v && !v.ok && v.reason === DEFERRED_TYPING;
 }
 
 /**
