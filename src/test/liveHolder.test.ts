@@ -71,3 +71,31 @@ test('every place that reopens a session goes through that gate', () => {
   assert.match(fs.readFileSync('src/main/commandBus.ts', 'utf8'), /const held = aios\.listRunningAgents\(\)\.find\(\(a\) => a\.sessionId === sid\);[\s\S]{0,60}\n\s+if \(held\) \{\n\s+markUndelivered\(/, 'the bus answers its sender');
   assert.match(fn(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/), /!p\.isSession && !p\.attached\)/, 'a tmux tab is not saved as an empty terminal');
 });
+
+/* A tab opened on a tmux shows whatever window the operator switches it to, so nothing meant for the session is typed there. */
+test('nothing is typed into a tab opened on a tmux: Close and Stop go to the process, a command is left to the operator', async () => {
+  const run = (attached: number | undefined, exited = false) => {
+    const did: string[] = []; const pane = { kind: 'term', name: 'demo', isSession: true, exited, ...(attached ? { attached } : {}) };
+    const panes = new Map([[4, pane]]);
+    const page = new Function('panes', 'did', 'window', 't', `const setActive = (id) => did.push('front ' + id), toast = (m) => did.push(m), submitToPty = (id, x) => did.push('typed ' + x), untypable = () => false;
+      const createPane = (o) => did.push('start ' + o.cmd), CLAUDE = 'claude', shq = (x) => x, pulse = { lastRunning: { running: [{ name: 'demo' }] } }, listModal = async () => 'demo', statusInfo = () => ({ label: '' });
+      ${fn(/const byName = \(name, id\) => \{[\s\S]*?\n\};/)}\n${fn(/const inTmux = .*\n/)}\n${fn(/function tellTmux\([\s\S]*?\n\}/)}\n${fn(/async function runInPrimary\([\s\S]*?\n\}/)}\n${fn(/async function runWhere\([\s\S]*?\n\}/)}
+      return { runInPrimary, runWhere };`)(panes, did, { glassShell: { shellConfig: async () => ({ primary: 'demo', terminalMode: 'ask' }) } }, (k: string, v?: { name: string; cmd: string }) => (v ? `${k} ${v.name} ${v.cmd}` : k)) as { runInPrimary(s: string): Promise<void>; runWhere(s: string): Promise<boolean> };
+    return { did, page };
+  };
+  for (const which of ['runInPrimary', 'runWhere'] as const) {
+    const tmux = run(920); const ran = await tmux.page[which]('/aios:today');
+    assert.deepEqual(tmux.did, ['front 4', 'session.typeInTmux demo /aios:today'], which);
+    if (which === 'runWhere') assert.equal(ran, false, 'nothing ran, so nothing is marked as sent');
+    const own = run(undefined); await own.page[which]('/aios:today');
+    assert.deepEqual(own.did, ['typed /aios:today', 'front 4'], `control: the App's own tab, ${which}`);
+    const over = run(920, true); await over.page[which]('/aios:today');
+    assert.match(over.did.join(), /^start claude/, `the tab ended, ${which}`);
+  }
+  /* The row's Stop and Close, Close all, the capture before a close, and the bus's Esc: each asks before it types. */
+  assert.match(app, /if \(hit && !inTmux\(hit\)\) window\.glassShell\.ptyWrite\(hit\[0\], '\\x1b'\);\n\s+else if \(a\.pid\) \{ void window\.glassShell\.sessionSignal\(a\.pid, 'SIGINT'\)/);
+  assert.match(app, /if \(hit && !inTmux\(hit\)\) \{ submitToPty\(hit\[0\], '\/aios:close-session'\); setActive\(hit\[0\]\); \}\n\s+else if \(a\.pid\) \{ void window\.glassShell\.sessionSignal\(a\.pid, 'SIGTERM'\)/);
+  assert.match(app, /!panes\.get\(hit\[0\]\)\.exited && !inTmux\(hit\)\) submitToPty\(hit\[0\], '\/aios:close-session --auto'\);\n\s+else if \(a\.pid\)/);
+  assert.match(app, /if \(id !== null && !panes\.get\(id\)\.attached\) \{[\s\S]{0,900}\} else if \(pid\) void window\.glassShell\.sessionSignal\(pid, 'SIGTERM'\);/);
+  assert.match(app, /if \(hit && inTmux\(hit\)\) void window\.glassShell\.sessionSignal\(inTmux\(hit\), 'SIGINT'\);\n\s+else if \(hit\) window\.glassShell\.ptyWrite\(/);
+});

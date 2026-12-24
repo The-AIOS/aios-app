@@ -394,6 +394,7 @@
   "run.where": "Ejecutar en…",
   "session.heldOutside": "{name} ya está en ejecución fuera de AIOS (pid {pid}), así que no se inició otra.",
   "session.openedTmux": "Se abrió \"{name}\" en el tmux donde corre. Si cierras esta pestaña, sigue en marcha.",
+  "session.typeInTmux": "«{name}» se ejecuta en tmux, así que AIOS no escribió nada ahí. Escribe tú {cmd} en esa sesión.",
   "run.newTerminal": "Nueva terminal",
   "run.newTerminalHint": "abre una sesión nueva con nombre para esta acción",
   "run.wherePlaceholder": "Elige una sesión activa, o abre una nueva",

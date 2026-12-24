@@ -2445,7 +2445,7 @@ async function closeAllSessions(sessions) {
   // 1. broadcast the non-interactive capture — each session wraps ITSELF up (race-safe)
   for (const a of picked) {
     const hit = byName(a.name, a.id);
-    if (hit && !panes.get(hit[0]).exited) submitToPty(hit[0], '/aios:close-session --auto');
+    if (hit && !panes.get(hit[0]).exited && !inTmux(hit)) submitToPty(hit[0], '/aios:close-session --auto');
     else if (a.pid) void window.glassShell.sessionSignal(a.pid, 'SIGTERM');
   }
   toast(t('pulse.closeAllSent', { n: picked.length, primary }));
@@ -2654,7 +2654,7 @@ async function endSession({ name, pid = null, paneId = null, sessionId = null })
   };
   const capture = () => {
     const id = pane();
-    if (id !== null) {
+    if (id !== null && !panes.get(id).attached) {
       /* --auto, not the interactive form: this caller has nobody to answer a label prompt. */
       submitToPty(id, '/aios:close-session --auto');
       setActive(id);
@@ -2772,13 +2772,13 @@ function sessionRow(a) {
   if (nCount && nb) { const bdg = el('span', 'notebadge', String(nCount)); nb.appendChild(bdg); }
   if (s.cls === 'busy') actBtn('stop', t('session.interrupt'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) window.glassShell.ptyWrite(hit[0], '\x1b');
+    if (hit && !inTmux(hit)) window.glassShell.ptyWrite(hit[0], '\x1b');
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGINT'); toast(t('session.interrupted', { name: a.name })); }
   });
   // Close session: type /close-session if in-window, else graceful SIGTERM
   actBtn('logout', t('session.close'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
+    if (hit && !inTmux(hit)) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGTERM'); toast(t('session.closing', { name: a.name })); }
   });
   // Kill: behavior is configurable (Glass killBehavior parity). One decision site,
@@ -8731,6 +8731,17 @@ const byName = (name, id) => {
   return named.find(([, p]) => !p.exited) || named[0];   // a live session before an ended tab
 };
 
+/* #299: a tab the App opened on the tmux a session runs in. The operator can switch that tmux to another window, a shell for one,
+   so the App types nothing there: Close and Stop go to the session's process (its pid, returned here), and a command that was
+   meant for the session is left to the operator, with the tab in front. */
+const inTmux = (hit) => panes.get(hit[0]).attached || 0;
+function tellTmux(hit, slash) {
+  if (!inTmux(hit)) return false;
+  setActive(hit[0]);
+  toast(t('session.typeInTmux', { name: panes.get(hit[0]).name, cmd: slash }));
+  return true;
+}
+
 /** More than one pane answers to this name — so a name alone cannot say which is meant. */
 /* A tab whose session ended (p.exited, set by onPtyExit) is not a session: closed from outside the
    App it keeps its name, and counting it made every later message to that name "ambiguous". */
@@ -8969,7 +8980,8 @@ window.glassShell.onIntent(async (m) => {
       // Interrupting the wrong session throws away its work in flight. Refuse rather than guess.
       if (!m.id && ambiguous(m.name)) { toast(t('pane.ambiguous', { name: m.name })); return; }
       const hit = byName(m.name, m.id);
-      if (hit) window.glassShell.ptyWrite(hit[0], '');
+      if (hit && inTmux(hit)) void window.glassShell.sessionSignal(inTmux(hit), 'SIGINT');
+      else if (hit) window.glassShell.ptyWrite(hit[0], '');
       return;
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
@@ -16815,6 +16827,7 @@ async function runInPrimary(slash) {
   if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
+    if (tellTmux(hit, slash)) return;
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
@@ -16852,7 +16865,7 @@ async function runWhere(slash, name) {
      name, and a session can rename itself to anything. */
   if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
-  if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
+  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash)) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
   else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }
