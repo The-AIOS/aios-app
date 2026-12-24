@@ -477,7 +477,7 @@ guarded('the mode opens every NEW Claude pane in its view, restored and resumed 
     return /createPane/.test(fnBody(src, 'createPane')) && /chatSkinMaybeDefault\(id, p\)/.test(fnBody(src, 'createPane'))
       && /paneIsClaude\(p\.cmd\)/.test(dflt) && /claudeView === 'chat'/.test(dflt) && /chatSkinSetView\(id, 'chat'\)/.test(dflt)
       && !/chatViewDefault/.test(dflt)
-      && /await createPane\(\{ name: ph\.name, cmd, cwd: ph\.cwd \|\| undefined \}\)/.test(src);   // restore/resume path: `claude --resume` via createPane
+      && /await createPane\(\{ name: ph\.name, cmd, cwd: ph\.cwd \|\| undefined, background: ph\.behind === true \}\)/.test(src);   // restore/resume path: `claude --resume` via createPane
   },
   (src) => src.replace("(await window.glassShell.shellConfig()).claudeView === 'chat'", "(await window.glassShell.shellConfig()).claudeView === 'terminal'"));
 
@@ -629,7 +629,7 @@ guarded('the chat font and size are chosen in Settings, in the same section as t
     return together
       && /chatPrefs\.family = chatFontSel\.value/.test(fontHandler) && /chatApplyPrefs\(\)/.test(fontHandler) && /setSetting\('chatFontFamily', chatPrefs\.family\)/.test(fontHandler)
       && /chatPrefs\.size = v/.test(sizeHandler) && /chatApplyPrefs\(\)/.test(sizeHandler) && /setSetting\('chatFontSize', v\)/.test(sizeHandler)
-      && /for \(const n of \[chatFontRow, chatSizeRow, chatBubbleRow, chatSample\]\) n\.hidden = false;/.test(st)   // 0.17.1: shown in either view
+      && /for \(const n of \[chatFontRow, chatSizeRow, chatBubbleRow, chatStyleRow, oneTapRow, chatSample\]\) n\.hidden = false;/.test(st)   // 0.17.1: shown in either view
       && /chatReadPrefs\(cfg\)/.test(st)   // seeded from the config this page was built from, not from whatever a chat view last read
       && /CHAT_FONTS\.map/.test(st) && /CHAT_SIZES\.map/.test(st);
   },
@@ -739,11 +739,11 @@ guarded('in chat view a session is still found by name/id, written to by the bus
     const snap = fnBody(src, 'sessionsSnapshot');
     const noView = (x: string): boolean => x.length > 40 && !/\.view\b|chatSkin(?!Teardown)/.test(x);
     return noView(by) && noView(amb) && noView(send) && noView(prim) && noView(snap)
-      && /submitToPty\(hit\[0\], m\.text\)/.test(send) && /submitToPty\(hit\[0\], slash\)/.test(prim)
+      && /submitToPty\(hit\[0\], m\.text, /.test(send) && /submitToPty\(hit\[0\], slash\)/.test(prim)
       && close.indexOf('chatSkinTeardown(id, p)') > 0 && close.indexOf('chatSkinTeardown(id, p)') < close.indexOf('window.glassShell.ptyKill(id)')
       && /panes\.delete\(id\)/.test(close);
   },
-  (src) => src.replace('submitToPty(hit[0], m.text);\n      // a bus send', 'if (panes.get(hit[0]).view === "chat") return;\n      submitToPty(hit[0], m.text);\n      // a bus send'));
+  (src) => src.replace('submitToPty(hit[0], m.text, ', 'if (panes.get(hit[0]).view === "chat") return;\n        submitToPty(hit[0], m.text, '));
 
 guarded('every route that opens a Claude session — new, resume, restore, bus, primary — goes through createPane, where the chat default is applied',
   (src) => {
@@ -1934,7 +1934,7 @@ test('the slash popup wires: the box is a combobox over a listbox, input asks, s
   assert.match(b, /slashFoot\.setAttribute\('aria-hidden', 'true'\)/, 'the footer hint is not read inside the listbox');
   assert.match(b, /wrap\.append\(slashPop, box\)/, 'the popup floats against the card');
   assert.match(b, /slashPop\.addEventListener\('mousedown', \(e\) => e\.preventDefault\(\)\)/, 'a press on a row keeps the caret in the box');
-  assert.match(b, /input\.addEventListener\('input', \(\) => \{ cs\.hist = null; chatSkinAutosize\(cs\); chatSkinControls\(p\); chatSkinSlashRefresh\(cs, p\);(?: chatSkinSuggestPaint\(p\);)? \}\)/);
+  assert.match(b, /input\.addEventListener\('input', \(\) => \{ cs\.hist = null; chatSkinAutosize\(cs\); chatSkinControls\(p\); chatSkinSlashRefresh\(cs, p\);(?: chatSkinSuggestPaint\(p\);)?(?: chatSkinOneTap\(p\);)? \}\)/);
   assert.match(b, /input\.addEventListener\('blur', \(\) => chatSkinSlashClose\(cs\)\)/);
   assert.match(fnBody(skin, 'chatSkinSendNow'), /chatSkinSlashClose\(cs\)/);
   assert.match(fnBody(skin, 'chatSkinLayout'), /if \(!on \|\| cs\.promptKind\) chatSkinSlashClose\(cs\)/);
@@ -3749,7 +3749,7 @@ test('a prompt box at the top of a tall pane is still seen: the mic works, and a
      it. These screens copy what Claude Code 2.1.316 painted in a real pty; `dim` marks a greyed suggestion. */
   const grab = (head: string): string => skin.slice(skin.indexOf(head), skin.indexOf('\n', skin.indexOf(head)) + 1);
   const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name), skin.indexOf('\n}\n', skin.indexOf('function ' + name)) + 2);
-  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+  const api = new Function(grab('const chatSkinLookBack') + fn('chatSkinScreenText') + fn('chatSkinCaretAtStart') + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
     + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, screen: chatSkinScreenText };')();
   const paneOf = (rows: number, prompt: string, dim = false) => {
     const top = ['⏺ ok', '', '─'.repeat(60), '❯ ' + prompt, '─'.repeat(60), '  [Opus] aios | main', '  ⏵⏵ auto mode on'];
@@ -3787,7 +3787,7 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
   const grabLine = (src: string, head: string): string => src.slice(src.indexOf(head), src.indexOf('\n', src.indexOf(head)) + 1);
   const fn = (name: string): string => skin.slice(skin.indexOf('function ' + name + '('), skin.indexOf('\n}\n', skin.indexOf('function ' + name + '(')) + 2);
   const api = new Function(grabLine(app, 'const BUS_COMPOSE_STALE_MS') + grabLine(skin, 'const chatSkinLookBack') + fn('chatSkinCaretAtStart')
-    + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft') + fn('chatSkinSendNow')
+    + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft') + fn('chatSkinSendNow')
     + 'return { empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft, sendNow: chatSkinSendNow };')() as {
       empty: (p: unknown) => boolean; draft: (p: unknown) => string; sendNow: (id: string, p: unknown) => void;
     };
@@ -4312,7 +4312,7 @@ function loadSuggest(src: string): { suggestion: (p: unknown) => string } {
   const s = slice(src);
   const fn = (name: string): string => s.slice(s.indexOf('function ' + name + '('), s.indexOf('\n}\n', s.indexOf('function ' + name + '(')) + 2);
   const grab = (head: string): string => s.slice(s.indexOf(head), s.indexOf('\n', s.indexOf(head)) + 1);
-  return new Function(grab('const chatSkinLookBack') + fn('chatSkinPromptSuggestion') + 'return { suggestion: chatSkinPromptSuggestion };')();
+  return new Function(grab('const chatSkinLookBack') + fn('promptBoxAt') + fn('chatSkinPromptSuggestion') + 'return { suggestion: chatSkinPromptSuggestion };')();
 }
 
 test('the suggestion reader keeps only the greyed text, and nothing when anything is typed or no box is on screen', () => {
@@ -5081,7 +5081,7 @@ test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U t
   const api = new Function('window', 'setTimeout',
     line1('const BUS_COMPOSE_STALE_MS') + line1('const TERM_REPLY') + line1('const CARET_MOVE') + line1('const CARET_CLICK') + line1('const chatSkinLookBack')
     + line1('const VIM_MODE_LINE') + line1('const CARET_CLEAR_READ_MS')
-    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
+    + fn('noteOperatorKeys') + fn('noteVimMode') + fn('watchCaretClear') + fn('chatSkinCaretAtStart') + fn('promptBoxAt') + fn('promptBoxState') + fn('chatSkinPromptEmpty') + fn('chatSkinPromptDraft')
     + 'return { note: noteOperatorKeys, vim: noteVimMode, watch: watchCaretClear, empty: chatSkinPromptEmpty, draft: chatSkinPromptDraft };')(
     { glassShell: { busComposing: () => {} } }, (f: () => void, ms: number) => { assert.equal(ms, 300); timers.push(f); }) as {
       note: (p: object, d: string) => void; vim: (p: object) => void; watch: (p: object, d: string) => void;
@@ -5178,4 +5178,18 @@ test('#389: vim normal mode counts every key as a caret move; an Esc or Ctrl-U t
 
   /* The wiring: the mode is read before the key is noted, and the clear is watched after it, for every key the terminal sends. */
   assert.match(app, /term\.onData\(\(d\) => \{ noteVimMode\(p\); noteOperatorKeys\(p, d\); watchCaretClear\(p, d\); window\.glassShell\.ptyWrite\(id, d\); \}\);/);
+});
+
+test('#356: Plain draws both sides without a bubble, with a line in the chosen colour; Bubbles stays the default and untouched', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8'), css = fs.readFileSync('renderer/theme.css', 'utf8');
+  const fn = (n: string) => { const i = app.indexOf(`function ${n}(`); return app.slice(i, app.indexOf('\n}\n', i) + 3); };
+  const prefs = { family: '', size: 14, bubble: 'coral', style: 'bubbles' }, classes = new Set<string>(), props: Record<string, string> = {};
+  const root = { style: { setProperty: (k: string, v: string) => { props[k] = v; }, removeProperty: (k: string) => { delete props[k]; } }, classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); } } };
+  const read = new Function('chatPrefs', 'chatBubbleOf', 'cs', fn('chatReadPrefs') + fn('chatStyleSkin') + 'return (c) => { chatReadPrefs(c); chatStyleSkin(cs); };')(prefs, (id: string) => ({ id, bg: '#123456' }), { root }) as (c: object) => void;
+  for (const [saved, plain] of [[{}, false], [{ chatStyle: 'plain', chatBubble: 'blue' }, true], [{ chatStyle: 'nonsense' }, false], [{ chatStyle: 'plain' }, true], [{ chatStyle: 'bubbles' }, false]] as Array<[object, boolean]>) { read(saved); assert.equal(classes.has('plain'), plain, JSON.stringify(saved)); }
+  assert.equal(props['--chat-user-bg'], '#123456', 'the line takes the chosen colour');
+  assert.match(css, /\.chatskin\.plain \.who-user \.chat-bubble \{[^}]*border-left: 3px solid var\(--chat-user-bg\)/);
+  const rules = css.split('\n').filter((l) => l.includes('.chatskin.plain') && l.includes('{'));
+  assert.ok(rules.length >= 9 && rules.every((l) => /^\.chatskin\.plain /.test(l)), 'every rule of Plain is under its class, so Bubbles looks as before');
+  assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /chatStyle === 'plain' \? 'plain' : 'bubbles'/, 'anything else in the settings file is Bubbles');
 });

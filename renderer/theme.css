@@ -237,6 +237,8 @@ button.tpick:hover { border-color: var(--accent); }
 .tinput.dzwide { width: 100%; box-sizing: border-box; font-family: var(--font); }
 textarea.dzbody { width: 100%; box-sizing: border-box; font-family: var(--font); line-height: 1.55; resize: vertical; }
 .dzpick { display: block; margin-top: 10px; color: var(--ink); }   /* readable, not subtle-grey */
+.dznone { margin-top: 10px; }
+.dznone .vbtn { margin-top: 10px; }
 .dzgo { margin-top: 20px; }
 .dzgohint { font-size: 11.5px; color: var(--subtle); margin-top: 8px; line-height: 1.5; }
 /* A file a SESSION opened (contract 5): a read-only snapshot, and it says so where the operator looks first. */
@@ -618,6 +620,8 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .trow { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 2px; border-bottom: 1px solid var(--line); }
 .tlabel { font-size: 13.5px; }
 .thint { color: var(--subtle); font-size: 11.5px; margin-top: 3px; }
+.lidproblem:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink); margin-top: 6px; }
+.lidproblem > span { flex: 1 1 260px; }
 .tinput { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 11px; font-size: 12.5px;
           font-family: var(--mono); width: 210px; outline: none; transition: border-color .15s; }
 .tinput:focus { border-color: var(--accent); }
@@ -1150,9 +1154,24 @@ body.dragging #panes.dropok::after, body.dragging #tpanes.dropok::after {
    and the operator can drag it taller or shorter from the corner. A stale board dims its title, as an
    overdue Health job reads. */
 .boardwrap { height: 220px; min-height: 60px; max-height: 80vh; resize: vertical; overflow: hidden; border-radius: 8px; border: 1px solid var(--line); }
-.boardview { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+/* #470: a card follows the theme picked in the App, not the computer's: its page takes `prefers-color-scheme` from this frame's
+   color-scheme. `Canvas` is that scheme's own background, so light text never lands on white. Only cards: web tabs and file
+   previews are other frames. */
+.boardview { display: block; width: 100%; height: 100%; border: 0; color-scheme: dark; background: Canvas; }
+body.light .boardview { color-scheme: light; }
 .pboard .phrow { margin-bottom: 6px; }
 .pboard.pstale > .ptitle { color: var(--faint); }
+.avatarnote { padding: 4px 6px 0; font-size: 12px; line-height: 1.45; color: var(--subtle); }   /* #220 */
+.paddcard { order: 1; display: flex; align-items: center; justify-content: center; gap: 7px; flex: 0 0 auto; padding: 10px; background: none; color: var(--subtle);
+            border: 1px dashed var(--line); border-radius: 12px; font: inherit; font-size: 12.5px; cursor: pointer; }   /* #424: always last */
+.pagrow { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 7px; }   /* #221 */
+.pagrow:hover { background: var(--surface-2); }
+.pagwords { flex: 1; min-width: 0; }
+.pagtask { font-size: 12.5px; line-height: 1.35; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.pagwho { font: 10px var(--mono); color: var(--subtle); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pagrow .phfix:disabled, .pagall:disabled { color: var(--faint); cursor: default; }
+.pagall { width: 100%; margin-top: 8px; }
+.paddcard:hover { color: var(--ink); border-color: var(--accent); }
 
 /* State colour must beat .phdot's own default.
    `.st-warn` and `.phdot` are BOTH one class (0,1,0) and .phdot is declared ~630 lines later, so
@@ -2171,6 +2190,9 @@ body.light .zsplit .pane.termcard.panefocus { border-color: var(--accent); box-s
 @media (prefers-reduced-motion: reduce) { .chat-copied { transition: none; } }
 .chat-queue { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; padding: 0 2px 6px; }
 .chat-queue[hidden] { display: none; }
+.chat-onetap { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 2px 8px; }   /* #222: one plain question, two answers */
+.chat-onetap[hidden] { display: none; }
+.chat-onetap .vbtn { color: var(--ink); }
 .cq-item { max-width: min(86%, 600px); box-sizing: border-box; padding: 5px 12px 6px; border-radius: 14px; border: 1px dashed var(--line-strong);
            color: var(--subtle); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; font-size: .92em; }
 .cq-tag { display: block; font-size: .78em; letter-spacing: .02em; color: var(--faint); margin-bottom: 1px; }
@@ -2279,6 +2301,32 @@ body.light .zsplit .pane.termcard.panefocus { border-color: var(--accent); box-s
 .chat-note.err { --ce: var(--st-error); --ce-ink: var(--st-error-ink); align-self: stretch; text-align: left; white-space: normal; border-radius: 12px; padding: 10px 14px 11px;
                  font-size: .9em; color: var(--ink); background: color-mix(in srgb, var(--ce) 7%, var(--chat-out-bg)); border-color: color-mix(in srgb, var(--ce) 38%, transparent); }
 .chat-note.err.refusal { --ce: var(--st-warn); --ce-ink: var(--st-warn-ink); }
+/* Teams (#187): the hat card's look, with one row per member and one chip per session. */
+.chat-team .tm-name { color: var(--ink); font-size: 1.1em; }
+.chat-team .tm-charter { margin: 6px 0 9px; }
+.chat-team .tm-list { display: grid; gap: 8px; margin-bottom: 9px; }
+.chat-team .tm-member { display: flex; gap: 8px; }
+.chat-team .tm-words { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.chat-team .tm-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.chat-team .tm-dim { color: var(--subtle); font-size: .88em; }
+.chat-team .tm-kind { white-space: nowrap; color: var(--subtle); font-size: .78em; padding: 0 6px; border: 1px solid var(--chat-claude-line); border-radius: 999px; }
+.chat-team .tm-task { color: var(--subtle); font-size: .88em; }
+.chat-team .tm-task summary { cursor: pointer; }
+.chat-team .ch-acts:not(:has(button:not([hidden]))) { display: none; }
+.chat-team .tm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chat-team .tm-chips[hidden] { display: none; }
+.chat-team .tm-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--chat-claude-line); border-radius: 999px; background: none; color: var(--ink); font: inherit; font-size: .9em; cursor: pointer; }
+.chat-team .tm-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.chat-team .tm-dot.idle { background: var(--st-idle); }
+.chat-team .tm-dot.busy { background: var(--st-busy); }
+.chat-team .tm-dot.input { background: var(--st-input); }
+.chat-team .tm-dot.error { background: var(--st-error); }
+.tm-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 10px; }
+.tm-bar { display: inline-flex; gap: 3px; }
+.tm-bar i { width: 14px; height: 5px; border-radius: 3px; background: var(--chat-claude-line); }
+.tm-bar i.on { background: var(--st-ok); }
+.tm-report .ch-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: .82em; }
+.tm-report .tm-more { margin-top: 4px; white-space: pre-wrap; }
 /* Hats (#109), in the AIOS coral since 0.17.0 (an agent is an AIOS feature, as a command is): a suggested agent is a card under the reply; putting it on is a line in the column, and a chip in the bar. */
 .chat-hat { margin-top: 10px; padding: 10px 12px 11px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
             background: color-mix(in srgb, var(--accent) 5%, var(--chat-out-bg)); }
@@ -2525,6 +2573,18 @@ body.light .chatskin .cs-sticky { background: color-mix(in srgb, var(--chat-user
 /* "!" at the start runs a shell command: the card takes Claude Code's bash-mode pink, border and text */
 .cc-box.bang, .cc-box.bang:focus-within { border-color: var(--chat-bang); }
 .cc-box.bang .chat-input { color: var(--chat-bang-ink); }
+
+/* Settings › Message style: Plain (#356). A page instead of two bubbles: no fill and no tail on either side, one left edge, and a
+   line in the chosen colour beside each of your messages. The specificity of .chatskin.plain wins over the bubbles above. */
+.chatskin.plain .chat-row.who-user, .chatskin.plain .chat-queue { align-items: flex-start; }
+.chatskin.plain .who-user .chat-bubble, .chatskin.plain .who-claude .chat-bubble { max-width: 100%; padding: 0; background: none; border-radius: 0; }
+.chatskin.plain .who-user .chat-bubble::after, .chatskin.plain .who-claude .chat-bubble::after { content: none; }
+.chatskin.plain .who-user .chat-bubble { --chat-user-ink: var(--ink); padding-left: 14px; border-left: 3px solid var(--chat-user-bg); color: var(--ink); font-weight: 560; }
+.chatskin.plain .who-user.from-bus .chat-bubble { border-left: 3px dashed var(--chat-link); font-weight: 400; }   /* another session's message: the bus's own colour */
+.chatskin.plain .chat-from { justify-content: flex-start; margin-left: 0; }
+.chatskin.plain .cq-item { max-width: 100%; padding: 0 0 0 14px; border: 0; border-left: 3px dashed var(--line-strong); border-radius: 0; }
+.chatskin.plain .chat-row.who-user > .chat-acts { right: auto; left: 8px; }
+.chatskin.plain .cs-sticky.cs-sticky { --chat-user-ink: var(--ink); background: var(--surface); border-left: 3px solid var(--chat-user-bg); }   /* the pinned prompt, in either theme */
 
 /* Settings › Chat › Your message colour: one round swatch per hue, the chosen one ringed (0.15 round 3). */
 .chat-bubble-swatches { display: flex; flex-wrap: wrap; gap: 8px; }

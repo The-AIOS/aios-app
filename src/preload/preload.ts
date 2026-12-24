@@ -54,7 +54,7 @@ contextBridge.exposeInMainWorld('glassShell', {
     return ipcRenderer.invoke('fs:grantDropped', paths);
   },
   addFolderPath: (p: string): Promise<string | { refused: string; path: string } | null> => ipcRenderer.invoke('fs:addFolderPath', p),
-  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
+  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
   /* App self-update. `updater.ts` has emitted on `shell:updater` since it was written and
      NOTHING listened — its own comment called the renderer surface a "future" one. These
      three lines are that surface's whole cost. */
@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   paneSessions: (ids: string[]) => ipcRenderer.send('panes:sessions', ids),
   speakable: (sessionId: string): Promise<{ text: string; lang: string }> => ipcRenderer.invoke('session:speakable', sessionId),
   copyLastAnswer: (sessionId: string): Promise<number> => ipcRenderer.invoke('session:copyLastAnswer', sessionId),
+  sessionHolder: (cmd: string): Promise<{ name: string; pid: number; inApp: boolean; pane?: number; attach?: string } | null> => ipcRenderer.invoke('session:holder', cmd),
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
@@ -119,6 +120,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   hatAgent: (name: string): Promise<{ name: string; desc: string; group: string } | null> => ipcRenderer.invoke('hat:agent', name),
   /** Every agent a hat line may name, by the same rule (#109). */
   hatAgents: (): Promise<Array<{ name: string; desc: string; group: string }>> => ipcRenderer.invoke('hat:agents'),
+  /** What a team's plan says now, and the launch of the plan with this hash, on the operator's click only (#187). */
+  teamCheck: (team: string): Promise<unknown> => ipcRenderer.invoke('team:check', team),
+  teamLaunch: (team: string, hash: string): Promise<unknown> => ipcRenderer.invoke('team:launch', team, hash),
   askSend: (dest: { kind: string; name: string }, text: string) => ipcRenderer.invoke('ask:send', dest, text),
   // vault-scoped fs for explorer + viewers
   fsList: (rel: string): Promise<{ name: string; dir: boolean; path: string; mtime: number }[]> => ipcRenderer.invoke('fs:list', rel),
@@ -197,6 +201,10 @@ contextBridge.exposeInMainWorld('glassShell', {
   routineHealth: (): Promise<Array<{ name: string; status: string; state?: string; detail?: string; writtenAt?: number; validUntil?: number; why?: string }>> => ipcRenderer.invoke('health:routines'),
   // #91 — sidebar boards (~/.aios/boards/<name>/index.html), rendered through the aios-board: protocol
   listBoards: (): Promise<Array<{ name: string; title: string; url: string; mtimeMs: number; validForS: number; status: 'fresh' | 'stale'; configError?: string }>> => ipcRenderer.invoke('boards:list'),
+  // #424 — whether the framework has /aios:card
+  canAddCard: (): Promise<boolean> => ipcRenderer.invoke('boards:canAdd'),
+  // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
+  avatarInvite: (): Promise<string> => ipcRenderer.invoke('boards:avatarInvite'),
   // Connectors card: list / connect / disconnect / add one the framework does not bundle
   connectorsList: (): Promise<{ rows: ConnRow[]; foreign: { id: string }[]; other: { id: string; custom: boolean; tracked: boolean }[] }> => ipcRenderer.invoke('connectors:list'),
   connectorsConnect: (id: string, answers?: Record<string, string>): Promise<ConnResult> => ipcRenderer.invoke('connectors:connect', id, answers),
@@ -213,7 +221,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   starterPacks: (): Promise<{ id: string; tasks: string[]; agents: string[] }[]> => ipcRenderer.invoke('starter:packs'),
   starterApply: (id: string): Promise<{ id: string; tasks: number; agents: string[] } | null> => ipcRenderer.invoke('starter:apply', id),
   // Agent/Skill Designer: compose file + registry entry for live preview + save
-  designerCatalog: (kind: string): Promise<{ name: string; description: string; group: string; path: string; custom: boolean }[]> => ipcRenderer.invoke('designer:catalog', kind),
+  designerCatalog: (kind: string): Promise<{ found: boolean; list: { name: string; description: string; group: string; path: string; custom: boolean }[] }> => ipcRenderer.invoke('designer:catalog', kind),
   taskHandoff: (prompt: string, name?: string): Promise<string | { error: string }> => ipcRenderer.invoke('task:handoff', { prompt, name }),
   askName: (intent: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:name', intent, panes),
   askUnique: (name: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:unique', name, panes),

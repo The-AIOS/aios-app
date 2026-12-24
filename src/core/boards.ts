@@ -205,3 +205,14 @@ export function boardNavigationAllowed(fromUrl: string, toUrl: string, ctx?: Boa
   const p = pathOf(toUrl);
   return hostOf(fromUrl) === hostOf(toUrl) && (p === '/index.html' || p === '/');
 }
+
+/**
+ * #220: the avatar's placeholder. The avatar is a board named after this computer's primary session, made by the
+ * framework's /avatar. Until there is one, the sidebar offers to make it, unless the framework has no such skill or
+ * the person removed their avatar on this computer (`~/.aios/avatar.json` says `"on": false`).
+ */
+export function avatarInviteShows(at: { primary: string; hasCard: boolean; hasSkill: boolean; choice?: string }): boolean {
+  if (!isBoardName(at.primary) || at.hasCard || !at.hasSkill) return false;
+  try { return (JSON.parse(at.choice ?? '') as { on?: unknown } | null)?.on !== false; }
+  catch { return true; }   // missing or unreadable: nobody has chosen yet
+}

@@ -43,6 +43,7 @@ import { isWritten, isPersonalized, missingEvidence, hasPlaceholders, type Perso
 import personaPersonal from './personas/personal-family.json';
 import personaFounder from './personas/founder-operator.json';
 import { FOLDER_SORT_KEY, MASTER_SORT_KEY, normalizeSortMode, setFolderSort, type FolderSortMap, type SortMode } from '../core/sort';
+import { catalogPlace } from '../core/designer';
 import { t, setLocale, normalizeLocale, normalizeLocalePref, type Locale, type LocalePref } from '../i18n';
 import { claudeLanguageChoice, claudeLanguageSuggestion } from '@the-aios/surface-core/claudeLanguage';
 
@@ -1155,7 +1156,7 @@ export function recentReports(limit = 5): ReportFile[] {
 // Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
 // rule by its shared cases file (see parseAgentSection); Glass still carries the older text
 // until the parser moves into the surfaces' shared package. Both the bubble
-// (countAgentSuggestions) and the picker (listAgentSuggestions) derive from this
+// and the picker (both listAgentSuggestions) derive from this
 // ONE parser, so they can no longer disagree, and both inherit the two guards the
 // desktop was missing: the list-item guard (a routed task is always a `- `/`* `
 // line — so the section's prose count-header/footer no longer over-count just for
@@ -1300,9 +1301,16 @@ export function stampAgentLine(md: string, raw: string): string | null {
   return null;
 }
 
-/** Stamp a dispatched suggestion in the latest daily note. False when its line is not open there. */
+/** Today's note, or undefined. The badge, the picker, the card (#221) and the stamp all read this one: an older note's tasks are
+ *  not today's, and with no note for today there is nothing to hand out. */
+function todaysNote(): string | undefined {
+  const n = latestDailyNote();
+  return n && path.basename(n) === `${todayLocalIso()}.md` ? n : undefined;
+}
+
+/** Stamp a dispatched suggestion in today's note. False when its line is not open there. */
 export function stampAgentSuggestion(raw: string): boolean {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return false;
   try {
     const next = stampAgentLine(fs.readFileSync(note, 'utf8'), String(raw ?? ''));
@@ -1310,14 +1318,6 @@ export function stampAgentSuggestion(raw: string): boolean {
     fs.writeFileSync(note, next);
     return true;
   } catch { return false; }
-}
-
-export function countAgentSuggestions(): number {
-  const note = latestDailyNote();
-  if (!note) return 0;
-  let md = '';
-  try { md = fs.readFileSync(note, 'utf8'); } catch { return 0; }
-  return parseAgentSection(md).length;
 }
 
 // ── glass state (.glass/state.json — the App-owned glass-UI namespace) ──────
@@ -1798,7 +1798,7 @@ export function normalizeClaudeView(raw: { claudeView?: unknown; chatViewDefault
   return fresh ? 'chat' : 'terminal';
 }
 
-export interface ShellSettings { claudeCmd: string; showHints: boolean; showNudges: boolean; showMemory: boolean; theme: string; termFontSize: number; chatFontFamily: string; chatFontSize: number; claudeView: ClaudeView; appFontSize: number; hiddenCards: string[]; showHidden: boolean; fileIcons: boolean; autoReveal: boolean; openExports: ExportOpenMode; showWeekNumbers: boolean; killBehavior: 'ask' | 'kill' | 'capture'; terminalMode: 'auto' | 'ask'; caffeinate: CaffeinateMode; lidAwake: LidMode; lidAsked: boolean; openNotesIn: 'rendered' | 'source'; tabSizing: 'scroll' | 'shrink'; ignorePaths: string[]; locale: LocalePref; attention: NotifyLevel; busFocus: 'stay' | 'follow'; menuBar: boolean; quickBarShortcut: string; chatBubble: string; }
+export interface ShellSettings { claudeCmd: string; showHints: boolean; showNudges: boolean; showMemory: boolean; theme: string; termFontSize: number; chatFontFamily: string; chatFontSize: number; chatStyle: 'bubbles' | 'plain'; oneTapAnswers: boolean; claudeView: ClaudeView; appFontSize: number; hiddenCards: string[]; showHidden: boolean; fileIcons: boolean; autoReveal: boolean; openExports: ExportOpenMode; showWeekNumbers: boolean; killBehavior: 'ask' | 'kill' | 'capture'; terminalMode: 'auto' | 'ask'; caffeinate: CaffeinateMode; lidAwake: LidMode; lidAsked: boolean; openNotesIn: 'rendered' | 'source'; tabSizing: 'scroll' | 'shrink'; ignorePaths: string[]; locale: LocalePref; attention: NotifyLevel; busFocus: 'stay' | 'follow'; menuBar: boolean; quickBarShortcut: string; chatBubble: string; }
 
 /** Operator-defined names/globs the explorer hides AND git status ignores
  *  (no pending-commit bubble) — the desktop analog of VS Code's `files.exclude`
@@ -1838,6 +1838,8 @@ export function shellSettings(): ShellSettings {
     chatFontSize: Math.min(28, Math.max(10, Number(raw.chatFontSize) || 14)),
     /* The operator's chat message colour: a palette id the renderer knows, 'coral' when unset or unknown. */
     chatBubble: typeof (raw as { chatBubble?: unknown }).chatBubble === 'string' && /^[a-z]{3,12}$/.test((raw as { chatBubble: string }).chatBubble) ? (raw as { chatBubble: string }).chatBubble : 'coral',
+    chatStyle: (raw as { chatStyle?: unknown }).chatStyle === 'plain' ? 'plain' : 'bubbles',   // #356
+    oneTapAnswers: (raw as { oneTapAnswers?: unknown }).oneTapAnswers !== false,   // #222: on unless switched off
     claudeView: normalizeClaudeView(raw, fresh),
     // interface scale, in the same "font size" language as the terminal's — 13 is 100%.
     // Applied as a real zoom factor (crisp text) rather than restyling every rule.
@@ -3503,7 +3505,6 @@ export function outputStyleOptions(): string[] {
 export interface ClaudeConfig {
   account: string; model: string; mode: string; remoteControl: boolean; autoUpdates: boolean;
   effort: string;            // effortLevel ('' = Claude's default for the model)
-  advisor: string;           // advisorModel ('' = no advisor)
   // Claude-owned toggles surfaced in Settings (see src/core/claudeConfig.ts for the stores)
   outputStyle: string; reduceMotion: boolean; switchModelsOnFlag: boolean;
   claudeInChrome: boolean; copyOnSelect: boolean; diffPanel: boolean;
@@ -3538,7 +3539,6 @@ export function claudeConfig(): ClaudeConfig {
     // every one of these reads through the registry, so the row and the file agree
     model: str('model'),
     effort: str('effort'),
-    advisor: str('advisor'),
     mode: str('mode'),
     remoteControl: bool('remoteControl'),
     outputStyle: str('outputStyle'),
@@ -4476,14 +4476,14 @@ export function removeFrequentTask(id: string): FreqTaskLite[] {
 export interface AgentSuggestion { task: string; agent?: string; command?: string; url?: string; raw: string; }
 
 export function listAgentSuggestions(): AgentSuggestion[] {
-  const note = latestDailyNote();
+  const note = todaysNote();
   if (!note) return [];
   let md = '';
   try { md = fs.readFileSync(note, 'utf8'); } catch { return []; }
-  // Same parser as the badge count — they cannot disagree. Map the Glass-shaped
+  // The badge, the picker and the card all read this list — they cannot disagree. Map the Glass-shaped
   // suggestion to the renderer's contract (single agent + url alias).
   return parseAgentSection(md).map((s) => ({
-    task: s.task.slice(0, 120),
+    task: s.task,   // whole: it is what the session is told
     agent: s.agents[0],
     command: s.command,
     url: s.arg,
@@ -4549,6 +4549,8 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
 // ── Agent/Skill Designer (compose in src/core/designer.ts — this is the fs glue) ──
 
 export interface DesignerEntry { name: string; description: string; group: string; path: string; custom: boolean; }
+/** `found`: there is an AIOS folder. An empty list without it means something else than an empty list with it (#422). */
+export interface DesignerCatalog { found: boolean; list: DesignerEntry[]; }
 
 /**
  * Read one of the operator's own units back into the Designer's fields, so "update mine"
@@ -4589,16 +4591,19 @@ export function designerRead(relPath: string): { description: string; body: stri
  * (bundled) or UPDATE (their own, under `custom/`). The app reads; `aios-builder` writes.
  * Paths come back relative to the framework root — that's what the brief quotes.
  */
-export function designerCatalog(kind: string): DesignerEntry[] {
+export function designerCatalog(kind: string): DesignerCatalog {
   const root = frameworkRoot();
-  if (!root) return [];
-  const rel = (abs: string) => (abs.startsWith(root) ? abs.slice(root.length).replace(/^\/+/, '') : abs);
-  const isCustom = (p: string) => /(^|\/)custom(\/|$)/.test(p);
+  if (!root || !fs.existsSync(path.join(root, 'CLAUDE.md'))) return { found: false, list: [] };   // readiness()'s marker, read fresh
+  return { found: true, list: designerEntries(root, kind) };
+}
+
+function designerEntries(root: string, kind: string): DesignerEntry[] {
+  const place = (abs: string) => catalogPlace(root, abs, path.sep);
   if (kind === 'agent') {
-    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, path: rel(a.filePath), custom: isCustom(rel(a.filePath)) }));
+    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, ...place(a.filePath) }));
   }
   if (kind === 'skill') {
-    return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, path: rel(s.filePath), custom: isCustom(rel(s.filePath)) }));
+    return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, ...place(s.filePath) }));
   }
   if (kind === 'command') {
     // A command is a file INSIDE a plugin (`<plugin>/commands/<name>.md`) — so list the
@@ -4614,7 +4619,7 @@ export function designerCatalog(kind: string): DesignerEntry[] {
         const p = path.join(pluginRel, 'commands', f);
         let description = '';
         try { description = String(parseFrontmatter(fs.readFileSync(path.join(root, p), 'utf8')).description || ''); } catch { /* fine */ }
-        out.push({ name: `${handle}:${slug}`, description, group: custom ? 'custom' : handle, path: p, custom });
+        out.push({ name: `${handle}:${slug}`, description, group: custom ? 'custom' : handle, path: place(path.join(root, p)).path, custom });
       }
     };
     for (const [dir, custom] of [['plugins', false], [path.join('plugins', 'custom'), true]] as const) {
