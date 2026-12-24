@@ -4742,9 +4742,25 @@ function makeTab(id, name, iconName) {
     if (dragTab.group) tgMoveGroup(dragTab.zone, dragTab.group, id, (ev.clientX - r.left) > r.width / 2);   // a pill was dragged: the whole group moves
     else moveTab(dragTab.zone, dragTab.id, id, (ev.clientX - r.left) > r.width / 2);
     clearDropHint();
+    const moved = dragTab;
     dragTab = null;
+    focusAfterTabDrop(moved);
   });
   return tab;
+}
+
+/* A DROPPED TAB COMES TO THE FRONT, as in a browser. A tab is a button, so pressing it to drag takes the
+   keyboard out of the terminal; a drag never ends in a click, and the click is the only thing that
+   activates a tab and puts the caret back. Without this the keyboard stayed on the dragged button, or on
+   nothing once the strip was repainted, and typing reached no session.
+   Two cases keep what was in front and only get the keyboard back: a group pill (it names no single tab),
+   and a restored placeholder, which resumes its session when activated — moving it must not do that. */
+function focusAfterTabDrop(d) {
+  if (!d) return;
+  const dp = d.group ? null : panes.get(d.id);
+  const target = dp && dp.kind !== 'restore' ? d.id : active[d.zone];
+  const tp = target === null || target === undefined ? null : panes.get(target);
+  if (tp && tp.kind !== 'restore') setActive(target);
 }
 
 let dragTab = null;

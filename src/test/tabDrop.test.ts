@@ -24,3 +24,22 @@ test('holding a FILE over a tab switches to it; a tab or card reorder never does
   assert.equal(isFileDrag(ev(['application/x-aios-card'])), false, 'a panel card being reordered');
   assert.equal(isFileDrag(ev(['text/plain'])), false, 'plain text is not a file');
 });
+
+test('a tab dropped on the strip comes to the front and takes the keyboard; a pill or a restored placeholder does not', () => {
+  const drop = /tab\.addEventListener\('drop', \(ev\) => \{[\s\S]*?\n  \}\);/.exec(app);
+  assert.ok(drop, 'the tab drop handler was not found');
+  assert.match(drop![0], /const moved = dragTab;\n    dragTab = null;\n    focusAfterTabDrop\(moved\);/, 'the drop ends by handing the dragged tab to focusAfterTabDrop, after the drag state is cleared');
+  const fn = /function focusAfterTabDrop\(d\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(fn, 'focusAfterTabDrop was not found');
+  const run = (d: unknown, panes: Map<number, { kind: string }>, active: Record<string, number | null>): number[] => {
+    const hit: number[] = [];
+    new Function('panes', 'active', 'setActive', `${fn![0]}; return focusAfterTabDrop;`)(panes, active, (id: number) => hit.push(id))(d);
+    return hit;
+  };
+  const panes = new Map([[1, { kind: 'term' }], [2, { kind: 'term' }], [3, { kind: 'restore' }]]);
+  assert.deepEqual(run({ id: 2, zone: 'main' }, panes, { main: 1 }), [2], 'the dragged tab is activated');
+  assert.deepEqual(run({ id: 3, zone: 'main' }, panes, { main: 1 }), [1], 'a restored placeholder is not resumed by a move: the tab in front gets the keyboard back');
+  assert.deepEqual(run({ id: 2, zone: 'main', group: 'g1' }, panes, { main: 1 }), [1], 'a dragged group pill keeps the tab in front');
+  assert.deepEqual(run({ id: 9, zone: 'main' }, panes, { main: null }), [], 'a tab that closed mid-drag, with nothing in front, activates nothing');
+  assert.deepEqual(run(null, panes, { main: 1 }), [], 'no drag state, nothing happens');
+});
