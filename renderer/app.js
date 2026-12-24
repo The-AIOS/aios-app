@@ -1094,7 +1094,13 @@ setInterval(refreshSalutes, 60 * 1000);
    cover a window that is VISIBLE but unfocused, which is most of the time this app is open.
    The class is the whole mechanism; `animation-play-state: paused` in the stylesheet does the
    rest, and it covers animations we did not write. */
-const markFocus = () => document.body.classList.toggle('unfocused', !document.hasFocus());
+const markFocus = () => {
+  const away = !document.hasFocus();
+  document.body.classList.toggle('unfocused', away);
+  /* An entrance starts invisible, so one paused here would leave its row an empty box until the window is in front again
+     (#280). It is cut short instead: the row is simply there. */
+  if (away) for (const n of document.querySelectorAll('.is-new')) n.classList.remove('is-new');
+};
 window.addEventListener('focus', markFocus);
 window.addEventListener('blur', markFocus);
 document.addEventListener('visibilitychange', markFocus);
@@ -2034,7 +2040,9 @@ function feedMark(node, coll, key) {
   if (FEED.seen.has(k)) return;
   FEED.seen.add(k);
   if (!FEED.primed.has(coll)) return;
-  node.classList.remove('is-new'); void node.offsetWidth; // retrigger on reused nodes (nudge)
+  node.classList.remove('is-new');
+  if (document.hidden || document.body.classList.contains('unfocused')) return;   // nobody is looking and the entrance could not run: just there (#280)
+  void node.offsetWidth; // retrigger on reused nodes (nudge)
   node.classList.add('is-new');
 }
 function feedPrime(...colls) { for (const c of colls) FEED.primed.add(c); }
