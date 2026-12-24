@@ -2308,6 +2308,7 @@ function pgroupRunner(box) {
 function renderPulseRunning(m) {
   if (m && Array.isArray(m.running)) {
     pulse.lastRunning = m;
+    chatSkinTeamTick();
     /* A session ENDS when the registry says so — not when a title looks unfamiliar. This is
        the positive evidence the title listener cannot give: a pane that once carried a
        confirmed session name, whose name is no longer live, is a shell now. Ctrl+C twice
@@ -12801,6 +12802,7 @@ function chatSkinBusLabel(rec, text, ts) {
     tag.replaceChildren(csIcon('inbox', 11), el('span', '', r.from ? t('chat.bus.from', { name: r.from }) : t('chat.bus.anon')));
     const who = rec.node.querySelector('.chat-who');
     if (who) who.textContent = r.from ? t('chat.bus.from', { name: r.from }) : t('chat.bus.anon');
+    chatSkinTeamReport(rec, r.from);
   }).catch(() => { /* no label */ });
 }
 /* Commands whose output is a terminal panel, not a message (0.14.0 round): the chat types /tasks itself to open the Background
@@ -12931,6 +12933,7 @@ function chatSkinHatDraw(rec, cs) {
 function chatSkinHatRedraw(cs) {
   for (const rec of cs.items.values()) if (rec.role === 'assistant' && rec.text && chatHatLines(rec.text).rest !== rec.text.trim()) {
     if (!chatSkinHatDraw(rec, cs)) { chatRender(rec.body, rec.text); chatLinkPaths(rec.body, cs); }
+    if (chatSkinTeamDraw(rec, cs)) chatSkinTeamSoon(cs);
   }
   for (const rec of cs.items.values()) if (rec.hatWorn) { const av = rec.body.querySelector('.ch-av'); if (av) av.replaceWith(chatHatAvatar(rec.hatWorn)); }   // its colour, now known
   if (cs.hat) { cs.hat = ''; }   // the chip is drawn again with its colour
@@ -13139,6 +13142,308 @@ function chatSkinHatChip(cs, name) {
   seg.title = cs.hat ? t('chat.hat.chip', { name: cs.hat }) : '';
   chatSkinFitSoon(cs.bar);   // the chip takes room: a narrow bar gives up its name first, keeping the initial
 }
+/* TEAMS (#187). The framework's team-composer skill writes one fixed line per moment in a team's life, never translated, and a
+   member's report opens with fixed words (The-AIOS/aios#333, skills/aios/team-composer/SKILL.md § The fixed lines). Each one is
+   drawn as a card. A line only shows, it never acts: the plan is read from the note by the framework's own script, and only the
+   operator's click on Launch launches, with the hash of the plan on the card, which the script compares again before it writes. */
+const CHAT_TEAM_NAMES = '([a-z0-9][a-z0-9-]*(?:, [a-z0-9][a-z0-9-]*)*)';
+const CHAT_TEAM_PROPOSED = /^Proposed team: ([^·]+) · ([0-9]+) members · plan ([0-9a-f]{12})\.$/;
+const CHAT_TEAM_LAUNCHING = new RegExp('^Launching team: ([^·]+) · ' + CHAT_TEAM_NAMES + '\\.$');
+const CHAT_TEAM_STATUS = new RegExp('^Team status: ([0-9]+)/([0-9]+) reported; waiting for: (none|' + CHAT_TEAM_NAMES.slice(1, -1) + ')\\.$');
+const CHAT_TEAM_CLOSING = new RegExp('^Closing crew: ([^·]+) · ' + CHAT_TEAM_NAMES + '\\.$');
+const CHAT_TEAM_REPORT = /^Team report from ([a-z0-9][a-z0-9-]*): (\S.*?)\.(?: (.*))?$/;
+/** The team lines in a reply (Claude's own text only), in order, and the reply without the ones `draws` takes. Pure. */
+function chatTeamLines(text, draws) {
+  const items = [], keep = [];
+  let fence = false;
+  for (const line of String(text || '').split('\n')) {
+    const whole = line.replace(/\r$/, '');
+    if (/^\s*(```|~~~)/.test(whole)) fence = !fence;
+    let m = null, it = null;
+    if (!fence) {   // a line inside a code block is quoted, never the line itself
+      if ((m = CHAT_TEAM_PROPOSED.exec(whole))) it = { kind: 'proposed', team: m[1], count: Number(m[2]), plan: m[3] };
+      else if ((m = CHAT_TEAM_LAUNCHING.exec(whole))) it = { kind: 'launching', team: m[1], sessions: m[2].split(', ') };
+      else if ((m = CHAT_TEAM_CLOSING.exec(whole))) it = { kind: 'closing', team: m[1], sessions: m[2].split(', ') };
+      else if ((m = CHAT_TEAM_STATUS.exec(whole)) && Number(m[1]) <= Number(m[2]) && Number(m[2]) <= 40) it = { kind: 'status', done: Number(m[1]), of: Number(m[2]), waiting: m[3] === 'none' ? [] : m[3].split(', ') };
+    }
+    if (it && (!draws || draws(it))) items.push(it); else keep.push(line);
+  }
+  return { items, rest: keep.join('\n').trim() };
+}
+/** A member's report, from a whole message, or null. Pure. */
+function chatTeamReport(text) {
+  const m = CHAT_TEAM_REPORT.exec(String(text || '').trim());
+  return m ? { from: m[1], result: m[2] + '.', more: (m[3] || '').trim() } : null;
+}
+/* WHICH PROPOSAL MAY STILL BE LAUNCHED, decided from the column top to bottom, as the hats are. rows, in column order, are
+   { kind: 'user' } | { kind: 'reply', items, at }. Any message after a proposal answers it (the session may be launching it on a
+   typed yes), a later proposal replaces it, and a "Launching team" line for that team says it was launched. One written before
+   this run of the session started is history. `started` is when it started, 0 when that isn't known: then nothing is launched
+   from a card. Pure: returns, per row, the state of each of its proposals. */
+function chatTeamPlan(rows, started) {
+  const all = [];   // every proposal so far, in order
+  let open = null;
+  for (const [row, r] of rows.entries()) {
+    if (r.kind === 'user') { if (open) open.state = 'answered'; open = null; continue; }
+    for (const it of r.items) {
+      if (it.kind === 'proposed') { if (open) open.state = 'replaced'; open = { row, team: it.team, state: started && r.at >= started ? 'open' : 'history' }; all.push(open); }
+      else if (it.kind === 'launching') { for (const p of all) if (p.team === it.team) p.state = 'launched'; if (open && open.team === it.team) open = null; }
+    }
+  }
+  return rows.map((_, row) => all.filter((p) => p.row === row).map((p) => p.state));
+}
+/* What the script last said about each team's note: undefined until asked, null when it has no answer (an older framework, no
+   such note), and then the line stays text. Asked again while a card that could launch is on screen: an unchanged note costs
+   one stat in main. */
+const chatTeamSeen = new Map();
+function chatTeamAsk(team) {
+  const gs = window.glassShell;
+  if (typeof gs.teamCheck !== 'function') return;
+  const was = chatTeamSeen.get(team);
+  if (was && was.asking) return;
+  chatTeamSeen.set(team, { ...(was || {}), asking: true });
+  Promise.resolve(gs.teamCheck(team)).catch(() => null).then((plan) => {
+    const same = was && 'plan' in was && JSON.stringify(was.plan) === JSON.stringify(plan);
+    chatTeamSeen.set(team, { plan: plan || null, at: Date.now() });
+    if (!same) for (const p of panes.values()) if (p.chatSkin) chatSkinTeamRedraw(p.chatSkin, team);
+  });
+}
+const chatTeamPlanOf = (team) => (chatTeamSeen.get(team) || {}).plan;
+/* A line is drawn when it can be: a proposal needs the script's answer, the others say everything themselves. */
+const chatTeamDraws = (it) => it.kind !== 'proposed' || !!chatTeamPlanOf(it.team);
+function chatSkinTeamDraw(rec, cs) {
+  for (const n of rec.teamEls || []) n.remove();
+  const had = !!rec.team;
+  rec.teamEls = []; rec.team = null;
+  const all = chatTeamLines(rec.text || '');
+  if (!all.items.length) return had;
+  for (const it of all.items) if (it.kind === 'proposed' && chatTeamPlanOf(it.team) === undefined) chatTeamAsk(it.team);
+  const tl = chatTeamLines(rec.text || '', chatTeamDraws);
+  chatRender(rec.body, rec.hat ? chatHatLines(tl.rest).rest : tl.rest); chatLinkPaths(rec.body, cs);
+  if (!tl.items.length) return had;
+  rec.team = tl.items; cs.hasTeam = true;
+  let after = rec.hatCard || rec.body;
+  for (const it of tl.items) {
+    const node = it.kind === 'proposed' ? chatTeamProposalEl(it, rec, cs) : it.kind === 'status' ? chatTeamStatusEl(it) : chatTeamSessionsEl(it);
+    after.after(node); after = node; rec.teamEls.push(node);
+  }
+  return true;
+}
+/* The script answered about this team, or the note changed: draw the replies that propose it again. */
+function chatSkinTeamRedraw(cs, team) {
+  if (!cs.items) return;
+  let any = false;
+  for (const rec of cs.items.values()) if (rec.role === 'assistant' && chatTeamLines(rec.text || '').items.some((it) => it.kind === 'proposed' && it.team === team)) any = chatSkinTeamDraw(rec, cs) || any;
+  if (any) chatSkinTeamSoon(cs);
+}
+function chatSkinTeamSoon(cs) {
+  if (cs.teamQ) return;
+  cs.teamQ = true;
+  Promise.resolve().then(() => { cs.teamQ = false; chatSkinTeamRecompute(cs); });   // after the batch that called it, as the hats
+}
+function chatTeamStarted(cs) {
+  const p = panes.get(chatSkinPaneIdOf(cs));
+  const a = p && p.sessionId && ((pulse.lastRunning || {}).running || []).find((x) => x.id === p.sessionId);
+  return (a && a.startedAt) || 0;
+}
+function chatSkinTeamRecompute(cs) {
+  if (!cs.log || !cs.items) return;
+  const byNode = new Map(), recs = [], rows = [];
+  for (const rec of cs.items.values()) byNode.set(rec.node, rec);
+  for (const node of cs.log.querySelectorAll('.chat-row')) {
+    const rec = byNode.get(node);
+    if (!rec) continue;
+    if (rec.role === 'user' && !node.hidden) { recs.push(rec); rows.push({ kind: 'user' }); }
+    else if (rec.role === 'assistant' && rec.team) { recs.push(rec); rows.push({ kind: 'reply', items: rec.team, at: rec.at || 0 }); }
+  }
+  cs.teamOpen = [];
+  chatTeamPlan(rows, chatTeamStarted(cs)).forEach((states, i) => {
+    const cards = states.length ? recs[i].teamEls.filter((n) => n.dataset.plan) : [];
+    states.forEach((state, n) => {
+      chatTeamCardState(cards[n], cs, state);
+      if (state === 'open') cs.teamOpen.push(cards[n].dataset.team);
+    });
+  });
+  chatTeamLive(cs);
+}
+function chatTeamHead(key, team) {
+  const head = el('div', 'ch-head');
+  head.append(csIcon('users', 14), el('span', 'ch-k', t(key)), el('strong', 'tm-name', team));
+  return head;
+}
+/* The proposal: the charter, then each member with what it owns and the exact task it is sent, from the script's answer. */
+function chatTeamProposalEl(it, rec, cs) {
+  const plan = chatTeamPlanOf(it.team), same = plan.plan === it.plan;
+  const card = el('div', 'chat-hat chat-team');
+  card.dataset.team = it.team; card.dataset.plan = it.plan; card.dataset.uuid = (rec.uuid || '') + ' ' + it.plan;
+  card.append(chatTeamHead('chat.team.proposed', it.team));
+  if (same) {
+    card.append(el('div', 'tm-charter', plan.charter));
+    const list = el('div', 'tm-list');
+    for (const m of plan.members) {
+      const row = el('div', 'tm-member'), words = el('div', 'tm-words'), top = el('div', 'tm-top');
+      top.append(el('strong', '', m.session), el('span', 'tm-dim', `${m.agent} · ${m.tier}`), el('span', 'tm-kind', t('chat.team.' + m.kind)));
+      words.append(top);
+      if (m.owns) words.append(el('div', 'tm-dim', t('chat.team.owns', { what: m.owns })));
+      const task = el('details', 'tm-task');
+      task.append(el('summary', '', t('chat.team.task')), el('div', '', m.task));
+      words.append(task);
+      row.append(chatHatAvatar(m.agent), words);
+      list.append(row);
+    }
+    card.append(list);
+    for (const w of plan.warnings) card.append(el('div', 'tm-dim', w));
+  }
+  const done = el('div', 'ch-done'), acts = el('div', 'ch-acts'), host = el('div', 'tm-chips');
+  const button = (key, run) => { const b = el('button', 'vbtn', t('chat.team.' + key)); b.type = 'button'; b.dataset.act = key; b.addEventListener('click', run); acts.append(b); };
+  button('launch', () => void chatTeamLaunchClick(cs, card));
+  button('edit', () => void openViewer(plan.note));
+  button('notNow', async () => { if (card.dataset.state === 'open' && await chatTeamCanSay(cs) && card.dataset.state === 'open') { card.dataset.state = 'answered'; void chatTeamTell(cs, t('chat.team.notNow')); } });
+  host.hidden = true;
+  card.append(done, acts, host);
+  return card;
+}
+/* A card's look for a state. Launch is there only while the card is open AND the note still gives the hash the card shows. */
+function chatTeamCardState(card, cs, state) {
+  const sent = cs.teamLaunches && cs.teamLaunches.get(card.dataset.uuid);
+  if (sent && state !== 'launched') state = sent.sessions ? 'launched' : 'launching';
+  const plan = chatTeamPlanOf(card.dataset.team);
+  if (state === 'open' && !(plan && plan.plan === card.dataset.plan)) state = 'changed';
+  card.dataset.state = state;
+  card.classList.toggle('answered', state !== 'open' && state !== 'changed');
+  for (const b of card.querySelectorAll('.ch-acts button')) {
+    if (b.dataset.act === 'launch') { b.hidden = state !== 'open' && state !== 'launching'; b.disabled = state !== 'open'; }
+    else b.hidden = !['open', 'changed'].includes(state);
+  }
+  const done = card.querySelector('.ch-done');
+  done.textContent = state === 'open' ? '' : state === 'changed' && plan && plan.refused.length ? t('chat.team.changed') + ' ' + plan.refused.join(' ') : t('chat.team.' + state);
+  done.hidden = !done.textContent;
+  if (sent && sent.sessions) { const host = card.querySelector('.tm-chips'); if (!host.dataset.sessions) chatTeamChips(host, sent.sessions, 'launching'); host.hidden = false; }
+}
+/* What a click says to the session is typed for the operator. It goes straight to Claude Code's prompt, never through the message
+   box, so words being written there stay. While it can't go (chatTeamHeld) it is kept, and every pulse tries again. */
+/** What is in the way of typing into this session now, or '': what chatSkinSendNow looks at. The chat's reading of the dialogs
+ *  counts in chat view only, the one view it is kept up to date in. */
+function chatTeamHeld(p) {
+  const cs = p.chatSkin;
+  if ((p.view === 'chat' && (cs.promptKind || cs.lostPrompt)) || chatSkinPanelOpen(p)) return 'panel';
+  return cs.recording || chatSkinFooterFocus(p) || (!chatSkinPromptEmpty(p) && chatSkinAgentCursor(p) !== null) ? 'draft' : '';
+}
+async function chatTeamFlush(id, p) {
+  const cs = p.chatSkin;
+  if (!cs || !cs.teamTold || !cs.teamTold.length || cs.teamTelling || p.exited) return;
+  cs.teamTelling = true;
+  try {
+    if (p.view === 'chat' && chatSkinFooterFocus(p)) await chatSkinFooterRelease(id, p, false);
+    if (panes.get(id) !== p || p.exited || chatTeamHeld(p) || !chatSkinPromptEmpty(p)) return;   // nobody pressed a key: only into a prompt box seen empty, in either view
+    const text = cs.teamTold.shift();
+    if (chatSkinWorking(p)) chatSkinQueueAdd(cs, text);
+    cs.lastMsgAt = Date.now();
+    chatSkinSubmit(id, p, text);
+  } finally { cs.teamTelling = false; }
+}
+function chatTeamTell(cs, text) {
+  (cs.teamTold || (cs.teamTold = [])).push(text);
+  const id = chatSkinPaneIdOf(cs), p = panes.get(id);
+  return p ? chatTeamFlush(id, p) : undefined;
+}
+/* Before a click does anything: could the session be told now? If not, say what is in the way. */
+async function chatTeamCanSay(cs) {
+  const id = chatSkinPaneIdOf(cs), p = panes.get(id);
+  if (!p || p.exited || !cs.input) return false;
+  if (cs.input.value.trim()) { toast(t('chat.hat.boxBusy')); cs.input.focus(); return false; }
+  if (chatSkinFooterFocus(p)) await chatSkinFooterRelease(id, p, false);
+  const held = panes.get(id) === p && !p.exited ? chatTeamHeld(p) : 'gone';
+  if (held && held !== 'gone') toast(t('chat.send.' + held));
+  return !held;
+}
+async function chatTeamLaunchClick(cs, card) {
+  const { uuid, team, plan } = card.dataset;
+  const sent = cs.teamLaunches || (cs.teamLaunches = new Map());
+  if (card.dataset.state !== 'open' || sent.has(uuid) || cs.teamClick) return;
+  cs.teamClick = true;   // a second click while the first one looks finds it
+  let ok = false;
+  try { ok = await chatTeamCanSay(cs); } finally { cs.teamClick = false; }
+  if (!ok || card.dataset.state !== 'open') return;
+  sent.set(uuid, {});
+  chatTeamCardState(card, cs, 'open');
+  const r = await Promise.resolve(window.glassShell.teamLaunch(team, plan)).catch(() => null);
+  if (r && r.ok) {
+    sent.set(uuid, { sessions: r.sessions });
+    void chatTeamTell(cs, t('chat.team.told', { names: r.sessions.join(', ') }));   // the session showed the plan and waits for an answer: it must not launch it again
+  } else {
+    sent.delete(uuid);
+    toast(t('chat.team.failed') + (r && r.why ? ' ' + r.why : ''));
+    chatTeamAsk(team);
+  }
+  chatSkinTeamSoon(cs);
+}
+/* One chip per session, with its live dot. A click goes to its tab, if it is open here; it never starts anything. */
+function chatTeamChips(host, sessions, kind) {
+  host.dataset.sessions = kind;
+  host.classList.add('tm-chips');
+  for (const name of sessions) {
+    const b = el('button', 'tm-chip');
+    b.type = 'button'; b.dataset.session = name;
+    b.append(el('i', 'tm-dot'), el('span', '', name), el('span', 'tm-dim', ''));
+    b.addEventListener('click', () => {
+      /* name-ok: the fixed line carries names only, and a click only brings a tab to the front. */
+      const run = ((pulse.lastRunning || {}).running || []).find((a) => a.name === name);
+      const hit = [...panes.entries()].find(([, p]) => p.kind === 'term' && !p.exited && (p.name === name || (run && run.id && p.sessionId === run.id)));
+      if (hit) setActive(hit[0]); else toast(t('chat.hat.notHere', { name }));
+    });
+    host.append(b);
+  }
+}
+function chatTeamSessionsEl(it) {
+  const card = el('div', 'chat-hat chat-team'), host = el('div');
+  chatTeamChips(host, it.sessions, it.kind);
+  card.append(chatTeamHead('chat.team.' + (it.kind === 'closing' ? 'closing' : 'team'), it.team), host);
+  return card;
+}
+function chatTeamStatusEl(it) {
+  const row = el('div', 'chat-team tm-status'), bar = el('span', 'tm-bar');
+  for (let i = 0; i < it.of; i++) bar.append(el('i', i < it.done ? 'on' : ''));
+  bar.setAttribute('aria-hidden', 'true');
+  row.append(bar, el('span', '', t('chat.team.reported', { done: it.done, of: it.of })), el('span', 'tm-dim', it.waiting.length ? t('chat.team.waiting', { names: it.waiting.join(', ') }) : t('chat.team.all')));
+  return row;
+}
+/* The dots, from Claude Code's session registry on every pulse. "Closed" is said only of a session that is no longer in it. */
+function chatTeamLive(cs) {
+  const m = pulse.lastRunning;
+  if (!cs.log || !m) return;
+  const alive = new Set((m.alive || m.running || []).map((a) => a.name));
+  for (const host of cs.log.querySelectorAll('.tm-chips[data-sessions]')) for (const b of host.children) {
+    /* name-ok: the fixed line carries names only, and this only paints a dot; two of one name are both "running". */
+    const name = b.dataset.session, on = alive.has(name), row = on && (m.running || []).find((a) => a.name === name);
+    const s = row ? statusInfo(row.status) : null;
+    b.firstChild.className = 'tm-dot' + (s ? ' ' + s.cls : on ? ' idle' : '');
+    const say = s ? s.label : on ? '' : t(host.dataset.sessions === 'closing' ? 'chat.team.closed' : 'chat.team.off');
+    if (b.lastChild.textContent !== say) b.lastChild.textContent = say;
+  }
+}
+/* Every pulse: the dots move, and while a card could launch its note is looked at again. */
+function chatSkinTeamTick() {
+  for (const [id, p] of panes) {
+    const cs = p.chatSkin;
+    if (cs && cs.teamTold && cs.teamTold.length) void chatTeamFlush(id, p);
+    if (!cs || !cs.log || p.view !== 'chat' || !cs.hasTeam) continue;
+    const started = chatTeamStarted(cs);
+    if (started !== cs.teamStarted) { cs.teamStarted = started; chatSkinTeamRecompute(cs); } else chatTeamLive(cs);   // known only once the registry was read
+    if (cs.teamOpen && cs.teamOpen.length && !document.hidden && (zones[zoneOf(p)] || { visible: [] }).visible.includes(id)) for (const team of cs.teamOpen) chatTeamAsk(team);
+  }
+}
+/* A member's report, drawn from its opening words. Only a message the bus typed, and only under the sender's own name: the name
+   in the text is what the sender wrote, and the bus log says who sent it. Anything else stays the message it is. */
+function chatSkinTeamReport(rec, from) {
+  const r = from ? chatTeamReport(rec.text) : null;
+  if (!r || r.from !== from) return;
+  const card = el('div', 'tm-report'), head = el('div', 'ch-head');
+  head.append(csIcon('users', 14), el('span', '', t('chat.team.report', { name: r.from })));
+  card.append(head, el('strong', '', r.result));
+  if (r.more) card.append(el('div', 'tm-more', r.more));
+  rec.body.replaceChildren(card);
+}
 function chatSkinUpsert(cs, item, animate, before) {
   if (!item || typeof item !== 'object' || !item.uuid) return;
   let rec = cs.items.get(item.uuid);
@@ -13165,10 +13470,12 @@ function chatSkinUpsert(cs, item, animate, before) {
          they say is decided by one pass over the whole column (chatSkinHatRecompute). Copy still copies the whole reply. */
       if (chatSkinHatDraw(rec, cs) || rec.hadHat) chatSkinHatSoon(cs);
       rec.hadHat = !!rec.hat;
+      rec.at = Date.parse(item.ts || '') || 0;
+      if (chatSkinTeamDraw(rec, cs)) chatSkinTeamSoon(cs);   // the team lines, the same way (#187)
     }
     rec.node.hidden = !text.trim();   // a tool-only message leaves no empty bubble
   } else if (rec.role === 'user') {
-    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
+    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); if (cs.hasTeam) chatSkinTeamSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
     rec.node.hidden = !text.trim() || CS_HIDDEN_CMD.test(text.trim());
   } else if (rec.role === 'tool') {
     rec.info = chatToolInfo(item);
