@@ -9,7 +9,7 @@ import {
   boardRows, parseBoardJson, boardRelPath, boardCsp, boardId, boardUrl, boardOrigin,
   boardNavigationAllowed, isBoardName, DEFAULT_VALID_FOR_S,
 } from '../core/boards';
-import { listBoards, serveBoardRequest, avatarInvite } from '../main/boards';
+import { listBoards, serveBoardRequest, avatarInvite, canAddCard } from '../main/boards';
 
 const NOW = Date.parse('2026-11-02T21:00:00Z');
 const MIN = 60_000;
@@ -290,4 +290,29 @@ test('the avatar placeholder in the panel: the avatar\'s own card id, /avatar in
   assert.match(app, /avatarInviteHidden = hidden\.has\('pAvatar'\)/);
   assert.match(app, /CARDS\.push\(\['pAvatar', 'avatar\.title'\]\)/, 'offered in Settings, Panel cards');
   assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /avatarInvite\(aios\.primaryNameRaw\(\)/, 'the name as declared, never the fallback');
+});
+
+/* ── #424: "Add your own card" ───── */
+
+test('Add your own card: only with the framework\'s command; it brings the live session back, or starts one', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'addcard-'));
+  try {
+    assert.deepEqual([canAddCard(undefined), canAddCard(root)], [false, false]);
+    fs.mkdirSync(path.join(root, 'plugins', 'aios', 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'plugins', 'aios', 'commands', 'card.md'), '');
+    assert.equal(canAddCard(root), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  const app = fs.readFileSync('renderer/app.js', 'utf8'), i = app.indexOf('function openAddCard('), src = app.slice(i, app.indexOf('\n}\n', i) + 3);
+  const click = (list: Array<[number, object]>) => {
+    const did: string[] = [], panes = new Map(list);
+    new Function('panes', 'setActive', 'closePane', 'createPane', 'CLAUDE', 'shq', src + 'openAddCard();')(panes, (id: number) => did.push('front ' + id),
+      (id: number) => { panes.delete(id); did.push('close ' + id); }, (o: { name: string; cmd: string }) => did.push(`${o.name}: ${o.cmd}`), 'claude', (x: string) => `'${x}'`);
+    return did;
+  };
+  const start = "card: claude --name card '/aios:card'";
+  assert.deepEqual(click([]), [start]);
+  assert.deepEqual(click([[4, { kind: 'term', name: 'card' }]]), ['front 4']);
+  assert.deepEqual(click([[4, { kind: 'term', name: 'card', exited: true }], [5, { kind: 'term', name: 'card (ended)' }]]), [start], 'one that finished is not brought back');
+  assert.deepEqual(click([[4, { kind: 'restore', name: 'card' }]]), ['close 4', start], 'a restored tab gives way');
+  assert.match(app, /addCardHidden = hidden\.has\('pAddCard'\)/, 'Settings, Panel cards hides it');
 });

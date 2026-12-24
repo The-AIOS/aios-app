@@ -1408,6 +1408,8 @@
   "boards.tip": "Tablero: ~/.aios/boards/{name}/index.html — lo escribe tu propia herramienta; la App sólo lo muestra",
   "avatar.title": "Ponle cara a tu AIOS",
   "avatar.note": "Tu sesión principal puede tener aquí su propia cara animada.",
+  "boards.add": "Agrega tu propia tarjeta",
+  "boards.addTip": "Una sesión te pregunta qué te gustaría ver aquí y hace la tarjeta contigo.",
   "avatar.make": "Crearla",
   "health.job.lastResult": "(último resultado: {state})",
   "health.job.unreadable": "archivo de estado ilegible ({why})",

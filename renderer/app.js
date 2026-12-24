@@ -443,9 +443,11 @@ async function stepAppScale(delta) {
 /* Cards the operator switched off in Settings — hidden, never removed, so order and
    content survive a re-enable. */
 let avatarInviteHidden = false;   // #220: 'pAvatar' in the hidden list is the placeholder only, never the avatar's own card
+let addCardHidden = false;   // #424: 'pAddCard', the button after the last card
 function applyHiddenCards(list) {
   const hidden = new Set(Array.isArray(list) ? list : []);
   avatarInviteHidden = hidden.has('pAvatar');
+  addCardHidden = hidden.has('pAddCard');
   for (const card of document.querySelectorAll('#panel > .pcard')) {
     card.dataset.off = hidden.has(card.id) ? '1' : '';
     if (hidden.has(card.id)) card.style.display = 'none';
@@ -1440,9 +1442,36 @@ function paintAvatarInvite(panel, name) {
   return isNew;
 }
 
+/* #424: "Add your own card", after the last card. A session named `card` runs the framework's /aios:card, which brings the ideas
+   and makes the card there. A live one is brought back; a restored tab that was never reopened gives way to a new one, as with
+   the protected session. It has no title, so it is not a card: it stays last wherever the cards are moved. */
+function openAddCard() {
+  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'card' && !p.exited);
+  if (live) { setActive(live[0]); return; }
+  for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'card') closePane(id);
+  void createPane({ name: 'card', cmd: CLAUDE + ' --name card ' + shq('/aios:card') });
+}
+async function paintAddCard(panel) {
+  const show = !addCardHidden && await window.glassShell.canAddCard().catch(() => false);
+  let b = document.getElementById('pAddCard');
+  if (!show) { if (b) b.remove(); return; }
+  if (!b) {
+    b = el('button', 'paddcard');
+    b.id = 'pAddCard'; b.type = 'button';
+    b.addEventListener('click', openAddCard);
+    panel.appendChild(b);
+  }
+  if (b.dataset.words === t('boards.add')) return;   // unchanged: leave it alone, focus included
+  b.dataset.words = t('boards.add');
+  b.innerHTML = icon('plus', 14);
+  b.append(el('span', '', t('boards.add')));
+  b.title = t('boards.addTip');
+}
+
 async function refreshBoards() {
   const panel = document.getElementById('panel');
   if (!panel || !window.glassShell.listBoards) return;
+  void paintAddCard(panel);
   let rows = [];
   try { rows = await window.glassShell.listBoards(); } catch { rows = []; }
   const invite = avatarInviteHidden ? '' : await window.glassShell.avatarInvite().catch(() => '');
@@ -15309,6 +15338,7 @@ function openSettingsTab() {
       ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
     ];
     if (await window.glassShell.avatarInvite().catch(() => '')) CARDS.push(['pAvatar', 'avatar.title']);   // #220: only while there is no avatar
+    if (await window.glassShell.canAddCard().catch(() => false)) CARDS.push(['pAddCard', 'boards.add']);   // #424
     const hiddenNow = new Set(cfg.hiddenCards || []);
     const cardsBtn = document.createElement('button');
     cardsBtn.className = 'tinput tpick';
@@ -15328,7 +15358,7 @@ function openSettingsTab() {
       const list = [...hiddenNow];
       await window.glassShell.setSetting('hiddenCards', list);
       applyHiddenCards(list);
-      void refreshBoards();   // the avatar's placeholder comes or goes now, not at the next pass
+      void refreshBoards();   // the avatar's placeholder and the add button come or go now, not at the next pass
       paintCardsBtn();
       toast(t('settings.saved'));
     });

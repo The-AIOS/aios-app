@@ -201,6 +201,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   // #91 — sidebar boards (~/.aios/boards/<name>/index.html), rendered through the aios-board: protocol
   listBoards: (): Promise<Array<{ name: string; title: string; url: string; mtimeMs: number; validForS: number; status: 'fresh' | 'stale'; configError?: string }>> => ipcRenderer.invoke('boards:list'),
   // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
+  canAddCard: (): Promise<boolean> => ipcRenderer.invoke('boards:canAdd'),
   avatarInvite: (): Promise<string> => ipcRenderer.invoke('boards:avatarInvite'),
   // Connectors card: list / connect / disconnect / add one the framework does not bundle
   connectorsList: (): Promise<{ rows: ConnRow[]; foreign: { id: string }[]; other: { id: string; custom: boolean; tracked: boolean }[] }> => ipcRenderer.invoke('connectors:list'),
