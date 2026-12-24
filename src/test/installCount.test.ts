@@ -317,7 +317,10 @@ test('the words: Settings stays short and links to the page that lists every fie
   assert.equal(en['settings.countHint'], LINE + ' Nothing from your vault is sent. Turning this off deletes the code and stops sending.');
   assert.equal(en['count.sent'], 'What\'s sent');
   assert.equal(en['settings.countDntSet'], 'DO_NOT_TRACK is set: nothing is sent until it is unset.');
-  for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', 'whatsnew.h2', 'whatsnew.b2'])
+  // What's New is written anew for each release: the rule goes to the cards that speak of the count, whatever their number
+  const aboutCount = (d: Record<string, string>): string[] => Object.keys(d).filter((k) => /^whatsnew\.(sub|[hb]\d+)$/.test(k) && /install count|count this install|\bpings?\b/i.test(d[k]));
+  assert.deepEqual(aboutCount({ 'whatsnew.h1': 'Stopped on the limit? The App moves on', 'whatsnew.h2': 'An install count you can turn on', 'whatsnew.b2': 'If you say yes, the App keeps a random code on this computer and sends one ping a week.' }), ['whatsnew.h2', 'whatsnew.b2'], '0.21.0\'s own card is found');
+  for (const k of ['count.tab', 'count.title', 'count.lead', 'count.yes', 'count.no', 'count.isOff', 'nextSteps.countTitle', 'settings.count', 'settings.countHint', ...aboutCount(en)])
     assert.doesNotMatch(en[k], /\b(only|ever|never|anonymous|anonymously)\b/i, `${k}: says what happens, no reassurance`);
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
@@ -325,7 +328,7 @@ test('the words: Settings stays short and links to the page that lists every fie
   }
   for (const loc of fs.readdirSync(path.join(ROOT, 'src', 'i18n', 'locales')).filter((f) => f.endsWith('.json'))) {
     const d = JSON.parse(read(path.join('src', 'i18n', 'locales', loc))) as Record<string, string>;
-    for (const [k, v] of Object.entries(d)) if (/^(count\.|settings\.count|nextSteps\.count|whatsnew\.(sub|h2|b2)$)/.test(k)) assert.doesNotMatch(v, /anonym|anónim|anônim|ανώνυμ/i, `${loc} ${k}: pseudonymous, not anonymous`);
+    for (const [k, v] of Object.entries(d)) if (/^(count\.|settings\.count|nextSteps\.count|whatsnew\.)/.test(k)) assert.doesNotMatch(v, /anonym|anónim|anônim|ανώνυμ/i, `${loc} ${k}: pseudonymous, not anonymous`);
   }
   assert.equal(en['count.title'], 'Count this install?');
   assert.equal(en['count.yes'], 'Count this install');
