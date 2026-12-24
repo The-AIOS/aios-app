@@ -35,7 +35,7 @@ export { INBOX_CONTRACT };
 const MARK = 'aios-spawn-inbox: contract';
 
 /** Bumped whenever the body below changes. A test pins the body to it, so the two cannot part. */
-export const README_TEXT_REVISION = 6;
+export const README_TEXT_REVISION = 7;
 
 export interface ReadmeWriter {
   surface: 'app' | 'glass';
@@ -218,6 +218,18 @@ Why this exists: Claude's auto-mode classifier gates agent-invoked \`spawn\`/\`s
 - A refusal is a dead letter that names the check. The full rule is the framework's
   \`skills/aios/orchestration-ladder/inbox-contract-5.md\`.
 - Inside a surface (\`$AIOS_GLASS_TERM\` is set), show a file this way instead of \`open\` / \`xdg-open\` / \`start\`.
+
+### What a text may start with
+
+This covers a \`send\`'s \`prompt\`, a \`spawn\`'s \`task\` and a \`resume\`'s \`prompt\`.
+
+- **Messages** go. A text that starts with a file path is a message.
+- **Commands from the plugins in this AIOS** go, such as \`/aios:today\`.
+- **Claude Code's own commands that go:** \`/remote-control\`, \`/model\`, \`/rename\`, \`/compact\`.
+- **Any other slash command at the start is refused.** On a later line it is part of the message.
+- **A text that starts with \`!\` is refused:** a message is never typed as a shell command. In a \`task\` or a \`resume\`'s \`prompt\`, no line may start with \`!\`.
+
+A refusal is a dead letter that says why.
 
 ### An absent action is spawn; an unrecognised one is refused
 
