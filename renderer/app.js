@@ -1112,7 +1112,7 @@ window.addEventListener('focus', () => void refreshConnectors());
    touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
    never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
 const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
-const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+const TRUST_TOAST_MS = 30000;   // at most: Claude Code's question can take a while to appear, and the notice goes once it is answered
 let openingProtected = false;
 async function openProtected() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
@@ -1124,8 +1124,18 @@ async function openProtected() {
     if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
-    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+    if (id != null && l.asksTrust) retireWhen(toast(t('protected.trust'), TRUST_TOAST_MS), () => trustAnswered(id));
   } finally { openingProtected = false; }
+}
+/* #431: has Claude Code's trust question in this tab been answered? Yes: the session starts on its first prompt at once, so
+   it reads as working. No: Claude Code ends, and the tab with it. A session that is only registered is not an answer: it can
+   be, with the question still open. */
+function trustAnswered(id) {
+  const p = panes.get(id);
+  if (!p || p.exited) return true;
+  const m = pulse.lastRunning || {};
+  const row = p.sessionId ? (m.alive || m.running || []).find((a) => a.id === p.sessionId) : null;
+  return !!row && /^(busy|shell)$/i.test(String(row.status || ''));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
@@ -17215,7 +17225,7 @@ function toast(text, ms = TOAST_MS) {
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
     existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
-    return;
+    return existing;
   }
   const t = document.createElement('div');
   t.className = 'toast';
@@ -17232,6 +17242,15 @@ function toast(text, ms = TOAST_MS) {
   }
   setTimeout(() => t.classList.add('show'), 10);
   t.dataset.timer = String(setTimeout(() => retire(t), ms));
+  return t;
+}
+/* Close a notice as soon as `done` says so; its own time stays the upper limit. Stops looking once the notice is gone. */
+function retireWhen(notice, done) {
+  const look = setInterval(() => {
+    if (notice.isConnected && !done()) return;
+    clearInterval(look);
+    retire(notice);
+  }, 500);
 }
 function retire(t) {
   if (!t) return;
