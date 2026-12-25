@@ -5,6 +5,16 @@ import type { SlashCommand } from '../core/slashCommands';
 import type { ChatItem } from '../core/transcriptChat';
 import type { TuiPromptKind, TuiOption } from '../core/tuiPrompt';
 
+/* #382: what this page last put into each terminal. Everything it types goes through ptyWrite or ptyRun below, so nothing can be
+   missed here. `enterAt`: when a lone Enter went in, 0 when anything else came after it (a key, a paste, a drop, a text the App
+   types). `n` tells two inputs apart. The terminal's own answers (focus, cursor position, device, mode, colours) are no input. */
+const ptyInputs = new Map<number, { n: number; enterAt: number }>();
+const PTY_ANSWER = /\x1b\[[IO]|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+function notePtyInput(id: number, data: string): void {
+  const typed = String(data).replace(PTY_ANSWER, '');
+  if (typed) ptyInputs.set(id, { n: (ptyInputs.get(id)?.n ?? 0) + 1, enterAt: typed === '\r' ? Date.now() : 0 });
+}
+
 /* A native tab-menu row: a pick, a separator (`value: '-'`), or a submenu (`items`). */
 type TabMenuRow = { label: string; value?: string; items?: TabMenuRow[] };
 
@@ -92,7 +102,10 @@ contextBridge.exposeInMainWorld('glassShell', {
      path (null when refused: not a png/jpeg/gif/webp, empty, or too big). The renderer inserts the path in the box. */
   chatSavePastedImage: (bytes: ArrayBuffer, mime: string): Promise<string | null> => ipcRenderer.invoke('chatFiles:savePastedImage', bytes, mime),
   chatSaveClipboardImage: (): Promise<string | null> => ipcRenderer.invoke('chatFiles:saveClipboardImage'),
-  ptyWrite: (id: number, data: string) => ipcRenderer.send('pty:write', { id, data }),
+  ptyWrite: (id: number, data: string) => { notePtyInput(id, data); ipcRenderer.send('pty:write', { id, data }); },
+  ptyInput: (id: number): { n: number; enterAt: number } | null => ptyInputs.get(id) ?? null,
+  /* #382: true only when the session's last turn ended by itself after `since`, in this terminal and nowhere else. */
+  turnEnded: (id: number, sessionId: string, since: number): Promise<boolean> => ipcRenderer.invoke('session:turnEnded', { id, sessionId, since }),
   programStatus: (sessionId: string, data: string, at: number) => ipcRenderer.send('pty:programStatus', { sessionId, data, at }),
   paneSessions: (ids: string[]) => ipcRenderer.send('panes:sessions', ids),
   speakable: (sessionId: string): Promise<{ text: string; lang: string }> => ipcRenderer.invoke('session:speakable', sessionId),
@@ -165,7 +178,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   locateSessions: (ids: string[]): Promise<Record<string, { exists: boolean; live: boolean }>> => ipcRenderer.invoke('sessions:locate', ids),
   resumableSessions: (): Promise<{ items: Array<{ id: string; name: string; proj: string; at: number }>; total: number; named: number; unnamed: number }> =>
     ipcRenderer.invoke('sessions:resumable'),
-  ptyRun: (id: number, cmd: string): Promise<boolean> => ipcRenderer.invoke('pty:run', { id, cmd }),
+  ptyRun: (id: number, cmd: string): Promise<boolean> => { notePtyInput(id, cmd); return ipcRenderer.invoke('pty:run', { id, cmd }); },
   /* The renderer tells the bus whether a send actually landed, so a request that
      cannot be delivered here is retired at once instead of waiting out a verification window. */
   busSendResult: (name: string, ok: boolean, reason: string): void => { ipcRenderer.send('bus:sendResult', { name, ok, reason }); },

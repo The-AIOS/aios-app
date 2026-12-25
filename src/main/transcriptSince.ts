@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as aios from './aios';
-import { turnState, type TurnState } from '../core/turnGate';
+import { turnState, turnEndedSince, type TurnState } from '../core/turnGate';
 
 /** Where a session's transcript lives, or undefined when it does not exist (yet). */
 export function transcriptPath(sessionId: string): string | undefined {
@@ -150,4 +150,19 @@ export function turnStateOf(sessionId: string): TurnState {
     if (turnCache.size > 64) turnCache.delete(turnCache.keys().next().value as string);
     return state;
   } catch { return 'unknown'; }
+}
+
+/** #382: whether the session's last turn ended by itself after `since` (core/turnGate turnEndedSince), from the end of its
+ *  transcript. false when it cannot be read, or when what is read does not reach back that far. */
+export function turnEndedAfter(sessionId: string, since: number): boolean {
+  const f = transcriptPath(sessionId);
+  if (!f || !(since > 0)) return false;
+  try {
+    const size = fs.statSync(f).size, len = Math.min(TURN_TAIL_STEPS[TURN_TAIL_STEPS.length - 1], size);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(f, 'r');
+    try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split('\n');
+    return turnEndedSince(len < size ? lines.slice(1) : lines, since, len === size);
+  } catch { return false; }
 }

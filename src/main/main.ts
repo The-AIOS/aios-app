@@ -54,7 +54,7 @@ import { initCommandBus, appLog, inboxDir, reportTrustBlocked, clearTrustBlocked
 import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted, trustRunLine } from '../core/trustPrompt';
 import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
-import { transcriptPath } from './transcriptSince';
+import { transcriptPath, turnEndedAfter } from './transcriptSince';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
 import { viewHealth } from './viewHealth';
@@ -1999,6 +1999,15 @@ ipcMain.handle('session:isLive', (_e, sessionId: string) => {
 });
 /* #299: who already runs the session a command would reopen, and how to get to it; null = nobody, start it (main/liveHolder). */
 ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(String(cmd ?? ''))));
+/* #382: did this pane's session finish its last turn by itself since then? Only for a session that runs once, and under this very
+   pane: one that also runs in another terminal, or inside a tmux, has an input box this window does not see in full. */
+ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unknown; since?: unknown }) => {
+  const id = Number(q?.id), sid = String(q?.sessionId ?? '');
+  if (!/^[\w-]{8,64}$/.test(sid) || !ownsPty(e, id, 'read')) return false;
+  if (aios.listRunningAgents().filter((a) => a.sessionId === sid).length !== 1) return false;
+  const under = await aios.sessionsUnderPanes([id]);
+  return under[id]?.id === sid && turnEndedAfter(sid, Number(q?.since));
+});
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
    start a session under, or null. See core/nameHolder.ts. */
