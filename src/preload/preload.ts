@@ -5,6 +5,16 @@ import type { SlashCommand } from '../core/slashCommands';
 import type { ChatItem } from '../core/transcriptChat';
 import type { TuiPromptKind, TuiOption } from '../core/tuiPrompt';
 
+/* #382: what this page last put into each terminal. Everything it types goes through ptyWrite or ptyRun below, so nothing can be
+   missed here. `enterAt`: when a lone Enter went in, 0 when anything else came after it (a key, a paste, a drop, a text the App
+   types). `n` tells two inputs apart. The terminal's own answers (focus, cursor position, device, mode, colours) are no input. */
+const ptyInputs = new Map<number, { n: number; enterAt: number }>();
+const PTY_ANSWER = /\x1b\[[IO]|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+function notePtyInput(id: number, data: string): void {
+  const typed = String(data).replace(PTY_ANSWER, '');
+  if (typed) ptyInputs.set(id, { n: (ptyInputs.get(id)?.n ?? 0) + 1, enterAt: typed === '\r' ? Date.now() : 0 });
+}
+
 /* A native tab-menu row: a pick, a separator (`value: '-'`), or a submenu (`items`). */
 type TabMenuRow = { label: string; value?: string; items?: TabMenuRow[] };
 
@@ -54,7 +64,7 @@ contextBridge.exposeInMainWorld('glassShell', {
     return ipcRenderer.invoke('fs:grantDropped', paths);
   },
   addFolderPath: (p: string): Promise<string | { refused: string; path: string } | null> => ipcRenderer.invoke('fs:addFolderPath', p),
-  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
+  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
   /* App self-update. `updater.ts` has emitted on `shell:updater` since it was written and
      NOTHING listened — its own comment called the renderer surface a "future" one. These
      three lines are that surface's whole cost. */
@@ -92,11 +102,15 @@ contextBridge.exposeInMainWorld('glassShell', {
      path (null when refused: not a png/jpeg/gif/webp, empty, or too big). The renderer inserts the path in the box. */
   chatSavePastedImage: (bytes: ArrayBuffer, mime: string): Promise<string | null> => ipcRenderer.invoke('chatFiles:savePastedImage', bytes, mime),
   chatSaveClipboardImage: (): Promise<string | null> => ipcRenderer.invoke('chatFiles:saveClipboardImage'),
-  ptyWrite: (id: number, data: string) => ipcRenderer.send('pty:write', { id, data }),
+  ptyWrite: (id: number, data: string) => { notePtyInput(id, data); ipcRenderer.send('pty:write', { id, data }); },
+  ptyInput: (id: number): { n: number; enterAt: number } | null => ptyInputs.get(id) ?? null,
+  /* #382: true only when the session's last turn ended by itself after `since`, in this terminal and nowhere else. */
+  turnEnded: (id: number, sessionId: string, since: number): Promise<boolean> => ipcRenderer.invoke('session:turnEnded', { id, sessionId, since }),
   programStatus: (sessionId: string, data: string, at: number) => ipcRenderer.send('pty:programStatus', { sessionId, data, at }),
   paneSessions: (ids: string[]) => ipcRenderer.send('panes:sessions', ids),
   speakable: (sessionId: string): Promise<{ text: string; lang: string }> => ipcRenderer.invoke('session:speakable', sessionId),
   copyLastAnswer: (sessionId: string): Promise<number> => ipcRenderer.invoke('session:copyLastAnswer', sessionId),
+  sessionHolder: (cmd: string): Promise<{ name: string; pid: number; inApp: boolean; pane?: number; attach?: string } | null> => ipcRenderer.invoke('session:holder', cmd),
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
@@ -119,6 +133,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   hatAgent: (name: string): Promise<{ name: string; desc: string; group: string } | null> => ipcRenderer.invoke('hat:agent', name),
   /** Every agent a hat line may name, by the same rule (#109). */
   hatAgents: (): Promise<Array<{ name: string; desc: string; group: string }>> => ipcRenderer.invoke('hat:agents'),
+  /** What a team's plan says now, and the launch of the plan with this hash, on the operator's click only (#187). */
+  teamCheck: (team: string): Promise<unknown> => ipcRenderer.invoke('team:check', team),
+  teamLaunch: (team: string, hash: string): Promise<unknown> => ipcRenderer.invoke('team:launch', team, hash),
   askSend: (dest: { kind: string; name: string }, text: string) => ipcRenderer.invoke('ask:send', dest, text),
   // vault-scoped fs for explorer + viewers
   fsList: (rel: string): Promise<{ name: string; dir: boolean; path: string; mtime: number }[]> => ipcRenderer.invoke('fs:list', rel),
@@ -161,7 +178,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   locateSessions: (ids: string[]): Promise<Record<string, { exists: boolean; live: boolean }>> => ipcRenderer.invoke('sessions:locate', ids),
   resumableSessions: (): Promise<{ items: Array<{ id: string; name: string; proj: string; at: number }>; total: number; named: number; unnamed: number }> =>
     ipcRenderer.invoke('sessions:resumable'),
-  ptyRun: (id: number, cmd: string): Promise<boolean> => ipcRenderer.invoke('pty:run', { id, cmd }),
+  ptyRun: (id: number, cmd: string): Promise<boolean> => { notePtyInput(id, cmd); return ipcRenderer.invoke('pty:run', { id, cmd }); },
   /* The renderer tells the bus whether a send actually landed, so a request that
      cannot be delivered here is retired at once instead of waiting out a verification window. */
   busSendResult: (name: string, ok: boolean, reason: string): void => { ipcRenderer.send('bus:sendResult', { name, ok, reason }); },
@@ -197,6 +214,10 @@ contextBridge.exposeInMainWorld('glassShell', {
   routineHealth: (): Promise<Array<{ name: string; status: string; state?: string; detail?: string; writtenAt?: number; validUntil?: number; why?: string }>> => ipcRenderer.invoke('health:routines'),
   // #91 — sidebar boards (~/.aios/boards/<name>/index.html), rendered through the aios-board: protocol
   listBoards: (): Promise<Array<{ name: string; title: string; url: string; mtimeMs: number; validForS: number; status: 'fresh' | 'stale'; configError?: string }>> => ipcRenderer.invoke('boards:list'),
+  // #424 — whether the framework has /aios:card
+  canAddCard: (): Promise<boolean> => ipcRenderer.invoke('boards:canAdd'),
+  // #220 — the primary session's name while the sidebar should offer to make its avatar, else ''
+  avatarInvite: (): Promise<string> => ipcRenderer.invoke('boards:avatarInvite'),
   // Connectors card: list / connect / disconnect / add one the framework does not bundle
   connectorsList: (): Promise<{ rows: ConnRow[]; foreign: { id: string }[]; other: { id: string; custom: boolean; tracked: boolean }[] }> => ipcRenderer.invoke('connectors:list'),
   connectorsConnect: (id: string, answers?: Record<string, string>): Promise<ConnResult> => ipcRenderer.invoke('connectors:connect', id, answers),
@@ -213,7 +234,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   starterPacks: (): Promise<{ id: string; tasks: string[]; agents: string[] }[]> => ipcRenderer.invoke('starter:packs'),
   starterApply: (id: string): Promise<{ id: string; tasks: number; agents: string[] } | null> => ipcRenderer.invoke('starter:apply', id),
   // Agent/Skill Designer: compose file + registry entry for live preview + save
-  designerCatalog: (kind: string): Promise<{ name: string; description: string; group: string; path: string; custom: boolean }[]> => ipcRenderer.invoke('designer:catalog', kind),
+  designerCatalog: (kind: string): Promise<{ found: boolean; list: { name: string; description: string; group: string; path: string; custom: boolean }[] }> => ipcRenderer.invoke('designer:catalog', kind),
   taskHandoff: (prompt: string, name?: string): Promise<string | { error: string }> => ipcRenderer.invoke('task:handoff', { prompt, name }),
   askName: (intent: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:name', intent, panes),
   askUnique: (name: string, panes?: string[]): Promise<string> => ipcRenderer.invoke('ask:unique', name, panes),

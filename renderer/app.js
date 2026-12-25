@@ -442,8 +442,15 @@ async function stepAppScale(delta) {
 
 /* Cards the operator switched off in Settings — hidden, never removed, so order and
    content survive a re-enable. */
+let avatarInviteHidden = false;   // #220: 'pAvatar' in the hidden list is the placeholder only, never the avatar's own card
+let addCardHidden = false;   // #424: 'pAddCard', the button after the last card
+/** Show a card after a refresh, or hide it when it has nothing to show. One switched off in Settings stays off (#469): every
+ *  refresh goes through here, and none sets a card's display itself. */
+function showPanelCard(card, on) { card.style.display = on && !card.dataset.off ? '' : 'none'; }
 function applyHiddenCards(list) {
   const hidden = new Set(Array.isArray(list) ? list : []);
+  avatarInviteHidden = hidden.has('pAvatar');
+  addCardHidden = hidden.has('pAddCard');
   for (const card of document.querySelectorAll('#panel > .pcard')) {
     card.dataset.off = hidden.has(card.id) ? '1' : '';
     if (hidden.has(card.id)) card.style.display = 'none';
@@ -776,6 +783,7 @@ const CARD_ICONS = {
   pSpaces: 'users',      // shared spaces
   pLearn: 'sparkles',    // what Claude learned
   pOut: 'box',           // shipped
+  pAgents: 'robot',
   pReports: 'chart',
   pHealth: 'check',
   pConnectors: 'plug',
@@ -1029,7 +1037,7 @@ function renderPulseState(m) {
     const r = pbtn(L, { emoji: 'skill', label: it.title, key: it.source, val: it.date, onClick: () => pulse.cmd('aios.openLearning', it.file, it.line) });
     feedMark(r, 'learn', (it.file || '') + '#' + (it.line || '') + '#' + it.title);
   }
-  L.style.display = (m.learnings || []).length && !L.dataset.off ? '' : 'none'; // empty OR switched off in Settings
+  showPanelCard(L, (m.learnings || []).length > 0);
   // outputs
   const O = document.getElementById('pOut');
   O.replaceChildren();
@@ -1039,14 +1047,85 @@ function renderPulseState(m) {
     const r = pbtn(O, { emoji: fileIconName(o.name), label: o.name, key: o.group, val: ext && ext !== o.name.toLowerCase() ? ext : '', onClick: () => pulse.cmd('aios.openOutput', o.path) });
     feedMark(r, 'out', o.path);
   }
-  O.style.display = (m.outputs || []).length && !O.dataset.off ? '' : 'none';
+  showPanelCard(O, (m.outputs || []).length > 0);
   // the action cards (the extension's Quick / Daily / Workspaces / Context / Reports)
   pulse.lastState = m;
   pulse.goAgents = m.goAgents || 0;
   updateAgentBadge(m.goAgents);
+  renderAgentsCard(m.suggestions || []);
   renderActionCards(m);
   feedPrime('nudge', 'learn', 'out', 'rep'); // boot render isn't "new" — animate only from here on
   if (pulse.lastRunning) renderPulseRunning(pulse.lastRunning);
+}
+
+/* AGENTS CAN HANDLE (#221): today's open lines, each with Run it, and Go with agents for all of them. The rows are the badge's
+   own list. A line is stamped 🚀 only once its session has started; until then it is in `starting`, so a second click finds it
+   taken. A line that could not be stamped stays there: its session runs, and it must not start again. */
+const agentsStarting = new Set();
+/** A task as a person reads it: the note's markdown taken off. Pure. */
+function suggestionLabel(task) {
+  return String(task || '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a).replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]+/g, '').trim();
+}
+function renderAgentsCard(rows) {
+  const A = document.getElementById('pAgents');
+  if (!A) return;
+  const now = JSON.stringify([rows, [...agentsStarting], window.i18n.getLocale()]);
+  if (A.dataset.now !== now) {   // unchanged: left alone, keyboard focus included
+    A.dataset.now = now;
+    A.replaceChildren(pulseTitle(A, 'pAgents', t('pulse.agents')));
+    for (const s of rows) {
+      const row = el('div', 'pagrow'), words = el('div', 'pagwords'), run = el('button', 'phfix', t('suggestion.run'));
+      const what = el('div', 'pagtask', suggestionLabel(s.task));
+      what.title = suggestionLabel(s.task);
+      words.append(what, el('div', 'pagwho', s.agent ? t('suggestion.agentDesc', { agent: s.agent }) : t('suggestion.commandDesc', { command: s.command || '' })));
+      run.type = 'button'; run.disabled = agentsStarting.has(s.raw);
+      run.setAttribute('aria-label', t('suggestion.run') + ': ' + suggestionLabel(s.task));
+      run.addEventListener('click', () => void runSuggestions([s]));
+      row.append(words, run);
+      A.append(row);
+    }
+    if (rows.length > 1) {
+      const all = el('button', 'vbtn pagall', t('shortcuts.goAgents'));
+      all.type = 'button'; all.disabled = rows.every((s) => agentsStarting.has(s.raw));
+      all.addEventListener('click', () => void runSuggestions(rows));
+      A.append(all);
+    }
+  }
+  showPanelCard(A, rows.length > 0);
+}
+const agentsRepaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
+/** Start one session per line, one after the other, and stamp each line whose session started. */
+async function runSuggestions(list) {
+  const todo = list.filter((s) => !agentsStarting.has(s.raw));
+  if (!todo.length) return;
+  for (const s of todo) agentsStarting.add(s.raw);
+  agentsRepaint();
+  const started = new Set();
+  try {
+    if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
+    for (const s of todo) {
+      const { suggestions } = await window.glassShell.aiosLists();
+      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the card was drawn
+      if (!(await startSuggestion(s, todo.length > 1))) continue;
+      if (await window.glassShell.aiosStampSuggestion(s.raw).catch(() => false)) continue;
+      started.add(s.raw);
+      toast(t('suggestion.notMarked', { task: suggestionLabel(s.task).slice(0, 60) }));
+    }
+  } finally {
+    for (const s of todo) if (!started.has(s.raw)) agentsStarting.delete(s.raw);
+    agentsRepaint();
+  }
+}
+/** One session for one line, in its own tab. True when it started; when it did not, whatever stopped it has said why. */
+async function startSuggestion(s, background) {
+  const say = s.agent ? '/aios:agent ' + s.agent + ' — ' + s.task : s.command + (s.url ? ' ' + s.url : '');
+  if (untypable(say)) return false;
+  try {
+    const name = await window.glassShell.askUnique(safeSessionName(s.agent || String(s.command).replace(/^\/(?:[\w-]+:)?/, ''), 'task'), openPaneNames());
+    const handed = await window.glassShell.taskHandoff(say, name);
+    if (handed && typeof handed === 'object') { toast(t('handoff.failed', { why: handed.error })); return false; }
+    return (await createPane({ name, background, cmd: `${CLAUDE}${addDirArgs(taskFileOf(handed))} --name ${shq(name)} ${shq(handed)}` })) != null;
+  } catch (e) { toast(t('suggestion.failed', { task: suggestionLabel(s.task).slice(0, 60), why: String((e && e.message) || e) })); return false; }
 }
 
 /* ── panel action button — the extension's `.btn` (label · key · count) ─────── */
@@ -1094,7 +1173,13 @@ setInterval(refreshSalutes, 60 * 1000);
    cover a window that is VISIBLE but unfocused, which is most of the time this app is open.
    The class is the whole mechanism; `animation-play-state: paused` in the stylesheet does the
    rest, and it covers animations we did not write. */
-const markFocus = () => document.body.classList.toggle('unfocused', !document.hasFocus());
+const markFocus = () => {
+  const away = !document.hasFocus();
+  document.body.classList.toggle('unfocused', away);
+  /* An entrance starts invisible, so one paused here would leave its row an empty box until the window is in front again
+     (#280). It is cut short instead: the row is simply there. */
+  if (away) for (const n of document.querySelectorAll('.is-new')) n.classList.remove('is-new');
+};
 window.addEventListener('focus', markFocus);
 window.addEventListener('blur', markFocus);
 document.addEventListener('visibilitychange', markFocus);
@@ -1112,7 +1197,7 @@ window.addEventListener('focus', () => void refreshConnectors());
    touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
    never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
 const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
-const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+const TRUST_TOAST_MS = 30000;   // at most: Claude Code's question can take a while to appear, and the notice goes once it is answered
 let openingProtected = false;
 async function openProtected() {
   const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
@@ -1124,8 +1209,18 @@ async function openProtected() {
     if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
     for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
     const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
-    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+    if (id != null && l.asksTrust) retireWhen(toast(t('protected.trust'), TRUST_TOAST_MS), () => trustAnswered(id));
   } finally { openingProtected = false; }
+}
+/* #431: has Claude Code's trust question in this tab been answered? Yes: the session starts on its first prompt at once, so
+   it reads as working. No: Claude Code ends, and the tab with it. A session that is only registered is not an answer: it can
+   be, with the question still open. */
+function trustAnswered(id) {
+  const p = panes.get(id);
+  if (!p || p.exited) return true;
+  const m = pulse.lastRunning || {};
+  const row = p.sessionId ? (m.alive || m.running || []).find((a) => a.id === p.sessionId) : null;
+  return !!row && /^(busy|shell)$/i.test(String(row.status || ''));
 }
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
@@ -1341,7 +1436,7 @@ async function refreshHealth() {
     help.addEventListener('click', () => void openHealthHelp(notGreen, badJobs));
     H.appendChild(help);
   }
-  H.style.display = rows.length || jobs.length ? '' : 'none';
+  showPanelCard(H, rows.length > 0 || jobs.length > 0);
   feedPrime('health');
 }
 
@@ -1399,19 +1494,77 @@ function boardWhen(ms) {
   return new Date(ms).toLocaleString(tag, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+/** #220: "Give your AIOS a face", where the avatar will be. It has the id the avatar's card will have, so a place or a
+ *  fold the operator gave it carries over. The click runs /avatar in the primary session, which asks its questions there.
+ *  True when the card is new. */
+function paintAvatarInvite(panel, name) {
+  let b = boardCards.get(name);
+  const isNew = !b || !b.invite;
+  if (isNew) {
+    if (b) b.card.remove();
+    b = { card: el('div', 'pcard'), icon: 'robot', invite: true };
+    b.card.id = boardCardId(name);
+    boardCards.set(name, b);
+    panel.appendChild(b.card);
+  }
+  const loc = window.i18n.getLocale();
+  if (b.sig === loc) return false;
+  b.sig = loc;
+  const make = el('button', 'phhelp', t('avatar.make'));
+  make.type = 'button';
+  make.addEventListener('click', () => void runInPrimary('/avatar'));
+  b.card.replaceChildren(pulseTitle(b.card, b.card.id, t('avatar.title')), el('div', 'avatarnote', t('avatar.note')), make);
+  return isNew;
+}
+
+/* #424: "Add your own card", after the last card. A session named `card` runs the framework's /aios:card, which brings the ideas
+   and makes the card there. A live one is brought back; a restored tab that was never reopened gives way to a new one, as with
+   the protected session. It has no title, so it is not a card: it stays last wherever the cards are moved. */
+let openingAddCard = false;
+async function openAddCard() {
+  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'card' && !p.exited);
+  if (live) { setActive(live[0]); return; }
+  if (openingAddCard) return;   // a second click while the first one starts
+  openingAddCard = true;
+  try {
+    for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'card') closePane(id);
+    await createPane({ name: 'card', cmd: CLAUDE + ' --name card ' + shq('/aios:card') });
+  } finally { openingAddCard = false; }
+}
+async function paintAddCard(panel) {
+  const show = !addCardHidden && await window.glassShell.canAddCard().catch(() => false);
+  let b = document.getElementById('pAddCard');
+  if (!show) { if (b) b.remove(); return; }
+  if (!b) {
+    b = el('button', 'paddcard');
+    b.id = 'pAddCard'; b.type = 'button';
+    b.addEventListener('click', openAddCard);
+    panel.appendChild(b);
+  }
+  if (b.dataset.words === t('boards.add')) return;   // unchanged: leave it alone, focus included
+  b.dataset.words = t('boards.add');
+  b.innerHTML = icon('plus', 14);
+  b.append(el('span', '', t('boards.add')));
+  b.title = t('boards.addTip');
+}
+
 async function refreshBoards() {
   const panel = document.getElementById('panel');
   if (!panel || !window.glassShell.listBoards) return;
+  void paintAddCard(panel);
   let rows = [];
   try { rows = await window.glassShell.listBoards(); } catch { rows = []; }
+  const invite = avatarInviteHidden ? '' : await window.glassShell.avatarInvite().catch(() => '');
   const seen = new Set(rows.map((r) => r.name));
+  if (invite) seen.add(invite);
   for (const [name, b] of boardCards) {   // a deleted folder takes its card with it
     if (!seen.has(name)) { b.card.remove(); boardCards.delete(name); }
   }
   let added = false;
   for (const r of rows) {
     let b = boardCards.get(r.name);
-    if (!b) {
+    const placeholder = b && b.invite ? b.card : null;   // #220: the avatar is here; its card takes the placeholder's place
+    if (!b || placeholder) {
       const card = el('div', 'pcard pboard');
       card.id = boardCardId(r.name);
       const frame = document.createElement('iframe');
@@ -1423,7 +1576,7 @@ async function refreshBoards() {
       const wrap = el('div', 'boardwrap');           // resizable by its corner; the page cannot size itself (no scripts)
       wrap.appendChild(frame);
       card.appendChild(wrap);
-      panel.appendChild(card);
+      if (placeholder) placeholder.replaceWith(card); else panel.appendChild(card);
       b = { card, frame, wrap, url: '' };
       boardCards.set(r.name, b);
       added = true;
@@ -1453,6 +1606,7 @@ async function refreshBoards() {
       b.card.insertBefore(row, b.wrap);
     }
   }
+  if (invite && !rows.some((r) => r.name === invite) && paintAvatarInvite(panel, invite)) added = true;
   if (added) applyPulseOrder();   // a board the operator already moved goes back where they put it
 }
 
@@ -1564,7 +1718,7 @@ async function refreshConnectors() {
     C.appendChild(e);
   }
 
-  C.style.display = '';
+  showPanelCard(C, true);
 }
 
 /* Mirrors runSection — same caret, same count chip, same persistence shape, so the Connectors card
@@ -2034,7 +2188,9 @@ function feedMark(node, coll, key) {
   if (FEED.seen.has(k)) return;
   FEED.seen.add(k);
   if (!FEED.primed.has(coll)) return;
-  node.classList.remove('is-new'); void node.offsetWidth; // retrigger on reused nodes (nudge)
+  node.classList.remove('is-new');
+  if (document.hidden || document.body.classList.contains('unfocused')) return;   // nobody is looking and the entrance could not run: just there (#280)
+  void node.offsetWidth; // retrigger on reused nodes (nudge)
   node.classList.add('is-new');
 }
 function feedPrime(...colls) { for (const c of colls) FEED.primed.add(c); }
@@ -2261,6 +2417,7 @@ function pgroupRunner(box) {
 function renderPulseRunning(m) {
   if (m && Array.isArray(m.running)) {
     pulse.lastRunning = m;
+    chatSkinTeamTick();
     /* A session ENDS when the registry says so — not when a title looks unfamiliar. This is
        the positive evidence the title listener cannot give: a pane that once carried a
        confirmed session name, whose name is no longer live, is a shell now. Ctrl+C twice
@@ -2445,7 +2602,7 @@ async function closeAllSessions(sessions) {
   // 1. broadcast the non-interactive capture — each session wraps ITSELF up (race-safe)
   for (const a of picked) {
     const hit = byName(a.name, a.id);
-    if (hit && !panes.get(hit[0]).exited) submitToPty(hit[0], '/aios:close-session --auto');
+    if (hit && !panes.get(hit[0]).exited && !inTmux(hit)) submitToPty(hit[0], '/aios:close-session --auto');
     else if (a.pid) void window.glassShell.sessionSignal(a.pid, 'SIGTERM');
   }
   toast(t('pulse.closeAllSent', { n: picked.length, primary }));
@@ -2654,7 +2811,7 @@ async function endSession({ name, pid = null, paneId = null, sessionId = null })
   };
   const capture = () => {
     const id = pane();
-    if (id !== null) {
+    if (id !== null && !panes.get(id).attached) {
       /* --auto, not the interactive form: this caller has nobody to answer a label prompt. */
       submitToPty(id, '/aios:close-session --auto');
       setActive(id);
@@ -2752,9 +2909,10 @@ function sessionRow(a) {
   const open = () => {
     const hit = byName(a.name, a.id);
     if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); return; }
-    const cmd = a.id ? `${CLAUDE} --resume ${shq(a.id)}` : `${CLAUDE} --resume`;
-    void createPane({ name: a.name, cmd });
-    toast(t('session.resuming', { name: a.name }));
+    /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
+       there is nothing to go by, so it only says where it is. createPane does the looking. */
+    if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
+    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -2771,13 +2929,13 @@ function sessionRow(a) {
   if (nCount && nb) { const bdg = el('span', 'notebadge', String(nCount)); nb.appendChild(bdg); }
   if (s.cls === 'busy') actBtn('stop', t('session.interrupt'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) window.glassShell.ptyWrite(hit[0], '\x1b');
+    if (hit && !inTmux(hit)) window.glassShell.ptyWrite(hit[0], '\x1b');
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGINT'); toast(t('session.interrupted', { name: a.name })); }
   });
   // Close session: type /close-session if in-window, else graceful SIGTERM
   actBtn('logout', t('session.close'), '', () => {
     const hit = byName(a.name, a.id);
-    if (hit) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
+    if (hit && !inTmux(hit)) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGTERM'); toast(t('session.closing', { name: a.name })); }
   });
   // Kill: behavior is configurable (Glass killBehavior parity). One decision site,
@@ -3688,7 +3846,7 @@ function tgChip(gid, z) {
     try { ev.dataTransfer.setData('application/x-aios-tab', 'group:' + gid); } catch { /* older engines */ }
     c.classList.add('dragging');
   });
-  c.addEventListener('dragend', () => { dragTab = null; c.classList.remove('dragging'); clearDropHint(); });
+  c.addEventListener('dragend', () => endTabDrag(c));
   c.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void tgChipMenu(gid, z); });
   return c;
 }
@@ -4236,13 +4394,24 @@ function unsplitZone(z) {
   saveLayout();
 }
 
+/** Give a terminal tab the keyboard. In chat view the caret belongs in the composer; the xterm is only focused when a dialog
+    has brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
+function focusTerm(p) {
+  if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+}
+/** The keyboard, back to the tab in front of strip `z`, and nothing else: no tab changes, no group unfolds, nothing scrolls. */
+function keyboardToFront(z) {
+  const p = panes.get(active[z]);
+  if (p && p.kind === 'term') focusTerm(p);
+}
+
 function setActive(id) {
   const p = panes.get(id);
   if (!p) return;
   /* #28 — OPENING A RESTORED TAB IS WHAT RESUMES IT. The placeholder never becomes the active
      pane itself: it hands over to a real session in its place, so everything that assumes an
      active pane has a pty keeps holding. */
-  if (p.kind === 'restore') { void materializeRestore(id); return; }
+  if (p.kind === 'restore') { p.behind = false; void materializeRestore(id); return; }   // opened by hand: it comes to the front
   if (p.kind === 'browser' && p.wake) p.wake();   // #317: a reopened browser tab loads when it is first opened
   const z = zoneOf(p);
   /* Clicking a HIDDEN pane's tab while split swaps it into the half the operator was focused in,
@@ -4273,15 +4442,15 @@ function setActive(id) {
       if (nm) nm.classList.remove('unseen');
     }, UNSEEN_CLEAR_ON_CHOOSE_MS);
   }
-  if (p.sessionId) persistSessions();   // #28 — which one to resume first, next launch
+  /* Which tab is in front is part of what a restart brings back: a session (#28), a file, a page, a browser tab, or Home
+     over them (#363). With nothing else open there is nothing to save, and at launch a save would empty the one on offer. */
+  if (p.sessionId || [...panes.values()].some((q) => q.sessionId || q.kind === 'browser' || (q.kind === 'term' && !q.exited) || (q.kind === 'view' && !/^::(home|whatsnew)$/.test(q.path || '')))) persistSessions();
   setVisible(z);
   // keep the active tab reachable when the strip has scrolled past the window
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
   if (p.kind === 'term') {
     p.fit.fit();
-    /* In chat view the caret belongs in the composer; the xterm is only focused when a dialog has
-       brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
-    if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+    focusTerm(p);
   }
   // auto-reveal: the explorer follows the active file tab (skips synthetic ::tabs)
   if (p.kind === 'view' && p.path && EXPLORER.autoReveal && !String(p.path).startsWith('::')) void revealPath(p.path);
@@ -4687,7 +4856,7 @@ function makeTab(id, name, iconName) {
            set and must survive — that is the half of tab renaming the two v0.7.0 fixes could not cover.
            `manualName` is therefore set ONLY here, never for a session: setting it on a session
            would block the forward dance and re-create the mismatch from the other side. */
-        if (pane.isSession && !pane.exited) {
+        if (pane.isSession && !pane.exited && !pane.attached) {
           pane.manualName = false;   // #278 (review): the operator renamed the SESSION, so the tab follows the name it announces
           submitToPty(id, '/rename ' + next);
           toast(t('tab.renameSession', { name: next }));
@@ -4719,7 +4888,7 @@ function makeTab(id, name, iconName) {
     try { ev.dataTransfer.setData('application/x-aios-tab', String(id)); } catch { /* older engines */ }
     tab.classList.add('dragging');
   });
-  tab.addEventListener('dragend', () => { dragTab = null; tab.classList.remove('dragging'); clearDropHint(); });
+  tab.addEventListener('dragend', () => endTabDrag(tab));
   tab.addEventListener('dragover', (ev) => {
     if (!dragTab) return;
     const p = panes.get(id);
@@ -4742,9 +4911,32 @@ function makeTab(id, name, iconName) {
     if (dragTab.group) tgMoveGroup(dragTab.zone, dragTab.group, id, (ev.clientX - r.left) > r.width / 2);   // a pill was dragged: the whole group moves
     else moveTab(dragTab.zone, dragTab.id, id, (ev.clientX - r.left) > r.width / 2);
     clearDropHint();
+    const moved = dragTab;
     dragTab = null;
+    focusAfterTabDrop(moved);
   });
   return tab;
+}
+
+/* A DROPPED TAB COMES TO THE FRONT, as in a browser. A tab is a button, so pressing it to drag takes the
+   keyboard out of the terminal; a drag never ends in a click, and the click is the only thing that
+   activates a tab and puts the caret back. Without this the keyboard stayed on the dragged button, or on
+   nothing once the strip was repainted, and typing reached no session.
+   Two cases keep what was in front and only get the keyboard back: a group pill (it names no single tab),
+   and a restored placeholder, which resumes its session when activated — moving it must not do that. */
+function focusAfterTabDrop(d) {
+  if (!d) return;
+  const dp = d.group ? null : panes.get(d.id);
+  if (dp && dp.kind !== 'restore') setActive(d.id); else keyboardToFront(d.zone);
+}
+/* A tab or a pill let go WITHOUT a drop (on itself, outside the strip, Escape): the press took the keyboard all the same, so
+   it goes back to the tab in front. Every drop that was taken has cleared dragTab by now. */
+function endTabDrag(el) {
+  const letGo = dragTab;
+  dragTab = null;
+  el.classList.remove('dragging');
+  clearDropHint();
+  if (letGo) keyboardToFront(letGo.zone);
 }
 
 let dragTab = null;
@@ -4917,7 +5109,30 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
+/* #299: the session `cmd` would reopen already runs. Go to it: its tab here, or the tmux it runs in, opened in a tab. Anywhere
+   else, say where it is. Resolves to the tab, or null. A request from the bus never lands in a tmux: its message would be
+   typed nowhere, so it is told instead, like any session outside the App. */
+async function goToHolder(h, name, { background = false, bus = false } = {}) {
+  const who = h.name || name;
+  const open = [...panes.entries()].find(([id, p]) => !p.exited && (id === h.pane || p.attached === h.pid)) || (h.inApp && byName(who));
+  if (open && !open[1].exited) { if (background) markActivity(open[0]); else setActive(open[0]); return open[0]; }
+  if (h.inApp) { toast(t('restore.alreadyRunning', { name: who })); return null; }
+  if (!h.attach || bus) { toast(t('session.heldOutside', { name: who, pid: String(h.pid) })); return null; }
+  const id = await createPane({ name: who, cmd: h.attach, bypassReady: true, background });
+  if (id == null) return null;
+  panes.get(id).attached = h.pid;   // not saved for a restart: it would come back as an empty terminal under the session's name
+  persistSessions();
+  toast(t('session.openedTmux', { name: who }));
+  return id;
+}
+
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+  /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
+     the two setup gates: nothing new starts. */
+  if (cmd) {
+    const h = await window.glassShell.sessionHolder(cmd).catch(() => null);
+    if (h) return goToHolder(h, name, { background, bus });
+  }
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
@@ -4945,7 +5160,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
   let oscPane = null;
   term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, behind: background, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
   if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
   oscPane = id;
   const tab = makeTab(id, name, 'term');
@@ -4972,6 +5187,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
      the command before this point ran it at 80×24 and then resized underneath it, which is
      what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (onStart) onStart();
   if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
   wireTermPane(id, p, { el, twrap, cwd });
   paintRunning(); // reflect the new terminal in the RUNNING card immediately
@@ -5116,10 +5332,10 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
     if (e.type === 'keydown' && handleChord(e)) return false; // ⌘⌥G chords win everywhere
     if ((e.metaKey || e.ctrlKey) && ['k', 'p', 'j'].includes(e.key.toLowerCase())) return false; // app shortcuts win
     /* Option types the character your keyboard makes, when it makes a plain one. */
-    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
+    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); noteKeys(id, ch); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
     /* Shift+Enter is a newline, not a send (see shiftEnterSeq) — in a Claude session only. A plain shell has no use for ESC CR:
        bash rings the bell and the command does not run (0.15.1 review). */
-    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
+    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); noteKeys(id, nl); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
     const clip = termClipboardKey(e, IS_MAC, term.hasSelection(), IS_LINUX);
     if (clip === 'copy') {
       // preventDefault so the keystroke stays handled: no ^C for the pty, and on Ctrl+Shift+C
@@ -5154,11 +5370,11 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
        Claude Code were being read as a series of submissions instead of one block. The
        hand-rolled path was not just redundant, it was the wrong one. ⌘C still needs help
        (xterm has no native copy for a terminal selection), which is why it stays. */
-    if (k === 'ArrowLeft') { window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
-    if (k === 'ArrowRight') { window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
+    if (k === 'ArrowLeft') { noteKeys(id, '\x01'); window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
+    if (k === 'ArrowRight') { noteKeys(id, '\x05'); window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
     if (k === 'ArrowUp') { term.scrollToTop(); return false; }
     if (k === 'ArrowDown') { term.scrollToBottom(); return false; }
-    if (k === 'Backspace') { window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
+    if (k === 'Backspace') { noteKeys(id, '\x15'); window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
     return true;
   });
   // the container can change size without a window resize (splitter drag, zone expand,
@@ -5183,6 +5399,8 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
   term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
+  /* #382: an input method holds text the terminal has not been given yet. */
+  if (term.textarea) term.textarea.addEventListener('compositionstart', () => { const inp = window.glassShell.ptyInput(id); if (inp) p.imeAt = inp.n; });
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5213,6 +5431,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
        they just set. Naming is cosmetic, so an operator's choice simply outranks the announcement;
        DELIVERABILITY below is untouched, because that needs proof and a label is not proof. */
     if (!panes.get(id)?.manualName) renamePane(id, nm);
+    if (p.attached) return;   // #299: a tmux that passes the session's title on. The tab is a view of that tmux, whatever it shows, never the session
     /* Review blocker 6: confirm against every registered session, not the panel's filtered list. */
     const running = ((pulse.lastRunning || {}).alive || (pulse.lastRunning || {}).running || []);
     /* name-ok: the FIRST guess only. When the name turns out to be ambiguous the block below
@@ -5269,8 +5488,7 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
    any key since the last Enter / Ctrl-C OUTSIDE a bracketed paste (a paste can carry line
    breaks and is still a draft; an up-arrow recalls an old prompt, so escapes count as keys). */
 const BUS_DEFERRED_TYPING = 'deferred: the operator is typing in this session';   // commandBus matches it
-/* A draft with no key for 3 min is abandoned (an Esc or a digit leaves composing set with nothing to
-   clear it); after that the bus may type. Same limit as main's COMPOSE_STALE_MS. */
+/* No key for this long: the operator is not in the middle of typing, so the caret's place can be trusted (chatSkinCaretAtStart). */
 const BUS_COMPOSE_STALE_MS = 3 * 60 * 1000;
 /* Terminal-generated replies arrive through the same onData as keys: focus in/out, cursor-position and
    device-attribute reports, mode reports, OSC answers, mouse reports. None of them is the operator writing. */
@@ -5281,6 +5499,38 @@ const CARET_MOVE = /\x1b\[(?:\d+(?:;\d+)?)?[ABCDHF]|\x1bO[ABCDHF]|\x1b\[[1478]~|
 /* A left-button press reported by the terminal (SGR or legacy form): a click that can move the caret, in a program that asks for
    clicks. Claude Code 2.1.351 asks for none (it turns on bracketed paste only), so today a click cannot move its caret. */
 const CARET_CLICK = /\x1b\[<0;\d+;\d+M|\x1b\[M /;
+/* #433: must a bus message wait before it is typed into this pane? The rule is mustWaitForBox in @the-aios/surface-core/sendGuards
+   (a page cannot import it; busHoldWhileTyping.test.ts runs both over the same cases). */
+function busMustWait(p) {
+  if (Date.now() - (p.lastKeyAt || 0) < 8000) return true;
+  const box = promptBoxState(p);
+  return box === 'text' || (box === 'unknown' && !!p.composing);
+}
+/* The last bus message typed here is still in the box, whole and unsent: its Enter was lost. Compared without spaces, because
+   the box wraps a long line. Never while the operator is at the keys.
+   Over 800 characters Claude Code draws "[Pasted text #1]" (or "#1 +5 lines") in place of the text, with whatever arrived after
+   that read behind it: "[Pasted text #2]ND" (measured, 2.1.358). A label says nothing about whose text it is, so it counts only
+   when the rest fits and nobody has pressed a key in this pane since the message was typed. */
+function busTextWaiting(p) {
+  if (!p.busTyped || Date.now() - (p.lastKeyAt || 0) < 8000) return false;
+  const box = chatSkinPromptDraft(p, true).replace(/\s+/g, ''), untouched = !!p.busTypedAt && (p.lastKeyAt || 0) <= p.busTypedAt;
+  if (promptBoxAt(p)?.cut) return untouched && !!box && p.busTyped.endsWith(box);   // too tall for the terminal: it shows the end
+  if (box === p.busTyped) return true;
+  const shown = box.split(/\[Pastedtext#\d+(?:\+\d+lines?)?\]/);
+  if (shown.length < 2 || p.busTyped.length < 400 || !untouched) return false;
+  /* The pieces shown, in order, each label standing for one character or more. Leftmost first is enough, and stays quick. */
+  const last = shown.pop(), head = shown.shift();
+  if (!p.busTyped.startsWith(head)) return false;
+  let at = head.length;
+  for (const piece of shown) { const i = p.busTyped.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
+  return p.busTyped.length - last.length > at && p.busTyped.endsWith(last);
+}
+/* Every key counts the same, whichever way it goes in: the ones attachCustomKeyEventHandler writes itself (⌘← ⌘→ ⌘⌫, Shift+Enter,
+   a character made with Option) are noted here as term.onData notes the rest. */
+function noteKeys(id, d) {
+  const p = panes.get(id);
+  if (p) { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); }
+}
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
   const click = CARET_CLICK.test(d);
@@ -5508,8 +5758,11 @@ function fitTerms() {
 window.glassShell.onPtyData((m) => {
   const p = panes.get(m.id);
   if (!p || p.kind !== 'term') return;
+  const drawn = m.data.lastIndexOf('\x1b[?25h'), hid = m.data.lastIndexOf('\x1b[?25l');
+  if (drawn !== hid) p.frameOpen = hid > drawn;   // Claude Code hides the cursor while it paints a frame (chatSkinFrameState)
   p.lastPtyAt = Date.now();   // the chat view's "working" indicator and stalled-transcript check read this
   p.term.write(m.data, p.chatSkin && p.view === 'chat' ? () => { chatSkinFrameState(p.chatSkin, m.data); chatSkinScreenSoon(m.id, p); } : undefined);   // the callback fires once xterm has PARSED the bytes
+  boxLookSoon(m.id, p);   // #382
   if (UNATTENDED !== 'off' && p.isSession && !p.uaDone && RESUME_CMD.test(p.cmd || '')) unattendedScan(m.id, p, m.data);
   if (p.scheduleAtlasClear) p.scheduleAtlasClear((m.data || '').length);   // volume-gated; see its definition
   // pty-grade theater: tail the latest meaningful output line into the ticker
@@ -6310,8 +6563,8 @@ function sessionsSnapshot() {
     for (const id of tabOrder[z]) {
       const p = panes.get(id);
       if (!p || p.sessionId) continue;
-      const group = tgOf(id) ? { group: tgOf(id) } : {};
-      if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
+      const group = { ...(tgOf(id) ? { group: tgOf(id) } : {}), ...(active[z] === id ? { front: true } : {}) };   // #363: the tab in front of its half
+      if (p.kind === 'term' && !p.exited && !p.isSession && !p.attached) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
       else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
@@ -6379,7 +6632,7 @@ function createRestoreTab(s) {
   const tab = makeTab(id, s.name, 'term');
   tab.classList.add('restoring');
   tab.title = t('restore.tabHint');
-  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '',
+  const p = { kind: 'restore', name: s.name, el: box, tab, sessionId: s.sessionId, cwd: s.cwd || '', behind: s.behind === true,
               manualName: !!s.manual, exited: false, group: s.group && tabGroups.has(s.group) ? s.group : '',
               groupDef: s.group && tabGroups.has(s.group) ? { ...tabGroups.get(s.group), fold: { ...tgFold(tabGroups.get(s.group)) } } : null };   // to bring the group back if it was pruned meanwhile
   go.addEventListener('click', () => void materializeRestore(id));
@@ -6399,16 +6652,13 @@ async function materializeRestore(id) {
   /* app#59 — never start a second process on a transcript that is already live (a bus `resume`
      may have reopened it first, or another terminal holds it). Two processes on one transcript fork
      the conversation and make the name ambiguous to the bus. Already in one of our tabs → go there;
-     running elsewhere → say so, and drop the placeholder instead of duplicating it. */
+     running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  if (await window.glassShell.sessionIsLive(ph.sessionId).catch(() => false)) {
-    closePane(id);
-    toast(t('restore.alreadyRunning', { name: ph.name }));
-    return true;
-  }
   const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
-  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined });
+  const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
+  if (held) { closePane(id); await goToHolder(held, ph.name, { background: ph.behind === true }); return true; }
+  const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
   if (newId == null) {
     /* Refused before it started (Claude missing, setup incomplete). Keep the tab and say so —
        dropping it would lose the one thing the operator asked to keep. */
@@ -6442,7 +6692,7 @@ async function materializeRestore(id) {
     tgRepaint();
   }
   paintStrip(z);
-  setActive(newId);
+  if (!ph.behind) setActive(newId);   // read again here: the operator may have opened it while it started
   persistSessions();
   return true;
 }
@@ -6459,18 +6709,21 @@ function tgAdopt(saved) {
 
 /* The terminals and file tabs of the last run, back in their groups (see sessionsSnapshot). Cheap and processless to bring back,
    so they come with the sessions: in unattended mode, on the operator's yes to the offer, or on their own when nothing else was open. */
-async function restoreOthers(saved) {
+async function restoreOthers(saved, keepFront = null) {
   const list = Array.isArray(saved.others) ? saved.others.slice(0, 40) : [];
   if (!list.length) return;
   tgAdopt(saved);
   tgPruneHold++;
+  /* #363: every tab comes back BEHIND, and then the one that was in front of its half comes forward, whatever its kind.
+     Not in the half of `keepFront` (the terminal a recovered page has just put in front). */
+  const front = [];
   try {
     for (const o of list) {
       let id = null;
       if (o && o.kind === 'term') {
         id = await createPane({ name: String(o.name || 'terminal').slice(0, 60), cwd: typeof o.cwd === 'string' && o.cwd ? o.cwd : undefined, background: true });
       } else if (o && o.kind === 'view' && typeof o.path === 'string') {
-        await openViewer(o.path);
+        await openViewer(o.path, { background: true });
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
       } else if (o && o.kind === 'browser' && browserRestoreUrl(o.url)) {
@@ -6486,14 +6739,24 @@ async function restoreOthers(saved) {
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
+      if (np && o.front === true) front.push(id);
     }
   } catch (e) { console.error('[restore] other tabs', e); }
   finally { tgPruneHold--; }
   tgRepaint();
+  const kept = keepFront != null ? panes.get(keepFront) : null;
+  for (const id of front) {
+    const p = panes.get(id);
+    if (p && !(kept && zoneOf(kept) === zoneOf(p))) setActive(id);
+  }
   persistSessions();
 }
 
 /** On launch: offer back what was open, lazily. */
+/* Another tab was in front of the half the sessions live in (a plain terminal; a file, a page or a browser tab when there is
+   one half): what the launch starts by itself stays behind it (#363). */
+const otherWasInFront = (saved) => (Array.isArray(saved.others) ? saved.others : []).some((o) => o && o.front === true
+  && zoneOf({ kind: o.kind === 'term' ? 'term' : 'view' }) === zoneOf({ kind: 'restore' }));
 async function offerRestore() {
   if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
@@ -6501,12 +6764,12 @@ async function offerRestore() {
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
   let where = {};
   try { where = await window.glassShell.locateSessions(saved.sessions.map((x) => x.sessionId)); } catch { where = {}; }
-  const ready = [], missing = [], elsewhere = [];
+  const ready = [], missing = [], elsewhere = [], behind = otherWasInFront(saved);
   for (const x of saved.sessions) {
     const w = where[x.sessionId];
     if (!w || !w.exists) missing.push(x.name);
     else if (w.live) elsewhere.push(x.name);
-    else ready.push(x);
+    else ready.push(behind ? { ...x, behind } : x);
   }
   const report = (n) => [
     n ? t('restore.done', { n: String(n) }) : '',
@@ -6532,7 +6795,7 @@ async function offerRestore() {
     void restoreOthers(saved);
     toast([t('unattended.restoring', { n: String(order.length) }), report(0)].filter(Boolean).join(' · '));
     void materializeInSequence(ids).then(() => {
-      const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
+      const back = saved.active && [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId === saved.active);
       if (back) setActive(back[0]);
     }).catch((e) => console.error('[unattended] restore sequence failed', e));
     return;
@@ -6614,7 +6877,7 @@ async function adoptLivePtys() {
   const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
   const front = back ? back[0] : live[0].id;
   setActive(front);
-  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') }, front);
   tgRepaint();
   if (panes.has(front)) setActive(front);
   persistSessions();
@@ -6636,6 +6899,7 @@ function mountLivePane(m, s, o, u) {
   const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
               isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
   if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  p.caretMoved = true;   // what was typed here before is not known (a reloaded window), so the caret's place proves nothing until the next Enter
   if (s && s.manual) p.manualName = true;
   const group = (s && s.group) || (o && o.group) || '';
   if (group && tabGroups.has(group)) p.group = group;
@@ -6922,10 +7186,11 @@ async function openViewer(p, o = {}) {
   seenExport(p);   // an opened export is no longer new
   const ro = !!o.bus;
   const behind = ro && openBehind(o);
+  const background = !ro && !!o.background;   // restored (#363)
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === p && !!pane.readOnly === ro) {
       if (ro) { closePane(id); break; }   // asked again: the old snapshot goes, the fresh one opens below
-      setActive(id);
+      if (!background) setActive(id);
       return;
     }
   }
@@ -6964,7 +7229,7 @@ async function openViewer(p, o = {}) {
   const paneObj = { kind: 'view', name, el, tab, path: file.path, readOnly: ro };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
-  homePane(id, paneObj, { fresh: true });
+  homePane(id, paneObj, { fresh: !background });
 
   const renderable = MD_EXT.test(name) || HTML_EXT.test(name) || IMG_EXT.test(name) || PDF_EXT.test(name);
   const editable = !ro && !(IMG_EXT.test(name) || PDF_EXT.test(name));
@@ -7269,7 +7534,7 @@ async function openViewer(p, o = {}) {
 
   paint();
   if (behind) { markActivity(id); toast(t('viewer.openedBehind', { by: String(o.by || ''), name })); }
-  else setActive(id);
+  else if (!background) setActive(id);
   persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
@@ -7509,7 +7774,7 @@ function openTerminalHere(p, isDir) {
 }
 function sendPathToTerminal(p) {
   const id = active.term != null ? active.term : (active.main != null && panes.get(active.main)?.kind === 'term' ? active.main : null);
-  if (id != null) { if (untypable(p)) return; window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
+  if (id != null) { if (untypable(p)) return; noteKeys(id, 'path'); window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
   else toast(t('ctx.openTerminalFirst'));
 }
 
@@ -8069,7 +8334,7 @@ window.glassShell.onFileChanged?.((m) => {
 /* The framework or vault just appeared (or moved). The tree was built when neither existed, so it
    is not stale — it is empty, next to a vault full of files. Rebuild it rather than waiting for a
    file event inside roots we were never watching. */
-window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); });
+window.glassShell.onRootsChanged(() => { void paintExplorer(); refreshGit(); window.dispatchEvent(new Event('aios-roots')); });
 /* Claude's own config changed — from an inline `/config`, another session, or a hand edit. Repaint
    an OPEN Settings tab so the mirror is current without the operator reopening it. Only repaints
    what is on screen: a hidden tab rebuilds when it is shown, which is the same deferral the
@@ -8304,7 +8569,9 @@ async function maybeAskLid(st) {
   if (res && res.lid && res.lid.error && res.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + res.lid.error);
 }
 let caffTip = '';   // the hover text, kept outside paint so the tip element can read it any time
+let caffListener = null;   // the open Settings page's lid row, if there is one
 function paintCaffeine(st) {
+  if (caffListener) caffListener(st);
   caffState = st;
   if (!dragCaffeine) return;
   const on = !!(st && st.on);
@@ -8709,6 +8976,17 @@ const byName = (name, id) => {
   return named.find(([, p]) => !p.exited) || named[0];   // a live session before an ended tab
 };
 
+/* #299: a tab the App opened on the tmux a session runs in. The operator can switch that tmux to another window, a shell for one,
+   so the App types nothing there: Close and Stop go to the session's process (its pid, returned here), and a command that was
+   meant for the session is left to the operator, with the tab in front. */
+const inTmux = (hit) => panes.get(hit[0]).attached || 0;
+function tellTmux(hit, slash) {
+  if (!inTmux(hit)) return false;
+  setActive(hit[0]);
+  toast(t('session.typeInTmux', { name: panes.get(hit[0]).name, cmd: slash }));
+  return true;
+}
+
 /** More than one pane answers to this name — so a name alone cannot say which is meant. */
 /* A tab whose session ended (p.exited, set by onPtyExit) is not a session: closed from outside the
    App it keeps its name, and counting it made every later message to that name "ambiguous". */
@@ -8888,6 +9166,7 @@ window.glassShell.onIntent(async (m) => {
       }
       return;
     }
+    case 'askByName':   // the bus asks whether it may type (`look`): the same checks, and nothing is typed
     case 'sendByName': {
       /* A `send` addresses a SESSION. Typing into a pane that merely still carries the name is
          how a brief ended up executing at a bash prompt. Report the outcome back so the bus can
@@ -8905,21 +9184,17 @@ window.glassShell.onIntent(async (m) => {
       const hit = byName(m.name, m.id);
       const p = hit ? panes.get(hit[0]) : null;
       if (!p || p.exited) { window.glassShell.busSendResult(m.name, false, 'no pane by that name in this surface'); return; }
+      if (p.attached) { window.glassShell.busSendResult(m.name, false, 'it runs in tmux, and AIOS types nothing there'); return; }   // #299
       if (!p.isSession) { window.glassShell.busSendResult(m.name, false, 'that pane is no longer running the session (its Claude exited; it is a shell now)'); return; }
-      /* #81: the last word is the pane's, with no gap: if its operator is writing now, say so and type
-         nothing. The bus keeps the request and does not spend an attempt on it. */
-      const staleMs = Number(m.staleMs) > 0 ? Number(m.staleMs) : BUS_COMPOSE_STALE_MS;   // the bus decides by the target's Claude Code
-      const typingNow = () => { const sinceKey = Date.now() - (p.lastKeyAt || 0); return (p.composing && sinceKey < staleMs) || sinceKey < 8000; };
-      if (typingNow()) {
+      /* #81, #433: the last word is the pane's, with no gap: while its box holds text that was not sent, say so and type
+         nothing. The bus keeps the request and does not spend an attempt on it. The one text that does not count is this
+         same message, typed before and still unsent (`m.again`): it needs its Enter, not a second copy. */
+      const ours = () => !!m.again && busTextWaiting(p);
+      if (busMustWait(p) && !ours()) {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
-      /* A draft left untouched past the limit is set aside, never glued to the message: Ctrl+S is
-         Claude Code's prompt stash, which empties the box and puts the draft back after the next
-         send. Measured in the 0.13.0 round on Claude Code 2.1.312: without it, "hello draft" was
-         submitted as the message's first words; with it, the message went alone and the draft came
-         back. On an empty box Ctrl+S does nothing, so a stale flag (a lone Esc) is harmless. Only when
-         the bus says the target's Claude Code has the stash (m.stash); otherwise the old 3 min limit. */
+      if (m.look) { window.glassShell.busSendResult(m.name, true, ''); return; }   // the bus only asked: no process read, the send makes its own
       /* #278 (from the review): `isSession` clears only at the liveness pass, a pulse or two after claude exits. A send in that
          window typed the prompt and Enter into the shell left behind, which ran it. So ask the process table, fresh, whether
          anything still runs under the pane's shell: nothing (child 0) is a shell at its prompt, and nothing is typed. An
@@ -8932,12 +9207,20 @@ window.glassShell.onIntent(async (m) => {
       }
       /* #81 again, after the read (from the review): on Windows the process read is a fresh scan that takes seconds, and a keystroke
          in that time would be merged into the bus prompt. The last word stays the pane's. */
-      if (typingNow()) {
+      if (busMustWait(p) && !ours()) {
         window.glassShell.busSendResult(m.name, false, BUS_DEFERRED_TYPING);
         return;
       }
-      if (p.composing && m.stash) { window.glassShell.ptyWrite(hit[0], '\x13'); await new Promise((r) => setTimeout(r, 300)); }
-      submitToPty(hit[0], m.text);
+      const id = hit[0];
+      if (ours()) window.glassShell.ptyWrite(id, '\r');
+      else {
+        p.busTyped = String(m.text).replace(/\s+/g, '');
+        p.busTypedAt = Date.now();
+        submitToPty(hit[0], m.text, () => panes.get(id) === p && !p.exited && busTextWaiting(p));
+      }
+      /* The box was empty, so whatever the keys said before (a lone Esc, a moved caret) is over. */
+      p.caretMoved = false;
+      if (p.composing) { p.composing = false; window.glassShell.busComposing(p.name, false); }
       // a bus send is agent-to-agent: deliver it in the background unless the operator chose 'follow'
       if (BUS_FOCUS === 'follow') setActive(hit[0]); else markActivity(hit[0]);
       window.glassShell.busSendResult(m.name, true, '');
@@ -8947,7 +9230,8 @@ window.glassShell.onIntent(async (m) => {
       // Interrupting the wrong session throws away its work in flight. Refuse rather than guess.
       if (!m.id && ambiguous(m.name)) { toast(t('pane.ambiguous', { name: m.name })); return; }
       const hit = byName(m.name, m.id);
-      if (hit) window.glassShell.ptyWrite(hit[0], '');
+      if (hit && inTmux(hit)) void window.glassShell.sessionSignal(inTmux(hit), 'SIGINT');
+      else if (hit) window.glassShell.ptyWrite(hit[0], '');
       return;
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
@@ -9210,7 +9494,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, Edit defenses)
+    for (const [n, glyph] of [[1, 'users'], [2, 'robot'], [3, 'sparkles'], [4, 'inbox'], [5, 'chat'], [6, 'layout'], [7, 'wrench']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.22.0: teams that report, tasks agents can handle, a face and a card of your own, a message waits for unsent text, Chat view with one-tap answers and a plain style, back where you were, repairs)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9303,7 +9587,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0', '0.22.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -9691,7 +9975,7 @@ const CHAT_KEY_OK = /^(?:\x1b\[[AB]|\r|[0-9])+$/;
 const CHAT_KEY_CHUNK = /\x1b\[[0-9;]*[A-Za-z]|\r|[^\x1b\r]/g;
 /* One preference pair for every chat view: changing the font in one conversation changing it in
    the others is what "my chat font" means. Seeded from shellConfig on each entry. */
-const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral' };
+const chatPrefs = { family: '', size: CHAT_DEFAULT_SIZE, bubble: 'coral', style: 'bubbles', oneTap: true };
 /* The operator's message colour in the chat view (0.15 round 3): coral by default, or one of the tab-group hues, each
    deepened until white text holds at least as well as on the coral (3.95:1). Only the operator's bubble and the sticky
    prompt take it; the brand coral everywhere else is untouched. */
@@ -10064,11 +10348,14 @@ function chatStyleSkin(cs) {
   const b = chatBubbleOf(chatPrefs.bubble);
   if (b.id === 'coral') cs.root.style.removeProperty('--chat-user-bg');   // the theme's own coral
   else cs.root.style.setProperty('--chat-user-bg', b.bg);
+  cs.root.classList.toggle('plain', chatPrefs.style === 'plain');   // #356: a page instead of two bubbles; theme.css does the rest
 }
 function chatReadPrefs(c) {
   if (!c) return;
   if (typeof c.chatFontFamily === 'string') chatPrefs.family = c.chatFontFamily;
   if (typeof c.chatBubble === 'string') chatPrefs.bubble = chatBubbleOf(c.chatBubble).id;
+  if (typeof c.oneTapAnswers === 'boolean') chatPrefs.oneTap = c.oneTapAnswers;
+  if (typeof c.chatStyle === 'string') chatPrefs.style = c.chatStyle === 'plain' ? 'plain' : 'bubbles';
   const n = Number(c.chatFontSize);
   if (Number.isFinite(n) && n >= 8 && n <= 40) chatPrefs.size = n;
 }
@@ -10560,6 +10847,10 @@ function chatSkinBuild(id, p) {
   const queueEl = el('div', 'chat-queue');
   queueEl.hidden = true;
   wrap.append(slashPop, box);
+  const oneTapEl = el('div', 'chat-onetap');   // #222: painted by chatSkinOneTap
+  oneTapEl.hidden = true;
+  oneTapEl.setAttribute('role', 'group'); oneTapEl.setAttribute('aria-label', t('settings.oneTap'));
+  wrap.insertBefore(oneTapEl, slashPop);
   wrap.insertBefore(queueEl, slashPop);   // above the card, in the flow; the popup still floats against the card
   wrap.appendChild(effortPop);
   input.setAttribute('role', 'combobox');
@@ -10591,7 +10882,7 @@ function chatSkinBuild(id, p) {
   p.el.appendChild(root);
 
   const cs = {
-    id, pane: p, who: chatSkinWho(p), root, log, stickyEl, queueEl, queued: [], stateEl, stateIco, stateTitle, stateText, stateTips, stateBtn, workEl, alertEl, alertIco, alertTitle, alertText, alertBtn, alertBack, input, sendBtn, stopBtn, jumpBtn, compose, box, wrap, meta, bar, barParts, modelSeg, effortSeg, hatSeg,
+    id, pane: p, who: chatSkinWho(p), root, log, stickyEl, oneTapEl, queueEl, queued: [], stateEl, stateIco, stateTitle, stateText, stateTips, stateBtn, workEl, alertEl, alertIco, alertTitle, alertText, alertBtn, alertBack, input, sendBtn, stopBtn, jumpBtn, compose, box, wrap, meta, bar, barParts, modelSeg, effortSeg, hatSeg,
     effort: { open: false, off: null, pop: effortPop, opts: effortOpts },   // the effort menu: see chatSkinEffortMenu
     slash: { open: false, items: [], index: 0, seq: 0, pop: slashPop, list: slashList },   // the slash popup: see chatSkinSlashRefresh
     items: new Map(),            // transcript uuid -> { node, role, … }
@@ -10647,7 +10938,7 @@ function chatSkinBuild(id, p) {
     e.preventDefault();
     void window.glassShell.openExternal(a.getAttribute('href'));
   });
-  input.addEventListener('input', () => { cs.hist = null; chatSkinAutosize(cs); chatSkinControls(p); chatSkinSlashRefresh(cs, p); chatSkinSuggestPaint(p); });   // typing leaves the history walk
+  input.addEventListener('input', () => { cs.hist = null; chatSkinAutosize(cs); chatSkinControls(p); chatSkinSlashRefresh(cs, p); chatSkinSuggestPaint(p); chatSkinOneTap(p); });   // typing leaves the history walk
   input.addEventListener('blur', () => chatSkinSlashClose(cs));
   chatSkinDropBind(cs);
   /* REGISTERED BEFORE the Enter listener below, and it stops the event for it: with the popup open Enter (and Tab)
@@ -10939,6 +11230,7 @@ function chatSkinLayout(p) {
   if (gen && !gen.hidden && (!on || cs.promptKind)) { gen.hidden = true; if (gen.off) gen.off(); }   // so is a model/mode/agents menu (review: a pick could land in the dialog)
   chatSkinCardPaint(p);
   chatSkinControls(p);
+  if (typeof chatSkinOneTap === 'function') chatSkinOneTap(p);   // a dialog opening takes the chips away at once
   chatSkinPaintAlert(p);
   chatSkinPaintState(p);
   if (typeof chatSkinStickySoon === 'function') chatSkinStickySoon(cs);   // a dialog opening or closing hides or brings back the strip
@@ -11563,48 +11855,137 @@ function chatSkinCaretAtStart(p, b, top) {
   if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
   return b.baseY + b.cursorY === top && b.cursorX === 2;
 }
-/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells, or any text with the caret still in
-   front of it: chatSkinCaretAtStart) does not count. */
-function chatSkinPromptEmpty(p) {
-  /* Only the LIVE prompt box: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last
-     ❯ anywhere could be a stale row above a dialog, read as an empty prompt). No box on screen → not empty. */
-  try {
-    const b = p.term.buffer.active;
-    const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    let bottom = -1;
-    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return false;
-    let top = bottom - 1;
-    while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
-    if (!/^❯/.test(text(top))) return false;
-    if (chatSkinCaretAtStart(p, b, top)) return true;   // #382: a suggestion, however it is coloured
-    for (let y = top; y < bottom; y++) {
-      const line = b.getLine(y);
-      for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return false; }
-    }
-    return true;
-  } catch { return false; }   // unreadable: treat as not empty
+/* The LIVE prompt box on screen: its first row and its bottom rule, or null. As tall as its text makes it (#433); every reader
+   of the box finds it here, so none of them can stop at another height. A text too tall for the terminal is drawn in part: the
+   rule above says "↑ 5 more", the one below "↓ 2 more", and a row that is not the first has no ❯ (`above`, `cut`). Such a box is
+   never empty: when the part that shows is blank, the text is in the rows that do not. */
+function promptBoxAt(p) {
+  const b = p.term.buffer.active;
+  const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+  const least = Math.max(0, b.length - chatSkinLookBack(p, 40));
+  let bottom = -1;
+  for (let y = b.length - 1; y >= least; y--) if (/^─{10,}\s*$|^─{3,} ↓ \d+ more\b/.test(text(y))) { bottom = y; break; }
+  if (bottom < 1) return null;
+  let top = bottom - 1;
+  while (top > least && !/^─{3,}/.test(text(top - 1))) top--;
+  const above = top > least && /^─{3,} .*↑ \d+ more\b/.test(text(top - 1));
+  return { b, top, bottom, first: text(top), above, cut: above || /↓ \d+ more\b/.test(text(bottom)) };
 }
-/* The text in Claude Code's own prompt box, as typed (the ❯ and the dim placeholder left out), or '' when it is empty or not
-   on screen. Same box as chatSkinPromptEmpty. */
-function chatSkinPromptDraft(p) {
+/* What Claude Code's prompt box holds: 'text' (something typed and not sent), 'empty' (nothing, or only its greyed suggestion:
+   dim cells, or any text with the caret still in front of it, chatSkinCaretAtStart), or 'unknown' (no box on screen).
+   Only the LIVE box counts: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last ❯
+   anywhere could be a stale row above a dialog, read as an empty prompt), or with ! (its shell mode, never an empty box). */
+/* #382: is the text in the box known to be Claude Code's own, whatever its colour and wherever the cursor is? Only on proof, for
+   the last Enter this window sent to that terminal:
+    · nothing was put there after it (preload ptyInput: no key, paste, drop or text the App types; and no input method open);
+    · the box was then seen blank, between frames, while the turn ran. The Enter alone proves nothing: it can add a line, close
+      an editor, bring an old message back or be lost, and the text is then still there or there again;
+    · that turn ended by itself, in a session that runs here only (main session:turnEnded);
+    · it is still the text that was there when all of that was checked;
+    · and the cursor is not right behind it, and it names no file with @: that is how text looks that came in without a key (a
+      connected IDE's mention, a message stopped from the phone).
+   Anything else keeps the answer the rest of promptBoxState gives. */
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10;
+const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
+/* Could this text have come in without a key? */
+function boxFromOutside(at) {
+  const b = at.b, y = b.baseY + b.cursorY;
+  let last = at.bottom - 1;
+  while (last > at.top && !b.getLine(last).translateToString(true).trim()) last--;
+  const end = b.getLine(last).translateToString(true).length;
+  return (y === last && (b.cursorX === end || b.cursorX === end + 1)) || (y === last + 1 && b.cursorX <= 2) || /@/.test(boxShows(at));
+}
+/* What is drawn after the ❯: 'text', 'grey' (all of it dim), or '' when there is nothing. */
+function boxInk(at) {
+  const { b, top, bottom } = at;
+  const c = b.getNullCell();
+  let grey = false;
+  for (let y = top; y < bottom; y++) {
+    const line = b.getLine(y);
+    for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
+  }
+  return grey ? 'grey' : '';
+}
+function boxLookSoon(id, p) {
+  if (!p.isSession || p.boxLook) return;
+  p.boxLook = setTimeout(() => { p.boxLook = 0; try { boxLook(id, p); } catch { p.boxSeen = null; } }, BOX_LOOK_MS);
+}
+/* The input this look is about, or null when there is nothing to follow. */
+function boxInput(id, p) {
+  const inp = window.glassShell.ptyInput(id);
+  return inp && inp.enterAt && p.imeAt !== inp.n && !p.attached && !p.exited && p.sessionId ? inp : null;
+}
+function boxLook(id, p) {
+  const inp = boxInput(id, p);
+  if (!inp) { p.boxSeen = null; return; }
+  let s = p.boxSeen;
+  if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, not: false };
+  if (s.not) return;
+  /* Between frames only. A cursor that stays hidden is no frame: after a while it is looked at all the same. */
+  if (p.frameOpen && Date.now() - (p.lastPtyAt || 0) < BOX_FRAME_MS && (p.frameWaits = (p.frameWaits || 0) + 1) < BOX_FRAME_WAITS) { boxLookSoon(id, p); return; }
+  p.frameWaits = 0;
+  const at = promptBoxAt(p);
+  if (chatSkinSpinnerLine(p)) {
+    /* Working again after it had stopped: another turn, which this Enter did not start. Its own end is what counts now. A frame
+       drawn without the spinner is no stop. */
+    if (s.own || (s.quietAt && Date.now() - s.quietAt > BOX_SETTLE_MS)) Object.assign(s, { since: Date.now(), blank: false, own: false });
+    s.text = null; s.quietAt = 0;
+    if (at && (at.cut || !/^❯/.test(at.first) || boxInk(at) === 'text')) s.not = true;   // no suggestion shows during a turn: this was put there
+    else s.blank = !!at && Date.now() - s.since > BOX_SETTLE_MS;
+    /* In the background Claude Code draws a working turn once and then nothing until it ends: look again without waiting for it. */
+    if (!s.not && !s.blank) setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, BOX_SETTLE_MS);
+    return;
+  }
+  if (!s.quietAt) s.quietAt = Date.now();
+  if (!s.blank || !at || at.cut || !/^❯/.test(at.first)) return;
+  const text = boxShows(at);
+  if (s.text !== text) Object.assign(s, { text, own: false, asks: 0 });
+  if (s.own || s.asking || s.asks >= BOX_ASKS) return;
+  s.asks++; s.asking = true;
+  window.glassShell.turnEnded(id, s.sid, s.since).then((ok) => {
+    s.asking = false;
+    if (p.boxSeen !== s) return;
+    if (ok && s.text === text && s.blank) s.own = true;
+    else setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, BOX_ASK_AGAIN_MS);   // the end of a turn is written a moment after it shows
+  }, () => { s.asking = false; });
+}
+function boxIsClaudes(p, at) {
+  const s = p.boxSeen;
+  if (!s || !s.own || s.not || at.cut || boxFromOutside(at)) return false;
+  const inp = boxInput(s.id, p);
+  const alive = (pulse.lastRunning && pulse.lastRunning.alive) || [];
+  return !!inp && inp.n === s.n && p.sessionId === s.sid && alive.filter((a) => a.id === s.sid).length === 1 && boxShows(at) === s.text;
+}
+function promptBoxState(p) {
   try {
-    const b = p.term.buffer.active;
+    const at = promptBoxAt(p);
+    if (!at) return 'unknown';
+    if (!at.above && /^!/.test(at.first)) return 'text';
+    if (!at.above && !/^❯/.test(at.first)) return 'unknown';
+    if (!at.cut && chatSkinCaretAtStart(p, at.b, at.top)) return 'empty';   // #382: a suggestion, however it is coloured
+    if (p.boxSeen && boxIsClaudes(p, at)) return 'empty';
+    const ink = boxInk(at);
+    return ink === 'text' ? 'text' : !at.cut ? 'empty' : ink ? 'unknown' : 'text';
+  } catch { return 'unknown'; }
+}
+/* Whether the prompt box is known to hold nothing typed. No box on screen, or unreadable → not empty. */
+function chatSkinPromptEmpty(p) { return promptBoxState(p) === 'empty'; }
+/* The text in Claude Code's own prompt box, as typed (the ❯ and the dim placeholder left out), or '' when it is empty or not
+   on screen. Same box as chatSkinPromptEmpty. A box that shows only a part of it is '' too, so nobody takes a part for the whole;
+   `part` asks for what shows. */
+function chatSkinPromptDraft(p, part = false) {
+  try {
+    const at = promptBoxAt(p);
+    if (!at || (at.cut ? !part : !/^❯/.test(at.first))) return '';
+    const { b, top, bottom } = at;
     const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    let bottom = -1;
-    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return '';
-    let top = bottom - 1;
-    while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
-    if (!/^❯/.test(text(top))) return '';
-    if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
+    if (!at.cut && chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
+    if (p.boxSeen && boxIsClaudes(p, at)) return '';
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
       let row = '';
-      for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); row += c.isDim() ? ' ' : (c.getChars() || ' '); }
+      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); row += c.isDim() ? ' ' : (c.getChars() || ' '); }
       rows.push(row.replace(/\s+$/, ''));
     }
     return rows.map((r) => r.replace(/^ {2}/, '')).join(' ').replace(/\s+/g, ' ').trim();
@@ -11615,15 +11996,10 @@ function chatSkinPromptDraft(p) {
    chatSkinPromptEmpty; the inverse of chatSkinPromptDraft, which keeps only what is NOT dim. */
 function chatSkinPromptSuggestion(p) {
   try {
-    const b = p.term.buffer.active;
+    const at = promptBoxAt(p);
+    if (!at || at.cut || !/^❯/.test(at.first)) return '';
+    const { b, top, bottom } = at;
     const c = b.getNullCell();
-    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
-    let bottom = -1;
-    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
-    if (bottom < 1) return '';
-    let top = bottom - 1;
-    while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
-    if (!/^❯/.test(text(top))) return '';
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
@@ -12655,8 +13031,10 @@ function chatSkinMakeItem(role, cs) {
    the operator long after the bus typed them are the operator's (0.20.1 hand test, A4). */
 function chatSkinBusLabel(rec, text, ts) {
   const gs = typeof window !== 'undefined' ? window.glassShell : null;
+  rec.fromBus = undefined;   // not known yet
   if (!text.trim() || !gs || typeof gs.chatBusFrom !== 'function') return;
   Promise.resolve(gs.chatBusFrom(text, typeof ts === 'string' ? ts : undefined)).then((r) => {
+    if (rec.text === text) rec.fromBus = !!r;
     if (!r || rec.text !== text || !rec.node.isConnected) return;
     rec.node.classList.add('from-bus');
     let tag = rec.node.querySelector('.chat-from');
@@ -12664,6 +13042,7 @@ function chatSkinBusLabel(rec, text, ts) {
     tag.replaceChildren(csIcon('inbox', 11), el('span', '', r.from ? t('chat.bus.from', { name: r.from }) : t('chat.bus.anon')));
     const who = rec.node.querySelector('.chat-who');
     if (who) who.textContent = r.from ? t('chat.bus.from', { name: r.from }) : t('chat.bus.anon');
+    chatSkinTeamReport(rec, r.from);
   }).catch(() => { /* no label */ });
 }
 /* Commands whose output is a terminal panel, not a message (0.14.0 round): the chat types /tasks itself to open the Background
@@ -12794,6 +13173,7 @@ function chatSkinHatDraw(rec, cs) {
 function chatSkinHatRedraw(cs) {
   for (const rec of cs.items.values()) if (rec.role === 'assistant' && rec.text && chatHatLines(rec.text).rest !== rec.text.trim()) {
     if (!chatSkinHatDraw(rec, cs)) { chatRender(rec.body, rec.text); chatLinkPaths(rec.body, cs); }
+    if (chatSkinTeamDraw(rec, cs)) chatSkinTeamSoon(cs);
   }
   for (const rec of cs.items.values()) if (rec.hatWorn) { const av = rec.body.querySelector('.ch-av'); if (av) av.replaceWith(chatHatAvatar(rec.hatWorn)); }   // its colour, now known
   if (cs.hat) { cs.hat = ''; }   // the chip is drawn again with its colour
@@ -13002,6 +13382,308 @@ function chatSkinHatChip(cs, name) {
   seg.title = cs.hat ? t('chat.hat.chip', { name: cs.hat }) : '';
   chatSkinFitSoon(cs.bar);   // the chip takes room: a narrow bar gives up its name first, keeping the initial
 }
+/* TEAMS (#187). The framework's team-composer skill writes one fixed line per moment in a team's life, never translated, and a
+   member's report opens with fixed words (The-AIOS/aios#333, skills/aios/team-composer/SKILL.md § The fixed lines). Each one is
+   drawn as a card. A line only shows, it never acts: the plan is read from the note by the framework's own script, and only the
+   operator's click on Launch launches, with the hash of the plan on the card, which the script compares again before it writes. */
+const CHAT_TEAM_NAMES = '([a-z0-9][a-z0-9-]*(?:, [a-z0-9][a-z0-9-]*)*)';
+const CHAT_TEAM_PROPOSED = /^Proposed team: ([^·]+) · ([0-9]+) members · plan ([0-9a-f]{12})\.$/;
+const CHAT_TEAM_LAUNCHING = new RegExp('^Launching team: ([^·]+) · ' + CHAT_TEAM_NAMES + '\\.$');
+const CHAT_TEAM_STATUS = new RegExp('^Team status: ([0-9]+)/([0-9]+) reported; waiting for: (none|' + CHAT_TEAM_NAMES.slice(1, -1) + ')\\.$');
+const CHAT_TEAM_CLOSING = new RegExp('^Closing crew: ([^·]+) · ' + CHAT_TEAM_NAMES + '\\.$');
+const CHAT_TEAM_REPORT = /^Team report from ([a-z0-9][a-z0-9-]*): (\S.*?)\.(?: (.*))?$/;
+/** The team lines in a reply (Claude's own text only), in order, and the reply without the ones `draws` takes. Pure. */
+function chatTeamLines(text, draws) {
+  const items = [], keep = [];
+  let fence = false;
+  for (const line of String(text || '').split('\n')) {
+    const whole = line.replace(/\r$/, '');
+    if (/^\s*(```|~~~)/.test(whole)) fence = !fence;
+    let m = null, it = null;
+    if (!fence) {   // a line inside a code block is quoted, never the line itself
+      if ((m = CHAT_TEAM_PROPOSED.exec(whole))) it = { kind: 'proposed', team: m[1], count: Number(m[2]), plan: m[3] };
+      else if ((m = CHAT_TEAM_LAUNCHING.exec(whole))) it = { kind: 'launching', team: m[1], sessions: m[2].split(', ') };
+      else if ((m = CHAT_TEAM_CLOSING.exec(whole))) it = { kind: 'closing', team: m[1], sessions: m[2].split(', ') };
+      else if ((m = CHAT_TEAM_STATUS.exec(whole)) && Number(m[1]) <= Number(m[2]) && Number(m[2]) <= 40) it = { kind: 'status', done: Number(m[1]), of: Number(m[2]), waiting: m[3] === 'none' ? [] : m[3].split(', ') };
+    }
+    if (it && (!draws || draws(it))) items.push(it); else keep.push(line);
+  }
+  return { items, rest: keep.join('\n').trim() };
+}
+/** A member's report, from a whole message, or null. Pure. */
+function chatTeamReport(text) {
+  const m = CHAT_TEAM_REPORT.exec(String(text || '').trim());
+  return m ? { from: m[1], result: m[2] + '.', more: (m[3] || '').trim() } : null;
+}
+/* WHICH PROPOSAL MAY STILL BE LAUNCHED, decided from the column top to bottom, as the hats are. rows, in column order, are
+   { kind: 'user' } | { kind: 'reply', items, at }. Any message after a proposal answers it (the session may be launching it on a
+   typed yes), a later proposal replaces it, and a "Launching team" line for that team says it was launched. One written before
+   this run of the session started is history. `started` is when it started, 0 when that isn't known: then nothing is launched
+   from a card. Pure: returns, per row, the state of each of its proposals. */
+function chatTeamPlan(rows, started) {
+  const all = [];   // every proposal so far, in order
+  let open = null;
+  for (const [row, r] of rows.entries()) {
+    if (r.kind === 'user') { if (open) open.state = 'answered'; open = null; continue; }
+    for (const it of r.items) {
+      if (it.kind === 'proposed') { if (open) open.state = 'replaced'; open = { row, team: it.team, state: started && r.at >= started ? 'open' : 'history' }; all.push(open); }
+      else if (it.kind === 'launching') { for (const p of all) if (p.team === it.team) p.state = 'launched'; if (open && open.team === it.team) open = null; }
+    }
+  }
+  return rows.map((_, row) => all.filter((p) => p.row === row).map((p) => p.state));
+}
+/* What the script last said about each team's note: undefined until asked, null when it has no answer (an older framework, no
+   such note), and then the line stays text. Asked again while a card that could launch is on screen: an unchanged note costs
+   one stat in main. */
+const chatTeamSeen = new Map();
+function chatTeamAsk(team) {
+  const gs = window.glassShell;
+  if (typeof gs.teamCheck !== 'function') return;
+  const was = chatTeamSeen.get(team);
+  if (was && was.asking) return;
+  chatTeamSeen.set(team, { ...(was || {}), asking: true });
+  Promise.resolve(gs.teamCheck(team)).catch(() => null).then((plan) => {
+    const same = was && 'plan' in was && JSON.stringify(was.plan) === JSON.stringify(plan);
+    chatTeamSeen.set(team, { plan: plan || null, at: Date.now() });
+    if (!same) for (const p of panes.values()) if (p.chatSkin) chatSkinTeamRedraw(p.chatSkin, team);
+  });
+}
+const chatTeamPlanOf = (team) => (chatTeamSeen.get(team) || {}).plan;
+/* A line is drawn when it can be: a proposal needs the script's answer, the others say everything themselves. */
+const chatTeamDraws = (it) => it.kind !== 'proposed' || !!chatTeamPlanOf(it.team);
+function chatSkinTeamDraw(rec, cs) {
+  for (const n of rec.teamEls || []) n.remove();
+  const had = !!rec.team;
+  rec.teamEls = []; rec.team = null;
+  const all = chatTeamLines(rec.text || '');
+  if (!all.items.length) return had;
+  for (const it of all.items) if (it.kind === 'proposed' && chatTeamPlanOf(it.team) === undefined) chatTeamAsk(it.team);
+  const tl = chatTeamLines(rec.text || '', chatTeamDraws);
+  chatRender(rec.body, rec.hat ? chatHatLines(tl.rest).rest : tl.rest); chatLinkPaths(rec.body, cs);
+  if (!tl.items.length) return had;
+  rec.team = tl.items; cs.hasTeam = true;
+  let after = rec.hatCard || rec.body;
+  for (const it of tl.items) {
+    const node = it.kind === 'proposed' ? chatTeamProposalEl(it, rec, cs) : it.kind === 'status' ? chatTeamStatusEl(it) : chatTeamSessionsEl(it);
+    after.after(node); after = node; rec.teamEls.push(node);
+  }
+  return true;
+}
+/* The script answered about this team, or the note changed: draw the replies that propose it again. */
+function chatSkinTeamRedraw(cs, team) {
+  if (!cs.items) return;
+  let any = false;
+  for (const rec of cs.items.values()) if (rec.role === 'assistant' && chatTeamLines(rec.text || '').items.some((it) => it.kind === 'proposed' && it.team === team)) any = chatSkinTeamDraw(rec, cs) || any;
+  if (any) chatSkinTeamSoon(cs);
+}
+function chatSkinTeamSoon(cs) {
+  if (cs.teamQ) return;
+  cs.teamQ = true;
+  Promise.resolve().then(() => { cs.teamQ = false; chatSkinTeamRecompute(cs); });   // after the batch that called it, as the hats
+}
+function chatTeamStarted(cs) {
+  const p = panes.get(chatSkinPaneIdOf(cs));
+  const a = p && p.sessionId && ((pulse.lastRunning || {}).running || []).find((x) => x.id === p.sessionId);
+  return (a && a.startedAt) || 0;
+}
+function chatSkinTeamRecompute(cs) {
+  if (!cs.log || !cs.items) return;
+  const byNode = new Map(), recs = [], rows = [];
+  for (const rec of cs.items.values()) byNode.set(rec.node, rec);
+  for (const node of cs.log.querySelectorAll('.chat-row')) {
+    const rec = byNode.get(node);
+    if (!rec) continue;
+    if (rec.role === 'user' && !node.hidden) { recs.push(rec); rows.push({ kind: 'user' }); }
+    else if (rec.role === 'assistant' && rec.team) { recs.push(rec); rows.push({ kind: 'reply', items: rec.team, at: rec.at || 0 }); }
+  }
+  cs.teamOpen = [];
+  chatTeamPlan(rows, chatTeamStarted(cs)).forEach((states, i) => {
+    const cards = states.length ? recs[i].teamEls.filter((n) => n.dataset.plan) : [];
+    states.forEach((state, n) => {
+      chatTeamCardState(cards[n], cs, state);
+      if (state === 'open') cs.teamOpen.push(cards[n].dataset.team);
+    });
+  });
+  chatTeamLive(cs);
+}
+function chatTeamHead(key, team) {
+  const head = el('div', 'ch-head');
+  head.append(csIcon('users', 14), el('span', 'ch-k', t(key)), el('strong', 'tm-name', team));
+  return head;
+}
+/* The proposal: the charter, then each member with what it owns and the exact task it is sent, from the script's answer. */
+function chatTeamProposalEl(it, rec, cs) {
+  const plan = chatTeamPlanOf(it.team), same = plan.plan === it.plan;
+  const card = el('div', 'chat-hat chat-team');
+  card.dataset.team = it.team; card.dataset.plan = it.plan; card.dataset.uuid = (rec.uuid || '') + ' ' + it.plan;
+  card.append(chatTeamHead('chat.team.proposed', it.team));
+  if (same) {
+    card.append(el('div', 'tm-charter', plan.charter));
+    const list = el('div', 'tm-list');
+    for (const m of plan.members) {
+      const row = el('div', 'tm-member'), words = el('div', 'tm-words'), top = el('div', 'tm-top');
+      top.append(el('strong', '', m.session), el('span', 'tm-dim', `${m.agent} · ${m.tier}`), el('span', 'tm-kind', t('chat.team.' + m.kind)));
+      words.append(top);
+      if (m.owns) words.append(el('div', 'tm-dim', t('chat.team.owns', { what: m.owns })));
+      const task = el('details', 'tm-task');
+      task.append(el('summary', '', t('chat.team.task')), el('div', '', m.task));
+      words.append(task);
+      row.append(chatHatAvatar(m.agent), words);
+      list.append(row);
+    }
+    card.append(list);
+    for (const w of plan.warnings) card.append(el('div', 'tm-dim', w));
+  }
+  const done = el('div', 'ch-done'), acts = el('div', 'ch-acts'), host = el('div', 'tm-chips');
+  const button = (key, run) => { const b = el('button', 'vbtn', t('chat.team.' + key)); b.type = 'button'; b.dataset.act = key; b.addEventListener('click', run); acts.append(b); };
+  button('launch', () => void chatTeamLaunchClick(cs, card));
+  button('edit', () => void openViewer(plan.note));
+  button('notNow', async () => { if (card.dataset.state === 'open' && await chatTeamCanSay(cs) && card.dataset.state === 'open') { card.dataset.state = 'answered'; void chatTeamTell(cs, t('chat.team.notNow')); } });
+  host.hidden = true;
+  card.append(done, acts, host);
+  return card;
+}
+/* A card's look for a state. Launch is there only while the card is open AND the note still gives the hash the card shows. */
+function chatTeamCardState(card, cs, state) {
+  const sent = cs.teamLaunches && cs.teamLaunches.get(card.dataset.uuid);
+  if (sent && state !== 'launched') state = sent.sessions ? 'launched' : 'launching';
+  const plan = chatTeamPlanOf(card.dataset.team);
+  if (state === 'open' && !(plan && plan.plan === card.dataset.plan)) state = 'changed';
+  card.dataset.state = state;
+  card.classList.toggle('answered', state !== 'open' && state !== 'changed');
+  for (const b of card.querySelectorAll('.ch-acts button')) {
+    if (b.dataset.act === 'launch') { b.hidden = state !== 'open' && state !== 'launching'; b.disabled = state !== 'open'; }
+    else b.hidden = !['open', 'changed'].includes(state);
+  }
+  const done = card.querySelector('.ch-done');
+  done.textContent = state === 'open' ? '' : state === 'changed' && plan && plan.refused.length ? t('chat.team.changed') + ' ' + plan.refused.join(' ') : t('chat.team.' + state);
+  done.hidden = !done.textContent;
+  if (sent && sent.sessions) { const host = card.querySelector('.tm-chips'); if (!host.dataset.sessions) chatTeamChips(host, sent.sessions, 'launching'); host.hidden = false; }
+}
+/* What a click says to the session is typed for the operator. It goes straight to Claude Code's prompt, never through the message
+   box, so words being written there stay. While it can't go (chatTeamHeld) it is kept, and every pulse tries again. */
+/** What is in the way of typing into this session now, or '': what chatSkinSendNow looks at. The chat's reading of the dialogs
+ *  counts in chat view only, the one view it is kept up to date in. */
+function chatTeamHeld(p) {
+  const cs = p.chatSkin;
+  if ((p.view === 'chat' && (cs.promptKind || cs.lostPrompt)) || chatSkinPanelOpen(p)) return 'panel';
+  return cs.recording || chatSkinFooterFocus(p) || (!chatSkinPromptEmpty(p) && chatSkinAgentCursor(p) !== null) ? 'draft' : '';
+}
+async function chatTeamFlush(id, p) {
+  const cs = p.chatSkin;
+  if (!cs || !cs.teamTold || !cs.teamTold.length || cs.teamTelling || p.exited) return;
+  cs.teamTelling = true;
+  try {
+    if (p.view === 'chat' && chatSkinFooterFocus(p)) await chatSkinFooterRelease(id, p, false);
+    if (panes.get(id) !== p || p.exited || chatTeamHeld(p) || !chatSkinPromptEmpty(p)) return;   // nobody pressed a key: only into a prompt box seen empty, in either view
+    const text = cs.teamTold.shift();
+    if (chatSkinWorking(p)) chatSkinQueueAdd(cs, text);
+    cs.lastMsgAt = Date.now();
+    chatSkinSubmit(id, p, text);
+  } finally { cs.teamTelling = false; }
+}
+function chatTeamTell(cs, text) {
+  (cs.teamTold || (cs.teamTold = [])).push(text);
+  const id = chatSkinPaneIdOf(cs), p = panes.get(id);
+  return p ? chatTeamFlush(id, p) : undefined;
+}
+/* Before a click does anything: could the session be told now? If not, say what is in the way. */
+async function chatTeamCanSay(cs) {
+  const id = chatSkinPaneIdOf(cs), p = panes.get(id);
+  if (!p || p.exited || !cs.input) return false;
+  if (cs.input.value.trim()) { toast(t('chat.hat.boxBusy')); cs.input.focus(); return false; }
+  if (chatSkinFooterFocus(p)) await chatSkinFooterRelease(id, p, false);
+  const held = panes.get(id) === p && !p.exited ? chatTeamHeld(p) : 'gone';
+  if (held && held !== 'gone') toast(t('chat.send.' + held));
+  return !held;
+}
+async function chatTeamLaunchClick(cs, card) {
+  const { uuid, team, plan } = card.dataset;
+  const sent = cs.teamLaunches || (cs.teamLaunches = new Map());
+  if (card.dataset.state !== 'open' || sent.has(uuid) || cs.teamClick) return;
+  cs.teamClick = true;   // a second click while the first one looks finds it
+  let ok = false;
+  try { ok = await chatTeamCanSay(cs); } finally { cs.teamClick = false; }
+  if (!ok || card.dataset.state !== 'open') return;
+  sent.set(uuid, {});
+  chatTeamCardState(card, cs, 'open');
+  const r = await Promise.resolve(window.glassShell.teamLaunch(team, plan)).catch(() => null);
+  if (r && r.ok) {
+    sent.set(uuid, { sessions: r.sessions });
+    void chatTeamTell(cs, t('chat.team.told', { names: r.sessions.join(', ') }));   // the session showed the plan and waits for an answer: it must not launch it again
+  } else {
+    sent.delete(uuid);
+    toast(t('chat.team.failed') + (r && r.why ? ' ' + r.why : ''));
+    chatTeamAsk(team);
+  }
+  chatSkinTeamSoon(cs);
+}
+/* One chip per session, with its live dot. A click goes to its tab, if it is open here; it never starts anything. */
+function chatTeamChips(host, sessions, kind) {
+  host.dataset.sessions = kind;
+  host.classList.add('tm-chips');
+  for (const name of sessions) {
+    const b = el('button', 'tm-chip');
+    b.type = 'button'; b.dataset.session = name;
+    b.append(el('i', 'tm-dot'), el('span', '', name), el('span', 'tm-dim', ''));
+    b.addEventListener('click', () => {
+      /* name-ok: the fixed line carries names only, and a click only brings a tab to the front. */
+      const run = ((pulse.lastRunning || {}).running || []).find((a) => a.name === name);
+      const hit = [...panes.entries()].find(([, p]) => p.kind === 'term' && !p.exited && (p.name === name || (run && run.id && p.sessionId === run.id)));
+      if (hit) setActive(hit[0]); else toast(t('chat.hat.notHere', { name }));
+    });
+    host.append(b);
+  }
+}
+function chatTeamSessionsEl(it) {
+  const card = el('div', 'chat-hat chat-team'), host = el('div');
+  chatTeamChips(host, it.sessions, it.kind);
+  card.append(chatTeamHead('chat.team.' + (it.kind === 'closing' ? 'closing' : 'team'), it.team), host);
+  return card;
+}
+function chatTeamStatusEl(it) {
+  const row = el('div', 'chat-team tm-status'), bar = el('span', 'tm-bar');
+  for (let i = 0; i < it.of; i++) bar.append(el('i', i < it.done ? 'on' : ''));
+  bar.setAttribute('aria-hidden', 'true');
+  row.append(bar, el('span', '', t('chat.team.reported', { done: it.done, of: it.of })), el('span', 'tm-dim', it.waiting.length ? t('chat.team.waiting', { names: it.waiting.join(', ') }) : t('chat.team.all')));
+  return row;
+}
+/* The dots, from Claude Code's session registry on every pulse. "Closed" is said only of a session that is no longer in it. */
+function chatTeamLive(cs) {
+  const m = pulse.lastRunning;
+  if (!cs.log || !m) return;
+  const alive = new Set((m.alive || m.running || []).map((a) => a.name));
+  for (const host of cs.log.querySelectorAll('.tm-chips[data-sessions]')) for (const b of host.children) {
+    /* name-ok: the fixed line carries names only, and this only paints a dot; two of one name are both "running". */
+    const name = b.dataset.session, on = alive.has(name), row = on && (m.running || []).find((a) => a.name === name);
+    const s = row ? statusInfo(row.status) : null;
+    b.firstChild.className = 'tm-dot' + (s ? ' ' + s.cls : on ? ' idle' : '');
+    const say = s ? s.label : on ? '' : t(host.dataset.sessions === 'closing' ? 'chat.team.closed' : 'chat.team.off');
+    if (b.lastChild.textContent !== say) b.lastChild.textContent = say;
+  }
+}
+/* Every pulse: the dots move, and while a card could launch its note is looked at again. */
+function chatSkinTeamTick() {
+  for (const [id, p] of panes) {
+    const cs = p.chatSkin;
+    if (cs && cs.teamTold && cs.teamTold.length) void chatTeamFlush(id, p);
+    if (!cs || !cs.log || p.view !== 'chat' || !cs.hasTeam) continue;
+    const started = chatTeamStarted(cs);
+    if (started !== cs.teamStarted) { cs.teamStarted = started; chatSkinTeamRecompute(cs); } else chatTeamLive(cs);   // known only once the registry was read
+    if (cs.teamOpen && cs.teamOpen.length && !document.hidden && (zones[zoneOf(p)] || { visible: [] }).visible.includes(id)) for (const team of cs.teamOpen) chatTeamAsk(team);
+  }
+}
+/* A member's report, drawn from its opening words. Only a message the bus typed, and only under the sender's own name: the name
+   in the text is what the sender wrote, and the bus log says who sent it. Anything else stays the message it is. */
+function chatSkinTeamReport(rec, from) {
+  const r = from ? chatTeamReport(rec.text) : null;
+  if (!r || r.from !== from) return;
+  const card = el('div', 'tm-report'), head = el('div', 'ch-head');
+  head.append(csIcon('users', 14), el('span', '', t('chat.team.report', { name: r.from })));
+  card.append(head, el('strong', '', r.result));
+  if (r.more) card.append(el('div', 'tm-more', r.more));
+  rec.body.replaceChildren(card);
+}
 function chatSkinUpsert(cs, item, animate, before) {
   if (!item || typeof item !== 'object' || !item.uuid) return;
   let rec = cs.items.get(item.uuid);
@@ -13028,10 +13710,12 @@ function chatSkinUpsert(cs, item, animate, before) {
          they say is decided by one pass over the whole column (chatSkinHatRecompute). Copy still copies the whole reply. */
       if (chatSkinHatDraw(rec, cs) || rec.hadHat) chatSkinHatSoon(cs);
       rec.hadHat = !!rec.hat;
+      rec.at = Date.parse(item.ts || '') || 0;
+      if (chatSkinTeamDraw(rec, cs)) chatSkinTeamSoon(cs);   // the team lines, the same way (#187)
     }
     rec.node.hidden = !text.trim();   // a tool-only message leaves no empty bubble
   } else if (rec.role === 'user') {
-    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
+    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); if (cs.hasTeam) chatSkinTeamSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
     rec.node.hidden = !text.trim() || CS_HIDDEN_CMD.test(text.trim());
   } else if (rec.role === 'tool') {
     rec.info = chatToolInfo(item);
@@ -13478,6 +14162,101 @@ function chatSkinSendKey(id, p, key) {
     if (n === 0) send(); else setTimeout(send, n * CS_KEY_GAP_MS);
   });
   return true;
+}
+
+/* ONE-TAP ANSWERS (#222). A reply that ends on one plain yes-or-no question gets two chips above the message box. Which question is
+   plain is decided here, from the words alone, in the App's five languages, and any doubt means no chips: a missing chip costs one
+   typed "yes", a wrong one offers an answer that doesn't fit.
+   open: a word that asks for more than yes or no where a question starts · told: the same, asked through "do you know …" · not: a choice
+   between two things, or a question where a plain "yes" could mean either ("you don't want it pushed, right?", "would you mind …", "unless you'd rather I wait?") · ask: asks the person to do or bring something, or for anything else they have in mind · words: what tells the language. */
+const CHAT_ASK = {
+  en: { open: 'what|which|who|whom|whose|when|where|why|how', told: 'know|remember|tell me|say|decide|choose|pick|prefer|rather', not: 'or|unless|mind|not|no|never|cannot|[a-z]+n[’\']t',
+    ask: '(?:can|could|will|would) you(?! (?:like|want|prefer|mind if|rather))|any|anything|something|thoughts|questions|preferences|ideas|feedback|do you have|is there|are there',
+    words: 'the|you|your|want|me|to|shall|should|i|do|does|did|is|are|it|this|that|these|would|like|go|ahead|proceed|can|and|ready|now|with|have|look|good|right|sound|ok|okay|of|for' },
+  es: { open: 'qué|cuál|cuáles|quién|quiénes|cuándo|dónde|adónde|cómo|cuánto|cuánta|cuántos|cuántas', told: 'sabes|sabe|recuerdas|dime|decides|eliges|prefieres|prefiere', not: 'o|u|salvo|a menos|importa|molesta|no|nunca',
+    ask: '(?:me |nos )?(?:puedes|puede|podrías|podría)|algo|alguna?|algún|otra cosa|ideas|dudas|preguntas|preferencias|tienes|tiene|hay',
+    words: 'el|la|los|las|lo|un|una|quieres|quiere|que|te|le|parece|hago|sigo|seguimos|procedo|debo|puedo|está|están|es|bien|listo|así|ahora|y|de|del|con|para|en|esto|eso|todo|al|mi|tu|abro|borro|publico|envío' },
+  'pt-br': { open: 'o que|que|qual|quais|quem|quando|onde|como|por que|quanto|quanta|quantos|quantas', told: 'sabe|lembra|me diga|decide|escolhe|prefere', not: 'ou|salvo|a menos|a não ser|importa|incomoda|não|nunca',
+    ask: '(?:você )?(?:me )?(?:pode|poderia|consegue)|algo|alguma?|algum|mais alguma|outra coisa|ideias|dúvidas|perguntas|preferências|(?:você )?tem|há',
+    words: 'o|a|os|as|um|uma|você|quer|que|eu|posso|devo|faço|sigo|prossigo|continuo|está|estão|é|bom|pronto|assim|agora|e|de|do|da|com|para|em|no|na|isso|isto|tudo|não|ao|seu|sua|abro|apago|publico|envio' },
+  fr: { open: 'que|quoi|quel|quelle|quels|quelles|qui|quand|où|comment|pourquoi|combien|qu[’\']est-ce', told: 'savez|sais|dites-moi|dis-moi|choisissez|choisis|préférez|préfères|préférez-vous|préfères-tu|savez-vous|sais-tu', not: 'ou|sauf|à moins|dérange|gêne|pas|ne|non|jamais',
+    ask: '(?:pouvez|pourriez)-vous|(?:peux|pourrais)-tu|vous (?:pouvez|pourriez)|tu (?:peux|pourrais)|autre chose|quelque chose|des|une idée|une question|une préférence|avez-vous|vous avez|as-tu|tu as|y a-t-il|il y a',
+    words: 'le|la|les|un|une|des|vous|voulez|voulez-vous|souhaitez|souhaitez-vous|veux|veux-tu|tu|je|j|que|dois|dois-je|puis-je|est|est-ce|c|ça|cela|on|continue|continuer|et|de|du|pour|avec|dans|maintenant|tout|bien|prêt|votre|ton' },
+  el: { open: 'τι|ποιος|ποια|ποιο|ποιοι|ποιες|ποιον|πότε|πού|πώς|γιατί|πόσο|πόσα|πόσοι|πόσες', told: 'ξέρεις|ξέρετε|θυμάσαι|πες μου|πείτε μου|προτιμάς|προτιμάτε|διαλέγεις', not: 'ή|εκτός|πειράζει|ενοχλεί|δεν|μην|μη|όχι',
+    ask: '(?:μπορείς|μπορείτε|μπορούσες|θα μπορούσες|θα μπορούσατε)|κάτι|κάποια|κάποιο|τίποτα|ιδέες|ερωτήσεις|απορίες|έχεις|έχετε|υπάρχει|υπάρχουν', words: '' },
+};
+/** The language of the one plain yes-or-no question `text` ends on, or ''. `locale` settles a tie between two languages. Pure. */
+function chatYesNo(text, locale) {
+  const plain = String(text || '').replace(/(```|~~~)[\s\S]*?(\1|$)/g, '\n').replace(/`[^`\n]*`/g, 'x').replace(/!?\[([^\][\n]*)\]\([^()\n]*\)/g, '$1').replace(/https?:\/\/\S+/g, 'x').replace(/[*_~]+/g, '').trim();
+  const greek = /[α-ωά-ώ]/i.test(plain.slice(-200));
+  const marks = plain.match(greek ? /[?;\u037e]/g : /\?/g) || [];
+  if (marks.length !== 1 || !/[?;\u037e][\s"'”’»)\]\p{Extended_Pictographic}\ufe0f]*$/u.test(plain)) return '';
+  const line = plain.split('\n').pop().trim();
+  if (/^(?:[-+•>|#]|\d+[.)])/.test(line)) return '';   // an item of a list, a quote or a heading is one of several
+  const said = line.replace(/[?;\u037e][^?;\u037e]*$/, '').split(/[.!…]\s+|¿/).pop().trim().toLowerCase();
+  if (!said) return '';
+  const W = '(?<![\\p{L}\\p{N}])', E = '(?![\\p{L}\\p{N}])', has = (list, from) => new RegExp((from || W) + '(?:' + list + ')' + E, 'u').test(said);
+  let lang = greek ? 'el' : /¿/.test(line) ? 'es' : '';
+  if (!lang) {   // the words of the question count three times, those of the reply's end once
+    const count = (s, words) => (s.toLowerCase().match(new RegExp(W + '(?:' + words + ')' + E, 'gu')) || []).length;
+    const score = Object.keys(CHAT_ASK).filter((l) => l !== 'el').map((l) => [l, 3 * count(said, CHAT_ASK[l].words) + count(plain.slice(-400), CHAT_ASK[l].words)]).sort((a, b) => b[1] - a[1]);
+    const top = score.filter((x) => x[1] === score[0][1]).map((x) => x[0]);
+    if (score[0][1] < 3) return '';   // none of the five
+    lang = top.length === 1 ? top[0] : top.includes(locale) ? locale : '';
+    if (!lang) return '';
+  }
+  const q = CHAT_ASK[lang];
+  /* Where a question starts: at the front, or after a comma, a colon or a dash, with a small word before it at most ("and in which …"). */
+  const start = '(?:^|[,:(—–] ?| - )(?:(?:and|so|then|y|e|et|και|entonces|então|alors) )?(?:(?:in|on|at|for|to|with|from|by|of|a|en|de|con|por|para|desde|em|com|à|avec|pour|dans|σε|με|από|για) )?';
+  if (has(q.open, start) || has(q.ask, start) || has(q.not)) return '';
+  if (new RegExp(W + '(?:' + q.told + ')' + E + '.*' + W + '(?:' + q.open + ')' + E, 'u').test(said)) return '';
+  return lang;
+}
+/** The reply the chips answer, with its question's language, or null. Only the last thing in the column, only when the turn is over, and
+ *  only an answer to the person: a message from another session, or one whose sender isn't looked up yet, offers nothing. */
+function chatOneTapFor(cs, p) {
+  if (chatPrefs.oneTap === false || p.exited || p.view !== 'chat' || cs.state !== 'live' || cs.recording || cs.promptKind || cs.lostPrompt || cs.turnOpen || cs.stream || cs.agentViewing) return null;
+  if (cs.input.value || (cs.queued && cs.queued.length)) return null;
+  const rows = [...cs.items.values()].filter((r) => !r.node.hidden && r.node.isConnected);
+  const at = new Map([...cs.log.children].map((n, i) => [n, i]));
+  rows.sort((a, b) => (at.get(a.node) ?? -1) - (at.get(b.node) ?? -1));   // older history is added to the map last but stands first
+  const rec = rows.pop();
+  if (!rec || rec.role !== 'assistant' || rec.team || rec.hatCard || cs.oneTapUsed === rec.uuid) return null;
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i].role !== 'user') i--;
+  if (i < 0) return null;
+  for (; i >= 0 && rows[i].role === 'user'; i--) if (rows[i].fromBus !== false) return null;
+  if (!rec.yesNo || rec.yesNo.text !== rec.text) rec.yesNo = { text: rec.text, lang: chatYesNo(rec.text, window.i18n.getLocale()) };
+  if (!rec.yesNo.lang || chatSkinWorking(p) || chatSkinPanelOpen(p) || !chatSkinPromptEmpty(p)) return null;   // the screen last: it costs the most to read
+  return rec;
+}
+function chatSkinOneTap(p) {
+  const cs = p && p.chatSkin;
+  if (!cs || !cs.oneTapEl) return;
+  const rec = chatOneTapFor(cs, p), box = cs.oneTapEl, key = rec ? rec.uuid + ' ' + rec.yesNo.lang : '';
+  if ((box.dataset.for || '') === key) return;
+  box.dataset.for = key;
+  box.hidden = !rec;
+  box.replaceChildren();
+  if (!rec) return;
+  const shown = Date.now();
+  for (const k of ['yes', 'no']) {
+    const text = window.i18n.tIn(rec.yesNo.lang, 'chat.oneTap.' + k);
+    const b = el('button', 'vbtn', text);
+    b.type = 'button'; b.lang = rec.yesNo.lang; b.dataset.act = k;
+    b.addEventListener('click', () => {
+      if (Date.now() - shown < 500) return;   // they appear where a click may already be on its way
+      const id = chatSkinPaneIdOf(cs);
+      if (!id || panes.get(id) !== p || chatOneTapFor(cs, p) !== rec) { chatSkinOneTap(p); return; }   // looked at again under the finger
+      cs.oneTapUsed = rec.uuid;   // once per question
+      cs.input.value = text;
+      chatSkinSendNow(id, p);   // the box's own path: if something is in the way, the words stay in the box and it says why
+      chatSkinOneTap(p);
+      cs.input.focus();
+    });
+    box.append(b);
+  }
+  chatSkinScroll(cs);
 }
 
 /* ── actions ──────────────────────────────────────────────────────────────── */
@@ -13965,6 +14744,7 @@ function chatSkinTick() {
     if (p.view !== 'chat' || !cs) continue;
     chatSkinControls(p);
     chatSkinSuggestPaint(p);
+    chatSkinOneTap(p);
     const busyNow = chatSkinWorking(p, now);
     if (busyNow && !cs.workSince) cs.workSince = now;   // a working stretch begins: its clock starts here
     else if (!busyNow) cs.workSince = 0;
@@ -13996,8 +14776,8 @@ async function planMyDay() {
    Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
-   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more, at least 7 days
+   later. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
    DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
@@ -14062,7 +14842,7 @@ function watchCountSeen(parent) {
     for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
   }, 250);
 }
-/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+/** After updating into 0.21.0 (or, once more, at least 7 days after the question was closed): an install that already
  *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
  *  if that question was never in view, it is asked here at the next launch. */
 async function maybeShowCountNotice() {
@@ -14467,6 +15247,23 @@ function settingsClaudeLanguageRow(wrap) {
   void window.glassShell.claudeLanguage().then(paint).catch(() => paint(null));
 }
 
+/* Settings, at the row that says where the AIOS folder is. The row sits in the folded Advanced part, so it is unfolded for
+   this visit; the operator's own choice of fold is not changed. */
+let vaultSettingWanted = false;
+async function openVaultSetting() {
+  const settings = () => [...panes.values()].find((p) => p.path === '::settings');
+  vaultSettingWanted = true;
+  try {
+    const was = settings();
+    openSettingsTab();
+    if (was && was.rebuild) await was.rebuild();
+    for (let i = 0; i < 60; i++) {
+      const row = settings()?.el.querySelector('.setvault');
+      if (row) { row.scrollIntoView({ block: 'center' }); row.focus(); return; }
+      await new Promise((r) => setTimeout(r, 50));   // the page is built in steps
+    }
+  } finally { vaultSettingWanted = false; }
+}
 function openSettingsTab() {
   openToolTab('::settings', t('settings.title'), async (body) => {
     const wrap = document.createElement('div');
@@ -14664,14 +15461,33 @@ function openSettingsTab() {
       lidSel.className = 'tinput';
       for (const [l, v] of [[t('caffeinate.lidOn'), 'always'], [t('caffeinate.lidPlugged'), 'plugged'], [t('caffeinate.lidOff'), 'off']]) { const o = document.createElement('option'); o.textContent = l; o.value = v; lidSel.appendChild(o); }
       lidSel.value = 'off';   // painted from main's state below: a mode only shows once the helper is installed
-      row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
+      const lidRow = row(wrap, t('settings.lidAwake'), lidSel, t('settings.lidAwakeHint'));
       /* Remove undoes the install entirely (all three files) — offered whenever anything is
          installed, so trying the feature never leaves something behind the operator cannot see. */
       const lidRemove = el('button', 'vbtn', t('caffeinate.lidRemove'));
+      /* The setting is on and the helper cannot hold (#430): said here, with the way out, instead of an "on" that does
+         nothing. Repainted by every state main sends while this page is open, because a refusal arrives after the click. */
+      const lidProblem = el('div', 'thint lidproblem');
+      lidProblem.setAttribute('role', 'status');
+      const lidWhy = el('span', '');
+      const lidAgain = el('button', 'vbtn', t('caffeinate.lidAgain'));
+      lidProblem.append(lidWhy, lidAgain);
+      lidRow.querySelector('.tlabel').appendChild(lidProblem);
+      const lidOn = (l) => !!l && (l.installed || l.broken) && (l.mode === 'always' || l.mode === 'plugged');
+      const paintLidProblem = (st) => {
+        const l = st && st.lid;
+        const show = lidOn(l) && l.broken;
+        lidProblem.hidden = !show;
+        const why = show ? t('caffeinate.lidBroken') + (l.error && l.error !== 'cancelled' ? ` (${l.error})` : '') : '';
+        if (lidWhy.textContent !== why) lidWhy.textContent = why;
+      };
+      paintLidProblem(null);
+      caffListener = (st) => { if (lidRow.isConnected) paintLidProblem(st); };
       const paintLid = (st) => {
         const l = st && st.lid;
-        lidSel.value = l && l.installed && (l.mode === 'always' || l.mode === 'plugged') ? l.mode : 'off';   // no helper → no hold, whatever is stored
-        lidRemove.hidden = !(l && l.installed);
+        lidSel.value = lidOn(l) ? l.mode : 'off';   // no helper → no hold, whatever is stored
+        lidRemove.hidden = !(l && (l.installed || l.broken));
+        paintLidProblem(st);
       };
       lidSel.addEventListener('change', async () => {
         const want = lidSel.value;
@@ -14681,6 +15497,14 @@ function openSettingsTab() {
            and the reason is said, rather than showing "on" over a hold that cannot happen. */
         if (lidSel.value === want) toast(t('settings.saved'));
         else if (st && st.lid && st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
+      });
+      lidAgain.addEventListener('click', async () => {
+        lidAgain.disabled = true;
+        const st = await window.glassShell.caffeinateLid(lidSel.value, t('caffeinate.lidPrompt')).catch(() => null);
+        lidAgain.disabled = false;
+        if (!st) return;
+        paintLid(st); paintCaffeine(st);
+        if (st.lid.error && st.lid.error !== 'cancelled') toast(t('caffeinate.lidFailed') + ' ' + st.lid.error);
       });
       lidRemove.addEventListener('click', async () => {
         const st = await window.glassShell.caffeinateLidRemove(t('caffeinate.lidPromptRemove'));
@@ -14810,6 +15634,20 @@ function openSettingsTab() {
     }
     paintSwatches();
     const chatBubbleRow = row(wrap, t('settings.chatBubble'), bubbleRow, t('settings.chatBubbleHint'));
+    /* Message style (#356): bubbles, or plain text with a line beside yours. Applies at once to every open chat, as the colour does. */
+    const chatStyleSel = chatPrefSelect([[t('settings.chatStyle.bubbles'), 'bubbles'], [t('settings.chatStyle.plain'), 'plain']], chatPrefs.style);
+    chatStyleSel.addEventListener('change', async () => {
+      chatPrefs.style = chatStyleSel.value;
+      chatApplyPrefs();
+      await window.glassShell.setSetting('chatStyle', chatPrefs.style);
+      toast(t('settings.saved'));
+    });
+    /* One-tap answers (#222). Its own listener: the open chats follow at once, on their next pulse. */
+    const oneTapIn = document.createElement('input');
+    oneTapIn.type = 'checkbox'; oneTapIn.className = 'ttoggle'; oneTapIn.checked = chatPrefs.oneTap;
+    oneTapIn.addEventListener('change', async () => { chatPrefs.oneTap = oneTapIn.checked; await window.glassShell.setSetting('oneTapAnswers', oneTapIn.checked); toast(t('settings.saved')); });
+    const chatStyleRow = row(wrap, t('settings.chatStyle'), chatStyleSel, t('settings.chatStyleHint'));
+    const oneTapRow = row(wrap, t('settings.oneTap'), oneTapIn, t('settings.oneTapHint'));
     wrap.appendChild(chatSample);
     const paintClaudeView = () => {
       if (!claudeViewSel.isConnected && claudeViewSel.dataset.painted) { chatModeSubs.delete(paintClaudeView); return; }   // the page was closed
@@ -14817,7 +15655,7 @@ function openSettingsTab() {
       claudeViewSel.value = chatMode;
       /* 0.17.1: the chat's own rows stay visible in either view (hand test): a setting you cannot see is one you cannot find,
          and they apply the moment the view is Chat. */
-      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatSample]) n.hidden = false;
+      for (const n of [chatFontRow, chatSizeRow, chatBubbleRow, chatStyleRow, oneTapRow, chatSample]) n.hidden = false;
     };
     chatModeSubs.add(paintClaudeView);
     paintClaudeView();
@@ -14846,10 +15684,12 @@ function openSettingsTab() {
     // "Needs you" is deliberately absent: it's the attention surface that appears when
     // something wants you, not a card you choose to show.
     const CARDS = [
-      ['pDaily', 'pulse.daily'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
+      ['pDaily', 'pulse.daily'], ['pAgents', 'pulse.agents'], ['pCal', 'pulse.calendar'], ['pQuick', 'pulse.quick'],
       ['pRun', 'pulse.running'], ['pAbout', 'pulse.aboutYou'], ['pSpaces', 'pulse.workspaces'],
       ['pLearn', 'pulse.claudeLearned'], ['pOut', 'pulse.recentOutputs'], ['pReports', 'pulse.reports'], ['pHealth', 'pulse.health'], ['pConnectors', 'pulse.connectors'],
     ];
+    if (await window.glassShell.avatarInvite().catch(() => '')) CARDS.push(['pAvatar', 'avatar.title']);   // #220: only while there is no avatar
+    if (await window.glassShell.canAddCard().catch(() => false)) CARDS.push(['pAddCard', 'boards.add']);   // #424
     const hiddenNow = new Set(cfg.hiddenCards || []);
     const cardsBtn = document.createElement('button');
     cardsBtn.className = 'tinput tpick';
@@ -14869,6 +15709,7 @@ function openSettingsTab() {
       const list = [...hiddenNow];
       await window.glassShell.setSetting('hiddenCards', list);
       applyHiddenCards(list);
+      void refreshBoards();   // the avatar's placeholder and the add button come or go now, not at the next pass
       paintCardsBtn();
       toast(t('settings.saved'));
     });
@@ -15076,34 +15917,13 @@ function openSettingsTab() {
       });
       return sel;
     };
-    const modelSel = mkSelect(MODELS, cc.model, 'model');
-    row(wrap, t('settings.model'), modelSel, t('settings.modelHint'));
+    row(wrap, t('settings.model'), mkSelect(MODELS, cc.model, 'model'), t('settings.modelHint'));
     /* Effort, Claude's second knob (`effortLevel`). "Default" deletes the key, so the
        session keeps Claude's own default for whichever model it runs. `max` is deliberately absent:
        Claude Code's settings schema does not persist it (it exists for one session — the bus's
        contract-4 `effort` honours it on a spawn). Writing it here would be a value Claude rejects. */
     const EFFORTS = [[t('settings.effortDefault'), ''], [t('effort.low'), 'low'], [t('effort.medium'), 'medium'], [t('effort.high'), 'high'], [t('effort.xhigh'), 'xhigh']];
     row(wrap, t('settings.effort'), mkSelect(EFFORTS, cc.effort || '', 'effort'), t('settings.effortHint'));
-    /* The advisor. Measured: an advisor less capable than the main model is SILENTLY not
-       used (only Claude's debug log says so), so the row says it the moment the pair is chosen.
-       Same rule as core/advisor (family rank fable > opus > sonnet > haiku); unknown = no claim. */
-    const ADVISORS = [[t('settings.advisorOff'), ''], ['Fable', 'fable'], ['Opus', 'opus'], ['Sonnet', 'sonnet']];
-    if (cc.advisor && !ADVISORS.some((a) => a[1] === cc.advisor)) ADVISORS.push([cc.advisor, cc.advisor]);
-    const advSel = mkSelect(ADVISORS, cc.advisor || '', 'advisor');
-    const advWarn = el('div', 'step-note warn', '');
-    const RANKS = [[/fable/i, 4], [/opus/i, 3], [/sonnet/i, 2], [/haiku/i, 1]];
-    const rankOf = (m) => { for (const [re, n] of RANKS) if (re.test(String(m || ''))) return n; return undefined; };
-    const paintAdv = () => {
-      const a = rankOf(advSel.value), m = rankOf(modelSel.value);
-      const bad = advSel.value && a !== undefined && m !== undefined && a < m;
-      advWarn.textContent = bad ? t('settings.advisorCannot', { advisor: advSel.options[advSel.selectedIndex].textContent }) : '';
-      advWarn.style.display = bad ? '' : 'none';
-    };
-    advSel.addEventListener('change', paintAdv);
-    modelSel.addEventListener('change', paintAdv);
-    const advBox = el('div', '', ''); advBox.appendChild(advSel); advBox.appendChild(advWarn);
-    row(wrap, t('settings.advisor'), advBox, t('settings.advisorHint'));
-    paintAdv();
     row(wrap, t('settings.permissionMode'), mkSelect(MODES, cc.mode, 'mode'), t('settings.permissionModeHint'));
     /* Claude's own output styles — built-ins plus anything under ~/.claude/output-styles/.
        Selecting the default DELETES the key rather than writing the string "default", so
@@ -15212,6 +16032,7 @@ function openSettingsTab() {
     const h4 = el('button', 'tfold'); h4.type = 'button';
     let advOpen = false;
     try { advOpen = localStorage.getItem('settingsAdvOpen') === '1'; } catch { /* default closed */ }
+    if (vaultSettingWanted) advOpen = true;
     const advBody = el('div', 'tfoldbody');
     const paintFold = () => {
       h4.innerHTML = icon(advOpen ? 'chevD' : 'chevR', 12) + '<span>' + t('settings.advanced') + '</span>';
@@ -15246,7 +16067,7 @@ function openSettingsTab() {
        resolved so a typo is visible immediately rather than as an empty app. */
     const fp = await window.glassShell.frameworkPath().catch(() => ({ value: '', resolved: '', shown: '', source: 'default' }));
     const vpIn = document.createElement('input');
-    vpIn.className = 'tinput';
+    vpIn.className = 'tinput setvault';
     vpIn.value = fp.value;
     vpIn.placeholder = fp.resolved || '~/aios';
     vpIn.addEventListener('change', async () => {
@@ -16660,7 +17481,7 @@ function openDesignerTab() {
   openToolTab('::designer', t('designer.title'), (body) => {
     const wrap = el('div', 'tool');
     body.appendChild(wrap);
-    const st = { mode: 'create', kind: 'agent', targetPath: '' };
+    const st = { mode: 'create', kind: 'agent', targetPath: '', none: '' };   // none: why there is nothing to update ('mine' | 'folder')
 
     wrap.appendChild(el('div', 'tbig', t('designer.title')));
     wrap.appendChild(el('div', 'tsub', t('designer.sub')));
@@ -16688,8 +17509,8 @@ function openDesignerTab() {
     }
     const pickMine = el('button', 'vbtn dzpick');
     pickMine.addEventListener('click', async () => {
-      const list = (await window.glassShell.designerCatalog(st.kind).catch(() => [])).filter((x) => x.custom);
-      if (!list.length) { toast(t('designer.noneOfYours', { kind: t('designer.kind.' + st.kind) })); return; }
+      const list = await loadMine();
+      if (!list || !list.length) return;   // the reason is on the page
       const pick = await listModal(t('designer.pickMine'), list.map((x) => ({
         label: x.name, desc: x.description ? x.description.slice(0, 90) : x.path, icon: 'file', value: x,
       })), t('designer.pickMinePlaceholder'));
@@ -16706,7 +17527,37 @@ function openDesignerTab() {
       }
       paintAll();
     });
-    wrap.append(kindTitle, kinds, about, home, pickMine);
+    /* Nothing to update: the reason and the next step stand where the button would (#422). It was a notice that went away,
+       and the same one whether there was no custom unit or no AIOS folder at all. */
+    const none = el('div', 'dznone');
+    const noneWhy = el('div', 'dzabout');
+    const noneDo = el('button', 'vbtn');
+    noneDo.addEventListener('click', () => {
+      if (st.none === 'folder') { void openVaultSetting(); return; }
+      st.mode = 'create'; st.targetPath = ''; paintAll(); nameIn.focus();
+    });
+    none.append(noneWhy, noneDo);
+    let mineSeq = 0;
+    async function loadMine() {
+      const n = ++mineSeq;
+      const r = await window.glassShell.designerCatalog(st.kind).catch(() => null);
+      if (n !== mineSeq) return null;   // another kind was chosen meanwhile
+      const list = r ? r.list.filter((x) => x.custom) : null;
+      st.none = !r || list.length ? '' : r.found ? 'mine' : 'folder';
+      paintMine(); paintGo();
+      return list;
+    }
+    function paintMine() {
+      const upd = st.mode === 'update';
+      const kind = t('designer.kind.' + st.kind);
+      pickMine.style.display = upd && !st.none ? '' : 'none';
+      none.style.display = upd && st.none ? '' : 'none';
+      noneWhy.textContent = st.none === 'folder' ? t('designer.noFolder') : t('designer.noneOfYours', { kind });
+      noneDo.textContent = st.none === 'folder' ? t('nextSteps.phoneGo') : t('designer.create', { kind });
+    }
+    const onRoots = () => { if (!wrap.isConnected) window.removeEventListener('aios-roots', onRoots); else if (st.mode === 'update') void loadMine(); };
+    window.addEventListener('aios-roots', onRoots);   // the folder was chosen: the page says so without being reopened
+    wrap.append(kindTitle, kinds, about, home, pickMine, none);
 
     // ── 3. the brief: who · what · how ──
     // "Tell the builder" heading carries the Clear action on its right — it only appears
@@ -16763,7 +17614,8 @@ function openDesignerTab() {
         : t('designer.createWithBuilder', { kind: t('designer.kind.' + st.kind) });
       go.disabled = !named || !said || !targeted;
       clear.hidden = !(nameIn.value.trim() || descIn.value.trim() || bodyTa.value.trim() || st.targetPath);
-      goHint.textContent = !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
+      goHint.textContent = st.mode === 'update' && st.none ? ''
+        : !targeted ? t('designer.needTarget', { kind: t('designer.kind.' + st.kind) })
         : !named ? t('designer.needName')
         : !said ? t('designer.needBody')
         : t('designer.builderNote');
@@ -16776,12 +17628,14 @@ function openDesignerTab() {
       home.style.display = upd ? 'none' : '';
       about.textContent = t('designer.about.' + st.kind);
       home.textContent = t('designer.livesAt', { path: t('designer.home.' + st.kind) });
-      pickMine.style.display = upd ? '' : 'none';
       pickMine.textContent = st.targetPath
         ? t('designer.updatingNote', { path: st.targetPath })
         : t('designer.pickMine', { kind: t('designer.kind.' + st.kind) });
+      st.none = '';
+      paintMine();
       paintFields();
       paintGo();
+      if (upd) void loadMine();
     }
     paintAll();
   });
@@ -16814,6 +17668,7 @@ async function runInPrimary(slash) {
   if (untypable(slash, primary)) return;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
+    if (tellTmux(hit, slash)) return;
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
@@ -16851,7 +17706,7 @@ async function runWhere(slash, name) {
      name, and a session can rename itself to anything. */
   if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
-  if (hit && !panes.get(hit[0]).exited) { submitToPty(hit[0], slash); setActive(hit[0]); }
+  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash)) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
   else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }
@@ -16898,16 +17753,24 @@ async function pickDaily() {
   if (v) void runWhere('/aios:' + v, v);
 }
 async function pickSuggestion() {
-  const { suggestions } = await window.glassShell.aiosLists();
+  const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
-  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: x.task, desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
-  if (!v) return;
-  let sent = false;
-  if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-  else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
-  /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
-     line is not handed out twice. Backing out of "run where?" hands nothing over. */
-  if (sent && v.raw) await window.glassShell.aiosStampSuggestion(v.raw);
+  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
+  if (!v || agentsStarting.has(v.raw)) return;   // the card may have started it while the list was open
+  agentsStarting.add(v.raw);   // held as the card holds one, until it is marked
+  agentsRepaint();
+  let sent = false, marked = false;
+  try {
+    if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
+    else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
+    /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
+       line is not handed out twice. Backing out of "run where?" hands nothing over. */
+    if (sent) marked = await window.glassShell.aiosStampSuggestion(v.raw).catch(() => false);
+  } finally {
+    if (!sent || marked) agentsStarting.delete(v.raw);
+    else toast(t('suggestion.notMarked', { task: suggestionLabel(v.task).slice(0, 60) }));
+    agentsRepaint();
+  }
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));
@@ -17236,7 +18099,7 @@ function toast(text, ms = TOAST_MS) {
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
     existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
-    return;
+    return existing;
   }
   const t = document.createElement('div');
   t.className = 'toast';
@@ -17253,6 +18116,15 @@ function toast(text, ms = TOAST_MS) {
   }
   setTimeout(() => t.classList.add('show'), 10);
   t.dataset.timer = String(setTimeout(() => retire(t), ms));
+  return t;
+}
+/* Close a notice as soon as `done` says so; its own time stays the upper limit. Stops looking once the notice is gone. */
+function retireWhen(notice, done) {
+  const look = setInterval(() => {
+    if (notice.isConnected && !done()) return;
+    clearInterval(look);
+    retire(notice);
+  }, 500);
 }
 function retire(t) {
   if (!t) return;

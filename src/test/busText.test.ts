@@ -6,9 +6,9 @@ import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { BUS_COMMANDS, aiosPlugins, refusedIn, typedTextRefusal, firstPromptRefusal } from '../core/busText';
+import { buildInboxReadme } from '@the-aios/surface-core/inboxReadme';
 import { batchText, batchMarker, batchDelivery } from '@the-aios/surface-core/sendQueue';
 import { needsPointer, pointerText } from '@the-aios/surface-core/busPayload';
-import { ADVISOR_CONSULT_BLOCK } from '../core/advisor';
 
 const BUS_TEXT_SHA = '16a364ab44e08838';   // the same value in Glass: change the file in both, or neither
 
@@ -64,10 +64,6 @@ test('several held messages in one prompt: never typed as they are, and the line
   assert.equal(sent(pointerText('/home/user/.aios/bus-payloads/worker-1.md')), undefined);
 });
 
-test('the advisor text the App adds to a task never causes a refusal', () => {
-  assert.equal(first('Start session\n' + ADVISOR_CONSULT_BLOCK), undefined);
-});
-
 /* Slash commands. */
 const BLANKS = ['', '  ', '\t', '\u00a0', '\ufeff', '\u200b', '\n', '\r', '\r\n  ', '\u0015', '\u001b', '\u007f', '\u0085', '\u2028'];
 const REFUSED_COMMANDS = ['/plugin', '/plugin marketplace add ./x', '/reload-plugins', '/sandbox exclude "*"', '/permissions', '/hooks', '/mcp', '/add-dir ..', '/config',
@@ -102,6 +98,23 @@ test('the listed commands and the commands of the AIOS\'s plugins go', () => {
     for (const s of [b + c, `hello\n${b}${c}`]) { assert.equal(sent(s), undefined, JSON.stringify(s)); assert.equal(first(s), undefined, JSON.stringify(s)); }
   }
   assert.ok(sent('/aios:today\n/plugin install x'), 'a listed command does not carry another one');
+});
+
+test('the spawn-inbox README names exactly the commands that go, and says what the rule does', () => {
+  const readme = buildInboxReadme({ surface: 'app', version: '0.0.0' });
+  const line = /^- \*\*Claude Code's own commands that go:\*\* (.+)\.$/m.exec(readme);
+  assert.ok(line, 'the README has the line');
+  assert.deepEqual([...line[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]), [...BUS_COMMANDS]);
+  assert.equal(line[1].replace(/`[^`]+`/g, '').replace(/[, ]/g, ''), '', 'and nothing but commands');
+  /* Each sentence of that section, against the rule. A send of several lines is typed as a line naming its file. */
+  const send = (t: string) => typedTextRefusal(t, 'Read the file /Users/x/p.md', () => ['aios']);
+  const start = (t: string) => firstPromptRefusal(t, () => ['aios']);
+  for (const f of [send, start]) {
+    for (const ok of ['hello', '/Users/x/notes.md', '/aios:today', 'hello\n/plugin']) assert.equal(f(ok), undefined, ok);
+    for (const no of ['/plugin', '!ls']) assert.ok(f(no), no);
+  }
+  assert.equal(send('hello\n!ls'), undefined);
+  assert.ok(start('hello\n!ls'));
 });
 
 test('a message that starts with a file path goes, and so does a slash inside a line', () => {

@@ -4,7 +4,7 @@ import { PtyOwners } from '../core/ptyOwner';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
 import { quoteFor } from '../core/spawnShell';
-import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
+import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards, avatarInvite, canAddCard } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
 import { installViewRecovery } from './viewRecovery';
@@ -51,9 +51,10 @@ import { QuickBar, writeAskRequest } from './quickBar';
 import { isBlockedStatus } from '@the-aios/surface-core/attention';
 import type { QuickBarDestination } from '../core/quickBar';
 import { initCommandBus, appLog, inboxDir, reportTrustBlocked, clearTrustBlocked } from './commandBus';
-import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted } from '../core/trustPrompt';
+import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted, trustRunLine } from '../core/trustPrompt';
+import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
-import { transcriptPath } from './transcriptSince';
+import { transcriptPath, turnEndedAfter } from './transcriptSince';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
 import { viewHealth } from './viewHealth';
@@ -75,6 +76,9 @@ import * as crypto from 'crypto';
 import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
+import { teamCheck, teamLaunch } from './teamPlan';
+import { liveHolder } from './liveHolder';
+import { resumedId } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
 
@@ -403,7 +407,7 @@ function loginArgs(shell: string, noProfile = false): string[] {
   return shellArgs(shell, os.platform(), noProfile);   // shellArgs.ts: per platform, and #44's setup-only -NoProfile
 }
 
-ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }) => {
+ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; behind?: boolean; mustCwd?: boolean }) => {
   /* #199: a protected pane has its own shell, folder and environment (main/protectedSession). This throws rather than start it any other way. */
   const held = opts.mustCwd ? protectedSession.protectedStart(opts.cwd) : null;
   const shell = held?.shell ?? defaultShell();
@@ -434,12 +438,12 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
   ptyMeta.set(id, { name: String(opts.name || ''), cmd: String(opts.cmd || ''), cwd });
   const modes = new ModeTracker();
   ptyModes.set(id, modes);
-  /* #182: a tab the BUS opened with --add-dir (a spawn or resume) can stop on Claude Code's
+  /* #182: a tab the BUS opened with --add-dir (a spawn or resume), or one opened behind the others (Go with agents, #221), can stop on Claude Code's
      folder-trust question before the session exists. Watch its first output for that question;
      on a match, mark the tab, tell the operator and leave a dead letter, removed once the session
-     starts. Never answer it. A tab the operator opened is in front of them: not watched. */
+     starts. Never answer it. A tab the operator opened in front of them is not watched. */
   const spawnedAt = Date.now();
-  const trustWatch = opts.bus === true && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
+  const trustWatch = (opts.bus === true || opts.behind === true) && watchesForTrust(opts.cmd) && opts.name ? { until: spawnedAt + TRUST_WATCH_MS, buf: '' } : null;
   p.onData((data) => {
     /* not to a page whose process died: Electron logs every send to it, one per chunk, until the page is back (viewRecovery) */
     if (!e.sender.isDestroyed() && !e.sender.isCrashed()) e.sender.send('pty:data', { id, data });
@@ -450,11 +454,11 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
         trustWatch.buf = (trustWatch.buf + data).slice(-16_384);
         if (isTrustPrompt(plainForTrust(trustWatch.buf))) {
           trustWatch.until = 0; trustWatch.buf = '';
-          const reason = reportTrustBlocked(String(opts.name));
+          reportTrustBlocked(String(opts.name));
           clearTrustLetterWhenLive(String(opts.name), spawnedAt);
           if (!e.sender.isDestroyed()) {
             e.sender.send('shell:intent', { name: opts.name, background: true, kind: 'focusByName' });
-            e.sender.send('shell:intent', { text: reason.replace(/`([^`]*)`/g, '"$1"'), kind: 'toast' });   // a toast is plain text: the command in quotes, not code marks (the dead letter keeps them)
+            e.sender.send('shell:intent', { text: t('trust.waiting', { name: String(opts.name), command: trustRunLine(typedShellFor(process.platform)) }), kind: 'toast' });   // the person's words, in their language; the dead letter keeps its own
           }
         }
       }
@@ -1993,6 +1997,17 @@ ipcMain.handle('session:isLive', (_e, sessionId: string) => {
   const sid = String(sessionId || '');
   return !!sid && aios.listRunningAgents().some((a) => a.sessionId === sid);
 });
+/* #299: who already runs the session a command would reopen, and how to get to it; null = nobody, start it (main/liveHolder). */
+ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(String(cmd ?? ''))));
+/* #382: did this pane's session finish its last turn by itself since then? Only for a session that runs once, and under this very
+   pane: one that also runs in another terminal, or inside a tmux, has an input box this window does not see in full. */
+ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unknown; since?: unknown }) => {
+  const id = Number(q?.id), sid = String(q?.sessionId ?? '');
+  if (!/^[\w-]{8,64}$/.test(sid) || !ownsPty(e, id, 'read')) return false;
+  if (aios.listRunningAgents().filter((a) => a.sessionId === sid).length !== 1) return false;
+  const under = await aios.sessionsUnderPanes([id]);
+  return under[id]?.id === sid && turnEndedAfter(sid, Number(q?.since));
+});
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
    start a session under, or null. See core/nameHolder.ts. */
@@ -2350,6 +2365,8 @@ ipcMain.handle('doctor:wiringLeft', () => aios.wiringLeft());
 ipcMain.handle('doctor:health', () => aios.computeHealth());
 ipcMain.handle('health:routines', () => aios.routineHealth());   // #27
 ipcMain.handle('boards:list', () => listBoards());   // #91 — read only; the App never writes a board
+ipcMain.handle('boards:canAdd', () => canAddCard(aios.frameworkRoot()));   // #424
+ipcMain.handle('boards:avatarInvite', () => avatarInvite(aios.primaryNameRaw(), aios.frameworkRoot()));   // #220 — '' with no primary named yet
 // "Having issues?" — one battery + a plan per failing tool → the next ACTION, not a report.
 ipcMain.handle('doctor:triage', () => aios.setupTriage(app.getVersion()));
 
@@ -2516,7 +2533,7 @@ ipcMain.handle('shell:frameworkPath', () => aios.frameworkPathSetting());
 ipcMain.handle('shell:setFrameworkPath', (_e, v: string) => { aios.setFrameworkPath(String(v ?? '')); return aios.frameworkPathSetting(); });
 ipcMain.handle('claude:setKeys', () => aios.claudeConfigSetKeys());
 ipcMain.handle('claude:stores', () => aios.claudeConfigStores());
-ipcMain.handle('claude:set', (_e, key: 'model' | 'effort' | 'advisor' | 'mode' | 'remoteControl' | 'autoUpdates', value: unknown) => {
+ipcMain.handle('claude:set', (_e, key: 'model' | 'effort' | 'mode' | 'remoteControl' | 'autoUpdates', value: unknown) => {
   aios.setClaudeConfig(key, value);
   return aios.claudeConfig();
 });
@@ -2529,6 +2546,8 @@ ipcMain.handle('ask:destinations', () => ({
   agents: aios.discoverAgents().map((a) => ({ name: a.name, desc: a.description ?? '', group: a.group })),   // group: the agent's bundle folder, its colour in the chat (#109)
 }));
 ipcMain.handle('hat:agent', (_e, name: unknown) => (typeof name === 'string' ? aios.hatAgent(name) : null));   // #109: a hat line's agent, by file
+ipcMain.handle('team:check', (_e, team: unknown) => teamCheck(team));   // #187: what a project note's team plan says now
+ipcMain.handle('team:launch', (_e, team: unknown, hash: unknown) => teamLaunch(team, hash));   // only from the card's Launch button
 ipcMain.handle('hat:agents', () => aios.hatAgents());   // #109: every agent a hat line may name, read once by the chat
 ipcMain.handle('ask:send', (_e, dest: QuickBarDestination, text: unknown) => writeAskRequest(dest, String(text ?? ''), {
   inboxDir,
@@ -2536,7 +2555,7 @@ ipcMain.handle('ask:send', (_e, dest: QuickBarDestination, text: unknown) => wri
   log: (m) => appLog('ask', m),
 }));
 ipcMain.handle('quickBar:status', () => ({ available: QUICK_BAR_ALLOWED(), shortcut: aios.shellSettings().quickBarShortcut, held: quickBar?.shortcut ?? '', ok: quickBarShortcutOk }));
-ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
+ipcMain.handle('shell:setSetting', (_e, key: 'claudeCmd' | 'showHints' | 'showNudges' | 'showMemory' | 'theme' | 'termFontSize' | 'chatFontFamily' | 'chatFontSize' | 'showHidden' | 'fileIcons' | 'autoReveal' | 'openExports' | 'showWeekNumbers' | 'killBehavior' | 'terminalMode' | 'openNotesIn' | 'appFontSize' | 'hiddenCards' | 'ignorePaths' | 'locale' | 'caffeinate' | 'attention' | 'busFocus' | 'menuBar' | 'quickBarShortcut' | 'chatBubble' | 'chatStyle' | 'oneTapAnswers' | 'lidAsked' | 'claudeView' | 'tabSizing', value: unknown) => {
   if (key === 'chatBubble' && (typeof value !== 'string' || !/^[a-z]{3,12}$/.test(value))) return aios.shellSettings();   // a palette id, nothing else
   if (key === 'menuBar' && typeof value !== 'boolean') return aios.shellSettings();   // a boolean or nothing
   if (key === 'quickBarShortcut' && typeof value !== 'string') return aios.shellSettings();   // an accelerator, or '' for none

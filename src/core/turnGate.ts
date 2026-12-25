@@ -95,6 +95,47 @@ export function turnState(lines: readonly string[]): TurnState {
   return state;
 }
 
+/** Bookkeeping and conversation records alike carry when they were written. */
+const writtenAt = (d: Obj): number => Date.parse(String(d.timestamp ?? ''));
+
+/**
+ * #382: did the session's last turn end by itself after `since`, with nothing after it? True only on proof, read from the same
+ * records as `turnState`: the last thing that decides is a `turn_duration` written at `since` or later.
+ * False when, since then, a turn was stopped or failed, or a queued message was taken back (`popAll`, or a `remove` that gives no
+ * reason): Claude Code can put that text back into its input box. `whole`: the lines are the file from its start; when they are
+ * not, they must reach back past `since`, or something could have happened in the part not read.
+ */
+export function turnEndedSince(lines: readonly string[], since: number, whole: boolean): boolean {
+  let ended = false, reaches = whole;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const lead = LEADING_TYPE.exec(line);
+    if (lead && IN_FLIGHT.has(lead[1])) { ended = false; continue; }
+    if (lead && !PARSED.has(lead[1]) && lead[1] !== 'queue-operation') continue;
+    let d: unknown;
+    try { d = JSON.parse(line); } catch { ended = false; continue; }   // still being written: something comes after
+    if (!isObj(d) || d.isSidechain === true) continue;
+    const at = writtenAt(d);
+    if (at < since) { reaches = true; continue; }
+    if (d.type === 'queue-operation') {
+      if (d.operation === 'popAll' || (d.operation === 'remove' && !d.reason)) return false;
+      continue;
+    }
+    if (d.type === 'system') { if (d.subtype === 'turn_duration') ended = at >= since; else if (d.subtype === 'stop_hook_summary' || d.subtype === 'scheduled_task_fire') ended = false; continue; }
+    if (d.type === 'assistant') {
+      const msg = isObj(d.message) ? d.message : {};
+      if (msg.model === '<synthetic>' || d.isApiErrorMessage === true) return false;
+      ended = false;
+    } else if (d.type === 'user' && d.isCompactSummary !== true) {
+      const text = userText(d.message);
+      if (INTERRUPT.test(text)) return false;
+      if (!LOCAL_OUTPUT.test(text)) ended = false;
+    }
+  }
+  return ended && reaches;
+}
+
 /** A gap between two passes longer than this (the machine slept, the App was stalled) counts as this much. */
 export const MAX_STEP_MS = 60 * 1000;
 
@@ -133,7 +174,7 @@ export function holdText(why: HoldWhy, name: string, detail = '', status = ''): 
     case 'status': return `${detail}${status.trim().toLowerCase() === 'waiting' ? ' (a dialog or a prompt is open in it, and someone has to answer it at that terminal)' : ''}; this message waits until it can be typed (up to 24 h).`;
     case 'queue': return `behind an older message to '${name}' (${detail}); messages to one session go out oldest first.`;
     case 'subagents': return `'${name}' has background subagents running; this message waits for them up to ${cap}, then is dead-lettered.`;
-    case 'draft': return `the operator is writing in '${name}'; this message waits until that draft is sent.`;
+    case 'draft': return `the input box of '${name}' holds text that was not sent; this message waits until the box is empty (up to 24 h).`;
   }
 }
 

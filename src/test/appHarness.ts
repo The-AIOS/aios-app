@@ -29,6 +29,13 @@ export function electronBinary(download: boolean): { bin?: string; why?: string 
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** Delete a test's temporary folder. The App's helper processes can write for a moment after it has exited, and a folder that
+ *  fills up while it is being deleted is an ENOTEMPTY: so it tries again a few times. One it still cannot delete is left to
+ *  the system: cleaning up never decides a test. */
+export function removeTemp(dir: string): void {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 7, retryDelay: 100 }); } catch { /* left in the temp folder */ }
+}
+
 /** Poll until `fn` returns something truthy, or fail naming `what`. */
 export async function waitFor<T>(what: string, fn: () => T | Promise<T>, ms = 30_000, every = 100): Promise<NonNullable<T>> {
   const until = Date.now() + ms;
@@ -124,7 +131,7 @@ export function launchApp(bin: string, opts: LaunchOpts = {}): App {
         const gone = await Promise.race([new Promise<boolean>((r) => child.once('exit', () => r(true))), sleep(5000).then(() => false)]);
         if (!gone) child.kill('SIGKILL');
       }
-      if (!keep) try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
+      if (!keep) removeTemp(root);
     },
   };
 }
@@ -133,9 +140,11 @@ export function launchApp(bin: string, opts: LaunchOpts = {}): App {
 export class Cdp {
   private seq = 0;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private heard = new Map<string, (params: unknown) => void>();
   private constructor(private ws: WebSocket) {
     ws.addEventListener('message', (ev) => {
-      const m = JSON.parse(String((ev as MessageEvent).data)) as { id?: number; result?: unknown; error?: { message: string } };
+      const m = JSON.parse(String((ev as MessageEvent).data)) as { id?: number; result?: unknown; error?: { message: string }; method?: string; params?: unknown };
+      if (m.method) { const hear = this.heard.get(m.method); this.heard.delete(m.method); hear?.(m.params); return; }
       const p = m.id === undefined ? undefined : this.pending.get(m.id);
       if (!p) return;
       this.pending.delete(m.id!);
@@ -155,6 +164,13 @@ export class Cdp {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  /** The next event of this name. Ask before doing what causes it. */
+  next<T>(method: string, ms = 10_000): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.heard.delete(method); reject(new Error(`no ${method} within ${ms} ms`)); }, ms);
+      this.heard.set(method, (p) => { clearTimeout(timer); resolve(p as T); });
     });
   }
   /** Evaluate in the page's global scope (top-level `let`/`const` of app.js are visible). */

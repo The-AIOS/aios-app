@@ -70,7 +70,7 @@ export function trustRunLine(shell: TypedShell): string {
   return shell === 'powershell' ? 'cd ~/.aios/run; if ($?) { claude }' : 'cd ~/.aios/run && claude';
 }
 
-/** The reason written into the dead letter and shown to the operator. One sentence of what, one of how. */
+/** The reason written into the dead letter, which a session reads. The operator's notice is `trust.waiting`. */
 export function trustBlockedReason(name: string, shell: TypedShell = typedShellFor(process.platform)): string {
   return `'${name}' is waiting on Claude Code's question about trusting its task folder, so it has not started. `
     + `Answer it in that tab. To stop the question for every later spawn, trust ~/.aios/run once: run \`${trustRunLine(shell)}\`, choose Yes, then /exit.`;

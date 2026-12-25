@@ -49,6 +49,6 @@ test('Option that changes nothing is Meta; ⌘ and Ctrl combos are not ours', ()
 });
 
 test('wired into the terminal before the ⌘ conventions, and the event is cancelled', () => {
-  assert.match(app, /const ch = optionComposedChar\(e\); if \(ch\) \{ e\.preventDefault\(\); window\.glassShell\.ptyWrite\(id, ch\); return false; \}/);
+  assert.match(app, /const ch = optionComposedChar\(e\); if \(ch\) \{ e\.preventDefault\(\); noteKeys\(id, ch\); window\.glassShell\.ptyWrite\(id, ch\); return false; \}/);
   assert.match(app, /macOptionIsMeta: true/, 'Meta stays on — ⌥↵ and word jumps depend on it');
 });

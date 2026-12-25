@@ -1,0 +1,55 @@
+/**
+ * #382: a suggestion that is not grey, with the cursor anywhere, stops neither a send from Chat view nor a message from another
+ * session; text that may be the person's still stops both.
+ * Measured on a real App (appHarness.ts). A stand-in plays Claude Code (claudeStandIn.ts).
+ *
+ * Needs the Electron binary and a display; skips and says why without them. AIOS_VIEW_E2E_STRICT=1 turns that skip into a
+ * failure. The rules themselves run on every system in suggestionBox.test.ts.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { electronBinary, launchApp, waitFor } from './appHarness';
+import { openStandIn, putStandIn } from './claudeStandIn';
+
+const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
+const { bin, why } = electronBinary(STRICT);
+const skip = !bin && !STRICT ? `skipped: ${why}` : false;
+
+
+test('a suggestion that is not grey stops nothing, and the person\'s text still does', { skip, timeout: 170_000 }, async () => {
+  assert.ok(bin, `strict mode, but ${why}`);
+  const app = launchApp(bin!, { before: putStandIn });
+  try {
+    const { page, box, took, type, say, until, lets, stops } = await openStandIn(app);
+    await say('first');
+    await until('run the tests');
+    await lets('a suggestion after a turn seen whole to stop nothing');
+    // the two ways in, for real
+    await page.eval(`(() => { chatSkinSetView(T, 'chat'); return 0; })()`);
+    await waitFor('Chat view', () => page.eval<boolean>(`!!panes.get(T).chatSkin && panes.get(T).view === 'chat'`), 15_000);
+    await page.eval(`(() => { const p = panes.get(T); p.chatSkin.input.value = 'from chat view'; chatSkinSendNow(T, p); return 0; })()`);
+    await waitFor('the send from Chat view', () => took().includes('from chat view'), 15_000);
+    await until('run the tests');
+    await lets('the next suggestion too');
+    app.request('m.json', { action: 'send', name: 'uno', from: 'dos', prompt: 'from another session' });
+    await waitFor('the message from another session', () => took().includes('from another session'), 40_000);
+    await until('run the tests');
+    await lets('and the one after');
+
+    await type(' ');
+    assert.deepEqual(await box(240_000), { text: '', send: true, bus: true }, 'control: a space leaves the box blank, and blank is empty');
+    await type('mine');
+    await stops('mine', 'typed by the person');
+    await type('\r');
+    await until('run the tests');
+    await lets('after their own Enter and a turn, a suggestion again');
+    await say('stop me');
+    await stops('stop me', 'a stopped turn puts its text back');
+    await type('\x15');
+    await say('phone after');
+    await until('run the tests');
+    await lets('control: the turn before the one from the phone');
+    await stops('from the phone', 'a turn from the phone, stopped, puts its text back');
+    assert.deepEqual(took(), ['first', 'from chat view', 'from another session', 'mine', 'stop me', 'phone after'], 'each arrived once, and nothing was glued to anything');
+  } finally { await app.stop(); }
+});

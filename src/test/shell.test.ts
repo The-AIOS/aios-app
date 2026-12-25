@@ -96,12 +96,12 @@ test('isIgnoredName: default scratch folders hidden, normal names shown', () => 
   assert.equal(aios.isIgnoredName('_archived-but-not-exact'), false); // exact basename, not substring
 });
 
-test('countAgentSuggestions: badge matches the picker; prose footer with a /command never over-counts', () => {
+test('the badge is the length of the picker\'s list; prose footer with a /command never over-counts', () => {
   // The fixture's "Agents can handle" section ends with a prose footer that
   // mentions a backticked `/ghost` — the list-item guard must keep it OUT of
-  // the count (the over-count bug behind the bubble). Badge == picker length.
-  assert.equal(aios.countAgentSuggestions(), 2);
-  assert.equal(aios.countAgentSuggestions(), aios.listAgentSuggestions().length);
+  // the count (the over-count bug behind the bubble).
+  assert.equal(aios.listAgentSuggestions().length, 2);
+  assert.match(fs.readFileSync('src/main/panelHost.ts', 'utf8'), /const suggestions = aios\.listAgentSuggestions\(\);[\s\S]*suggestions, goAgents: suggestions\.length,/);
 });
 
 test('getMonthData: MMM YYYY label, today flagged with its note', () => {
