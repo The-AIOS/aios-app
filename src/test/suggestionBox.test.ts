@@ -106,7 +106,7 @@ function session() {
     { now: () => w.now }, { glassShell: { ptyInput: () => w.input, turnEnded: (_id: number, _sid: string, since: number) => { w.asked++; return Promise.resolve(w.turn && w.endedAt >= since); } } }, { get lastRunning() { return { alive: w.alive }; } }, (f: () => void) => { w.timers.push(f); return 1; });
   const draw = (text: string, working = false): void => { rows = ['⏺ ok', working ? '✻ Baking… (3s · ↓ 40 tokens)' : '', RULE, '❯ ' + text, RULE, '  ⏵⏵ auto mode on']; };
   const s = {
-    w, p, draw, look: async (): Promise<void> => { page.look(1, p); await Promise.resolve(); await Promise.resolve(); },
+    w, p, draw, line: (y: number, text: string): void => { rows[y] = text; }, look: async (): Promise<void> => { page.look(1, p); await Promise.resolve(); await Promise.resolve(); },
     pass: (ms: number): void => { w.now += ms; }, caret: (x: number): void => { caret = x; },
     enter: (): void => { w.input = { n: (w.input?.n ?? 0) + 1, enterAt: w.now }; }, type: (): void => { w.input = { n: (w.input?.n ?? 0) + 1, enterAt: 0 }; },
     /** A turn from an Enter to its end, seen from start to finish. */
@@ -220,4 +220,66 @@ test('#382: a frame drawn without the spinner is not the end of a turn, and the 
   const t = session(); t.w.turn = false; await t.turn(); t.draw(SUGGESTION);
   for (let i = 0; i < 40; i++) { t.pass(1500); await t.look(); }
   assert.ok(t.w.asked <= 8, `asked ${t.w.asked} times`);
+});
+
+/* A look right after the Enter, before Claude Code has drawn anything, and then a page held up for `hold` ms. The looks come
+   when the page makes them: 150 ms after an output it has read, and a second after one that did not settle it. `screen`: what
+   the terminal shows `ms` after the Enter; `changes`: when that changes. */
+type Screen = [text: string, working: boolean];
+async function heldUp(hold: number, changes: number[], screen: (ms: number) => Screen, before: (s: ReturnType<typeof session>) => void = () => {}): Promise<ReturnType<typeof session>> {
+  const s = session();
+  before(s);
+  s.draw(''); s.enter(); await s.look();
+  const outputs = changes.map((c) => Math.max(c, hold)), until = Math.max(...outputs) + 20_000;
+  let ms = 0, next: number | null = null;
+  while (ms < until) {
+    const out = outputs.find((o) => o > ms), at = Math.min(next ?? until, out ?? until);
+    s.pass(at - ms); ms = at;
+    s.draw(...screen(ms));
+    if (ms === next) { next = null; const n = s.w.timers.length; await s.look(); if (s.w.timers.length > n) next = ms + 1150; }
+    else if (out === ms) next = next === null ? ms + 150 : Math.min(next, ms + 150);
+  }
+  return s;
+}
+
+test('#382: a page held up right after the Enter still knows the suggestion after that turn', async () => {
+  const turn = (ms: number): Screen => (ms < 2600 ? ['', true] : [SUGGESTION, false]);
+  for (const hold of [0, 900, 1300, 1700, 2200]) assert.deepEqual((await heldUp(hold, [10, 2600], turn)).goes(), LETS_GO, `held up for ${hold} ms`);
+});
+
+test('#382: and what is the person\'s, or cannot be told, still stops a send and holds a message there', async () => {
+  const stops = async (what: string, changes: number[], screen: (ms: number) => Screen, text = SUGGESTION, before?: (s: ReturnType<typeof session>) => void): Promise<void> => {
+    for (const hold of [0, 1300, 1700, 2200, 4000]) assert.deepEqual((await heldUp(hold, changes, screen, before)).goes(), STOPS(text), `${what}, held up for ${hold} ms`);
+  };
+  const stopped = (s: ReturnType<typeof session>): void => { s.w.turn = false; };
+  await stops('a turn over before its spinner was seen', [10, 100], (ms) => (ms < 100 ? ['', true] : [SUGGESTION, false]));
+  await stops('a slash command that shows no spinner', [10, 400], () => [SUGGESTION, false]);
+  await stops('a turn stopped with Esc puts its text back', [10, 2600], (ms) => (ms < 2600 ? ['', true] : ['my message', false]), 'my message', stopped);
+  await stops('a turn from the phone, stopped, after one that ended', [10, 2600, 7600, 10_200], (ms) => (ms < 2600 ? ['', true] : ms < 7600 ? [SUGGESTION, false] : ms < 10_200 ? ['', true] : ['from the phone', false]), 'from the phone', stopped);
+  await stops('a draft set aside comes back while Claude works', [10, 160, 9000], (ms) => (ms < 160 ? ['', true] : ['my draft', ms < 9000]), 'my draft');
+  await stops('the same, when the turn itself starts late', [2500, 2700, 9000], (ms) => (ms < 2500 ? ['', false] : ms < 2700 ? ['', true] : ['my draft', ms < 9000]), 'my draft');
+  /* A slash command, and a turn from somewhere else long after it: that one has to be seen from its start, for a second. */
+  await stops('another turn, seen only as it starts', [6000, 6400], (ms) => (ms < 6000 ? ['', false] : ms < 6400 ? ['', true] : ['put back', false]), 'put back');
+});
+
+test('#382: a spinner this App does not know proves nothing, and text typed while the page was held up is the person\'s', async () => {
+  const s = session();
+  s.draw(''); s.enter(); await s.look();
+  const older = '* Baking… (esc to interrupt)';
+  s.pass(1700); s.draw('', true); s.line(1, older); await s.look(); s.pass(1500); await s.look();
+  s.draw(SUGGESTION); await s.look(); s.pass(60_000); await s.look();
+  assert.deepEqual(s.goes(), STOPS());
+  const t = session();
+  t.draw(''); t.enter(); await t.look();
+  t.pass(1700); t.type(); t.draw('', true); await t.look(); t.pass(500); t.draw('typed meanwhile'); await t.look(); t.pass(60_000); await t.look();
+  assert.deepEqual(t.goes(), STOPS('typed meanwhile'));
+});
+
+test('#382: once this Enter\'s turn has been seen, a second without the spinner is its end: the next turn is another one', async () => {
+  const s = session();
+  await s.turn();
+  s.w.turn = false; s.draw(''); await s.look(); s.pass(3000);
+  s.draw('', true); await s.look();
+  s.w.turn = true; s.draw('put back'); await s.look(); s.pass(60_000);
+  assert.deepEqual(s.goes(), STOPS('put back'), 'seen only as it started');
 });

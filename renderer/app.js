@@ -11885,7 +11885,7 @@ function promptBoxAt(p) {
     · and the cursor is not right behind it, and it names no file with @: that is how text looks that came in without a key (a
       connected IDE's mention, a message stopped from the phone).
    Anything else keeps the answer the rest of promptBoxState gives. */
-const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10;
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10, BOX_START_MS = 5000;
 const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
 /* Could this text have come in without a key? */
 function boxFromOutside(at) {
@@ -11919,7 +11919,7 @@ function boxLook(id, p) {
   const inp = boxInput(id, p);
   if (!inp) { p.boxSeen = null; return; }
   let s = p.boxSeen;
-  if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, not: false };
+  if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, ran: false, not: false };
   if (s.not) return;
   /* Between frames only. A cursor that stays hidden is no frame: after a while it is looked at all the same. */
   if (p.frameOpen && Date.now() - (p.lastPtyAt || 0) < BOX_FRAME_MS && (p.frameWaits = (p.frameWaits || 0) + 1) < BOX_FRAME_WAITS) { boxLookSoon(id, p); return; }
@@ -11927,9 +11927,10 @@ function boxLook(id, p) {
   const at = promptBoxAt(p);
   if (chatSkinSpinnerLine(p)) {
     /* Working again after it had stopped: another turn, which this Enter did not start. Its own end is what counts now. A frame
-       drawn without the spinner is no stop. */
-    if (s.own || (s.quietAt && Date.now() - s.quietAt > BOX_SETTLE_MS)) Object.assign(s, { since: Date.now(), blank: false, own: false });
-    s.text = null; s.quietAt = 0;
+       drawn without the spinner is no stop. Nor is a look that came between the Enter and its turn's first frame, when the page
+       was then held up and saw the spinner late: until one has been seen, this Enter's turn may take BOX_START_MS to show. */
+    if (s.own || (s.quietAt && Date.now() - s.quietAt > (s.ran ? BOX_SETTLE_MS : BOX_START_MS))) Object.assign(s, { since: Date.now(), blank: false, own: false });
+    s.text = null; s.quietAt = 0; s.ran = true;
     if (at && (at.cut || !/^❯/.test(at.first) || boxInk(at) === 'text')) s.not = true;   // no suggestion shows during a turn: this was put there
     else s.blank = !!at && Date.now() - s.since > BOX_SETTLE_MS;
     /* In the background Claude Code draws a working turn once and then nothing until it ends: look again without waiting for it. */

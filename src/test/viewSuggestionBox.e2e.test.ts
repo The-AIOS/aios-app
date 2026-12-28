@@ -53,3 +53,32 @@ test('a suggestion that is not grey stops nothing, and the person\'s text still 
     assert.deepEqual(took(), ['first', 'from chat view', 'from another session', 'mine', 'stop me', 'phone after'], 'each arrived once, and nothing was glued to anything');
   } finally { await app.stop(); }
 });
+
+/* The page is held up in the very task that sends the Enter and looks at the box, so that look always comes before Claude Code has
+   drawn anything, on any computer. */
+test('a page held up right after the Enter still knows the next suggestion, and still keeps the person\'s text', { skip, timeout: 170_000 }, async () => {
+  assert.ok(bin, `strict mode, but ${why}`);
+  const app = launchApp(bin!, { before: putStandIn });
+  try {
+    const { page, took, type, say, until, lets, stops } = await openStandIn(app);
+    const heldUp = async (text: string, ms: number): Promise<void> => {
+      await page.eval(`window.glassShell.ptyWrite(T, ${JSON.stringify(text)}); 0`);
+      await until(text);
+      await page.eval(`(() => { const p = panes.get(T); window.glassShell.ptyWrite(T, '\\r'); boxLook(T, p); const e = Date.now() + ${ms}; while (Date.now() < e); return 0; })()`);
+      await waitFor(`"${text}" to be taken`, () => took().includes(text), 15_000);
+    };
+    await say('first');
+    await until('run the tests');
+    await lets('control: a suggestion stops nothing');
+    for (const ms of [1300, 1700, 2200]) {
+      await heldUp(`held up for ${ms}`, ms);
+      await until('run the tests');
+      await lets(`the suggestion after a page held up for ${ms} ms`);
+    }
+    await heldUp('stop me', 1700);
+    await stops('stop me', 'a stopped turn puts its text back');
+    await type('\x15'); await type('my draft'); await type('\x13');
+    await heldUp('a quick one', 1700);
+    await stops('my draft', 'a draft set aside, back after the next message');
+  } finally { await app.stop(); }
+});
