@@ -16,6 +16,8 @@ the boards, shows them, and knows nothing about what they mean.
   icon. Only a name from the App's own icon set is drawn; an unknown name, a wrong type or no key keeps the board glyph
   (`layout`), with no error line. It is a name, never a path or URL. The names (from `ICONS` in `renderer/app.js`):
   `aios`, `assistant`, `bolt`, `book`, `box`, `brain`, `building`, `calendar`, `chart`, `chat`, `check`, `chevD`, `chevL`, `chevR`, `cmdKey`, `coffee`, `coffeeOn`, `comfort`, `command`, `compact`, `compress`, `copy`, `design`, `docText`, `download`, `expand`, `explorer`, `file`, `folder`, `folderOpen`, `gear`, `guide`, `help`, `html`, `id`, `img`, `inbox`, `keyboard`, `layout`, `logout`, `md`, `megaphone`, `mic`, `moon`, `note`, `panel`, `plug`, `plus`, `robot`, `rocket`, `search`, `shield`, `skill`, `sliders`, `sparkles`, `spawn`, `speaker`, `stack`, `star`, `stop`, `sun`, `sync`, `term`, `trash`, `users`, `wrench`.
+- **`"kind": "avatar"`** (App 0.22.0) says the board is the primary session's avatar, as the framework's `/avatar` writes it.
+  Its card goes first in the sidebar until the operator moves a card. Any other value is ignored.
 - **Staleness is the writer's problem, drawn like Health:** when `index.html` is older than
   `valid_for`, the card's title dims and a line reads "no update since …".
 - **Re-render on change:** the card reloads its frame when `index.html`'s mtime changes, and only

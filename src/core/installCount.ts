@@ -1,14 +1,14 @@
 /**
  * The install count (#366), written from the count service's privacy contract, The-AIOS/forum
- * COUNT-PRIVACY.md (forum main eacc148). No file and no clock of its own, so every rule below is tested as it is
+ * COUNT-PRIVACY.md (The-AIOS/forum#54). No file and no clock of its own, so every rule below is tested as it is
  * written; the one network call, sendPing, takes its URL, so the tests read its exact bytes from a local stand-in.
  * The files and the timer are main's (src/main/installCount.ts).
  *
  * What the contract fixes, and this file follows:
  *   - Off until the operator turns it on: no secret before "Count this install" (or the switch), which makes it, 32 random
  *     bytes kept only here and never sent, with the notice-ack marker. "Don't count", or turning it off, leaves the plain
- *     off record and is not asked again. Closing the question leaves a plain asked record with the App's version: asked
- *     once more after the next update at most. A question never answered or closed leaves nothing, and is asked again.
+ *     off record and is not asked again. Closing the question leaves a plain asked record with the App's version and the
+ *     day: asked once more, at least 7 days later (#425), then only Settings. A question never answered or closed leaves nothing, and is asked again.
  *     DO_NOT_TRACK=1 is a limit that keeps counting off, even after a yes: no question, no ping and no new secret while it
  *     is set; a yes already given is kept, and the pings resume when it is lifted (COUNT-PRIVACY.md § 1).
  *   - Once in each UTC ISO week the App is used, one ping: exactly week_id, surface, surface_version,
@@ -26,9 +26,9 @@ import * as https from 'https';
 export const COUNT_URL = 'https://count.the-aios.com/v1/ping';
 /** The one User-Agent the ping carries: no platform, version or machine detail. */
 export const COUNT_USER_AGENT = 'aios-count/1';
-/** The contract this code is written from: COUNT-PRIVACY.md at forum main eacc148, by sha256. The test pins the
+/** The contract this code is written from: COUNT-PRIVACY.md of The-AIOS/forum#54, by sha256. The test pins the
  *  fixture copy to it, and the disclosure to the fixture's fields, so a new contract fails here until both follow. */
-export const COUNT_CONTRACT_SHA256 = '8c980a04dfbe87778a8b18e51e947e3b297398b657769c55f335ecc347dbcfd8';
+export const COUNT_CONTRACT_SHA256 = '3c1206c93cbb982a22bb9f954d9e16eaa694938d2ba6769e0ca2289f28ec2265';
 
 export const RETRY_MIN_MS = 60 * 60 * 1000;
 export const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
@@ -118,24 +118,35 @@ export interface CountState {
 /** What the file says: never asked or never answered (no file); the question closed without a choice (an asked record:
  *  the App version it was closed in, and whether that was already the second time); turned off ("Don't count" or the
  *  switch: an off record); or on. The asked and off records hold no secret and no id. */
-export type CountFile = { kind: 'unset' } | { kind: 'asked'; version: string; last: boolean } | { kind: 'off' } | { kind: 'on'; state: CountState };
+export type CountFile = { kind: 'unset' } | { kind: 'asked'; version: string; day: string | null; last: boolean } | { kind: 'off' } | { kind: 'on'; state: CountState };
 
 /** The off record: "Don't count", or the switch turned off. It holds no secret and no id. */
 export const OFF_RECORD = { off: true } as const;
 
-/** The asked record: the question was closed without a choice, in this App version. `last`: it was already asked again. */
-export function askedRecord(version: string, last: boolean): { asked: string; last?: true } {
-  return last ? { asked: version, last: true } : { asked: version };
+/** The asked record: the question was closed without a choice, in this App version, on this day. `last`: it was already asked again.
+ *  0.21.0 wrote no day; it reads a record that has one as off, so going back to it asks nothing and leaves the file as it is. */
+export function askedRecord(version: string, last: boolean, now: number): { asked: string; day: string; last?: true } {
+  const day = new Date(now).toISOString().slice(0, 10);
+  return last ? { asked: version, day, last: true } : { asked: version, day };
+}
+
+/** The question comes once more when 7 whole days have passed. The record has the UTC day and not the hour, so they count from
+ *  that day's end. Without a day that can be read: never by itself. */
+function weekPassed(day: string | null, now: number): boolean {
+  return !!day && now >= Date.parse(day) + 8 * 24 * 60 * 60 * 1000;
 }
 
 export function readCountFile(file: string): CountFile {
   let raw: string;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return { kind: 'unset' }; }
   try {
-    const s = JSON.parse(raw) as CountState & { off?: unknown; asked?: unknown; last?: unknown };
+    const s = JSON.parse(raw) as CountState & { off?: unknown; asked?: unknown; day?: unknown; last?: unknown };
     if (s && s.off === true) return { kind: 'off' };
     if (s && isInstallSecret(s.secret)) return { kind: 'on', state: s };
-    if (s && typeof s.asked === 'string' && s.asked.length <= 64 && Object.keys(s).every((k) => k === 'asked' || k === 'last')) return { kind: 'asked', version: s.asked, last: s.last === true };
+    if (s && typeof s.asked === 'string' && s.asked.length <= 64 && Object.keys(s).every((k) => k === 'asked' || k === 'day' || k === 'last')
+      && (s.day === undefined || (typeof s.day === 'string' && /^\d{4}-\d\d-\d\d$/.test(s.day) && !Number.isNaN(Date.parse(s.day))))) {
+      return { kind: 'asked', version: s.asked, day: (s.day as string | undefined) ?? null, last: s.last === true };
+    }
   } catch { /* unreadable */ }
   /* Present but unreadable is NOT unset: reading it as unset would ask again over a file that may have been an off record. It
      reads as off, and the operator's switch writes a valid one. */
@@ -188,29 +199,31 @@ export function countEnv(env: NodeJS.ProcessEnv, shellDnt: boolean): NodeJS.Proc
 }
 
 /** Whether to ask "Count this install?": never under DO_NOT_TRACK=1. With no record, yes. With an asked record, once more,
- *  after an update (another App version), unless that was already done. Off, or on: no. */
-export function countAsk(f: CountFile, env: NodeJS.ProcessEnv, appVersion: string): boolean {
+ *  at least 7 days later, unless that was already done; an update changes nothing. Off, or on: no. */
+export function countAsk(f: CountFile, env: NodeJS.ProcessEnv, now: number): boolean {
   if (doNotTrack(env)) return false;
   if (f.kind === 'unset') return true;
-  if (f.kind === 'asked') return !f.last && f.version !== appVersion;
+  if (f.kind === 'asked') return !f.last && weekPassed(f.day, now);
   return false;
 }
 
 /** The record closing the question leaves, or null when it leaves nothing (the question was not one the App would show). */
-export function afterClose(f: CountFile, env: NodeJS.ProcessEnv, appVersion: string): ReturnType<typeof askedRecord> | null {
-  if (!countAsk(f, env, appVersion)) return null;
-  return askedRecord(appVersion, f.kind === 'asked');
+export function afterClose(f: CountFile, env: NodeJS.ProcessEnv, appVersion: string, now: number): ReturnType<typeof askedRecord> | null {
+  if (!countAsk(f, env, now)) return null;
+  return askedRecord(appVersion, f.kind === 'asked', now);
 }
 
 /**
  * Opt-in: nothing is made here, whatever the file says. A record that is on without the operator's click (no notice-ack
  * marker: left by a build that counted by default) was not chosen, so it is withdrawn, secret and all, back to unset. An
- * asked or off record, a record the operator chose, or anything present but unreadable is left as it is. Returns what the
+ * asked record from 0.21.0 has no day: it gets today's, and keeps its version; one already asked twice stays as it is. Any other
+ * asked record, an off record, a record the operator chose, or anything present but unreadable is left as it is. Returns what the
  * file now says.
  */
-export function ensureCountDefault(file: string): CountFile {
+export function ensureCountDefault(file: string, now: number = Date.now()): CountFile {
   const f = readCountFile(file);
   if (f.kind === 'on' && f.state.noticeAck !== true) fs.rmSync(file, { force: true });
+  if (f.kind === 'asked' && !f.last && !f.day) writeCountState(askedRecord(f.version, false, now), file);
   return readCountFile(file);
 }
 

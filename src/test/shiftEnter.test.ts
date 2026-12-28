@@ -40,7 +40,7 @@ test('only Enter: Shift with any other key types as before', () => {
 
 test('wired into the terminal key handler on keydown, in a Claude session only (a plain shell keeps Enter as it was), and the event is cancelled so no second CR follows', () => {
   assert.match(app,
-    /if \(e\.type === 'keydown'\) \{ const nl = \(panes\.get\(id\) \|\| \{\}\)\.isSession \? shiftEnterSeq\(e\) : null; if \(nl\) \{ e\.preventDefault\(\); window\.glassShell\.ptyWrite\(id, nl\); return false; \} \}/);
+    /if \(e\.type === 'keydown'\) \{ const nl = \(panes\.get\(id\) \|\| \{\}\)\.isSession \? shiftEnterSeq\(e\) : null; if \(nl\) \{ e\.preventDefault\(\); noteKeys\(id, nl\); window\.glassShell\.ptyWrite\(id, nl\); return false; \} \}/);
   const handler = app.indexOf('term.attachCustomKeyEventHandler((e) =>');
   const wired = app.indexOf('const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null');
   const metaBail = app.indexOf("if (e.type !== 'keydown' || !e.metaKey || e.altKey) return true;", handler);

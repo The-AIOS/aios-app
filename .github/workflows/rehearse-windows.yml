@@ -1,0 +1,57 @@
+name: Rehearse an update (Windows)
+run-name: "Rehearse an update (Windows) ${{ inputs.tag }}"
+
+# Before a release is published: the signed Windows installer, exactly as it will ship, updates itself on a new GitHub computer
+# (scripts/rehearse-update-windows.mjs says what that proves and what it does not). Started by hand, after the Windows release
+# run is green and before Publish release. It signs nothing and publishes nothing: read-only, and not in the release environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release tag, e.g. v0.22.0'
+        required: true
+      run:
+        description: 'The number of its "Release (Windows)" run: the digits at the end of that page''s address'
+        required: true
+
+permissions:
+  contents: read
+  actions: read   # the installer that run kept
+
+jobs:
+  rehearse:
+    name: The installer updates itself
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag }}
+      RUN: ${{ inputs.run }}
+    steps:
+      - name: Read the two answers
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::the tag is not a release tag (vX.Y.Z)"; exit 1; }
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "::error::the run is a number, digits only"; exit 1; }
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      # The only step that holds a token. The one that starts the App has none.
+      - name: The installer that release run built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > run.json
+          node scripts/rehearse-update-windows.mjs --which-run run.json "$TAG"
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "AIOS-windows-x64-$TAG" -D candidate
+
+      - name: Install it, offer it to itself, and look
+        run: node scripts/rehearse-update-windows.mjs candidate/AIOS-x64.exe "${TAG#v}"

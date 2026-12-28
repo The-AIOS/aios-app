@@ -56,7 +56,9 @@ const body = `${banner}
     if (vars) s = s.replace(/\\{(\\w+)\\}/g, function (_, k) { return vars[k] !== undefined ? String(vars[k]) : '{' + k + '}'; });
     return s;
   }
-  window.i18n = { setLocale: setLocale, getLocale: getLocale, normalize: normalize, localeMeta: localeMeta, locales: LOCALES, t: t };
+  /* One text in a given language: the answer to a question is said in the question's language (#222). */
+  function tIn(loc, key) { var b = BUNDLES[normalize(loc)]; return b && b[key] !== undefined ? b[key] : t(key); }
+  window.i18n = { setLocale: setLocale, getLocale: getLocale, normalize: normalize, localeMeta: localeMeta, locales: LOCALES, t: t, tIn: tIn };
 })();
 `;
 

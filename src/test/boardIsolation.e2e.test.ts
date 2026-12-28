@@ -16,11 +16,11 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { startHitServer, judgeProbe, type HostileFixture } from '../main/boardProbe';
 import { electronBinary } from './electronBinary';
+import { removeTemp } from './appHarness';
 
 const STRICT = process.env.AIOS_BOARD_E2E_STRICT === '1';
 
@@ -43,7 +43,7 @@ async function runHarness(bin: string, mode: 'guarded' | 'control'): Promise<Run
   const line = out.split('\n').find((l) => l.startsWith('PROBE_RESULT '));
   assert.ok(line, `harness (${mode}) printed no result; exit ${code}\nstdout: ${out.slice(-800)}\nstderr: ${err.slice(-1500)}`);
   const result = JSON.parse(line!.slice('PROBE_RESULT '.length));
-  try { fs.rmSync(path.dirname(result.fx.root), { recursive: true, force: true }); } catch { /* temp */ }
+  removeTemp(path.dirname(result.fx.root));
   return { result, hits: [...srv.hits] };
 }
 

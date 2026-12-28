@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the head it replaces, which would only hold a place in the queue. Never on
+# main, for a run started by hand, or for the pull request of a release branch: each of those runs is a group of its own.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   unit:
     name: Compile + unit (ubuntu — cheap)
@@ -317,6 +323,12 @@ jobs:
         env:
           GLASS_FRAMEWORK_PATH: ${{ runner.temp }}/aios-fixture
           AIOS_SMOKE_STRICT: '1'
+
+      # The same strict run as in the Apple-silicon smoke job, on this CPU.
+      - name: The page's lifecycle, end to end (strict)
+        run: npm run test:e2e:view
+        env:
+          AIOS_VIEW_E2E_STRICT: '1'
 
       # The SAME targets the release builds (package.json's build.mac: universal dmg + zip), so the
       # x64 slice that runs here is the one Intel users get. identity=null skips signing (there is none

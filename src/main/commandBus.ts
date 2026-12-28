@@ -16,9 +16,7 @@ import { aiosPlugins, typedTextRefusal, firstPromptRefusal } from '../core/busTe
 import { isRemoteControlSend, remoteControlSettle } from '../core/remoteControl';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
-import { settingsToFile } from './advisorFile';
-import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '@the-aios/surface-core/contract4';
-import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
+import { contract4LaunchArgs, cleanFrom } from '@the-aios/surface-core/contract4';
 import { normalizeVerb } from '@the-aios/surface-core/busVerbs';
 import { ResumeIndex } from './resumeIndex';
 import { viewHealth, viewWaitMs, viewGoneReason } from './viewHealth';
@@ -40,7 +38,7 @@ import {
   triedBy, withTried, fulfillerId, type SendTarget,
   queueTurn, stampAge, withQueuedAt, queuedAtOf, isQueuedDelivery, supersedes, batchFor, batchText, batchMarker, batchDelivery, batchRetires, writtenName, type QueuedSend,
 } from '@the-aios/surface-core/sendQueue';
-import { landedBeforeRetype, operatorComposing, hasPromptStash, composeStaleMs } from '@the-aios/surface-core/sendGuards';
+import { landedBeforeRetype, operatorComposing } from '@the-aios/surface-core/sendGuards';
 import { parsePresenceRecord, presenceVerdict, mayRetract } from '@the-aios/surface-core/presence';
 import { MY_SURFACE } from './surface';
 import { needsPointer, pointerText, byteLength, isStalePayload, INLINE_LIMIT, hasControlChar } from '@the-aios/surface-core/busPayload';
@@ -726,16 +724,15 @@ function markUndelivered(fromPath: string, req: BusRequest | null, reason: strin
  * #182: a session the bus opened is waiting on Claude Code's folder-trust question. The request
  * was already claimed and logged as delivered, so without this the sender sees a success while
  * nothing runs. Leave a dead letter naming why (`/today` and `/close-day` surface them); the App
- * never answers the question itself. Returns the reason, for the operator's notice.
+ * never answers the question itself.
  */
-export function reportTrustBlocked(name: string): string {
+export function reportTrustBlocked(name: string): void {
   const reason = trustBlockedReason(name);
   const dest = trustLetterPath(name);
   try {
     fs.writeFileSync(dest, JSON.stringify({ name, _undelivered: { reason, at: Date.now(), surface: MY_SURFACE } }, null, 2) + '\n');
   } catch { /* the log line below still records it */ }
   log(`TRUST QUESTION — '${name}' is waiting on Claude Code's folder-trust question and has not started: ${path.basename(dest)}`);
-  return reason;
 }
 function trustLetterPath(name: string): string {
   return path.join(inboxDir(), `${String(name || 'session').replace(/[^A-Za-z0-9._-]/g, '-')}-trust-question.json${UNDELIVERED_SUFFIX}`);
@@ -1217,26 +1214,26 @@ async function runSendOnce(
       log(`delivered → '${req.name}' (verified late, before a re-type)`);
       return;
     }
-    /* #81: the operator is writing in that pane — hold like a busy target, never type into the draft.
-       Before the first type this waits under the queue ceiling; after it, under MAX_HOLD_MS (below). */
-    const stash = hasPromptStash(target?.version);   // the target's own Claude Code decides the draft limit
-    if (operatorComposing(composing.get(sessionKey(req.name)), Date.now(), composeStaleMs(stash))) {
-      if (!heldForDraft) { heldForDraft = true; log(`holding a message for '${req.name}': its operator is writing in that session`); }
-      if (firstTypedAt && Date.now() - firstTypedAt >= MAX_HOLD_MS) {
-        markUndelivered(heldPath, req, `the operator kept a draft open in '${req.name}' for ${Math.round(MAX_HOLD_MS / 60000)} min`);
-        return;
-      }
-      if (!fs.existsSync(heldPath)) return;
-      noteHold('draft', holdText('draft', req.name));
-      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
-      continue;
-    }
     /* The page types it (renderer sendByName). A page that is gone or still loading types nothing and answers nothing, and
        the old path read that silence as "no information", spent all three attempts on it, and then held the request. So wait
        for the page here, before an attempt is spent; nothing has been typed, so a sibling can still be handed it. */
     if (!viewHealth.isReady()) {
       if (!(await waitForView(heldPath, req, 'send'))) return;
       continue;   // the target may have changed while the page was away: decide again from the top
+    }
+    /* #433: while the session's input box holds text that was not sent, the message waits. Before the first type the wait ends
+       at the queue's ceiling; after it, at MAX_HOLD_MS. */
+    if (await boxHoldsText(win, req.name, attempts > 0)) {
+      if (!heldForDraft) { heldForDraft = true; log(`holding a message for '${req.name}': its input box holds text that was not sent`); }
+      const heldMs = Date.now() - (firstTypedAt || queuedAt);
+      if (heldMs >= (firstTypedAt ? MAX_HOLD_MS : TIMINGS.QUEUE_CEILING_MS)) {
+        markUndelivered(heldPath, req, `the input box of '${req.name}' still held text that was not sent when this message's waiting time ran out (${Math.round(heldMs / 60000)} min), so it was not typed${firstTypedAt ? ' again' : ''}`);
+        return;
+      }
+      if (!fs.existsSync(heldPath)) return;
+      noteHold('draft', holdText('draft', req.name));
+      await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
+      continue;
     }
     /* The text exactly as it will be typed: stamped, merged with others, or a line naming its file. */
     const refusedNow = typedTextRefusal(deliverText, deliverText, busPlugins);
@@ -1251,7 +1248,7 @@ async function runSendOnce(
     noteHold(null);   // no longer waiting: being typed, then verified
     if (curSpill) spills.pointed.add(curSpill);   // #365: this file's pointer may now be typed: it stays
     recordTyped(deliverText, req.name, 'send', req.from);   // before typing, so the label can never lose the race
-    emit(win(), 'sendByName', { name: req.name, text: deliverText, stash, staleMs: composeStaleMs(stash) });
+    emit(win(), 'sendByName', { name: req.name, text: deliverText, again: attempts > 1 });
     /* If the surface says it could not deliver, stop here. Waiting out the verification window
        on a message that was never typed is how one request consumed its entire sibling-release
        budget and then retired — 20 minutes after the fact, with nobody watching. */
@@ -1263,16 +1260,10 @@ async function runSendOnce(
        So: hand it back first, and only retire when the release budget is genuinely gone. */
     const sendResult = await awaitSendVerdict(req.name, emittedAt);
     if (sendResult && !sendResult.ok && sendResult.reason === DEFERRED_TYPING) {
-      /* #81: the pane typed nothing because its operator is writing. Not a failure and not an
-         attempt: give the attempt back, keep the request, and wait for the draft to be sent. */
+      /* #81: text came into the box between the two questions, and the pane typed nothing. Not a failure and not an attempt:
+         give the attempt back, keep the request, and ask again. */
       attempts--;
       if (firstTry) firstTypedAt = 0;
-      const prev = composing.get(sessionKey(req.name));   // keep the pane's own draft state: this is a timed hold
-      /* A reported draft keeps ITS clock. The pane reports at most every 2 s, so its last key can be
-         up to 2 s newer than prev.at; restarting at now turned a 3 min hold into 6 (measured in the
-         0.13.0 round). Keeping prev.at re-asks every HOLD_TICK_MS until the pane's own limit passes.
-         With no reported draft (the pane deferred on a key just pressed), hold briefly from now. */
-      composing.set(sessionKey(req.name), { composing: !!prev && prev.composing, at: prev && prev.composing ? prev.at : Date.now() });
       if (!fs.existsSync(heldPath)) return;
       await new Promise((r) => setTimeout(r, HOLD_TICK_MS));
       continue;
@@ -1339,6 +1330,17 @@ async function runSendOnce(
     return;
   }
 }
+/** Does the session's input box hold text that was not sent? Only the page can read it, and the question types nothing, so asking
+ *  again every few seconds costs no attempt and leaves no record. `again`: this message was typed before, and its own text still
+ *  in the box does not count. No answer is a no: the page is asked once more when the message is typed. */
+async function boxHoldsText(win: () => BrowserWindow | undefined, name: string, again: boolean): Promise<boolean> {
+  const askedAt = Date.now();
+  sendVerdicts.delete(name);
+  emit(win(), 'askByName', { name, look: true, again });
+  const v = await awaitSendVerdict(name, askedAt);
+  sendVerdicts.delete(name);   // never read as the answer to the type that follows
+  return !!v && !v.ok && v.reason === DEFERRED_TYPING;
+}
 
 /**
  * Start a fresh session for this request.
@@ -1380,10 +1382,7 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
         if (r.note) log(`spawn '${req.name}': ${r.note}`);
       }
     }
-    if (needsConsultBlock(model, advisorModelFor(req.advisor, req.advisorRung))) {
-      req = { ...req, task: (req.task || 'Start session') + '\n' + ADVISOR_CONSULT_BLOCK };   // canonical's block, verbatim
-    }
-    /* Checked in its final form, with anything added above: a task is a message too (core/busText). */
+    /* A task is a message too (core/busText). */
     const refusal = firstPromptRefusal(req.task, busPlugins);
     if (refusal) { markUndelivered(heldPath, req, `${req.action} '${req.name}' refused, no session was started: ${refusal}`); return; }
     /* On Windows the pane's shell is PowerShell. EVERY task goes through a temp file there: the
@@ -1407,10 +1406,9 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     }
     // No task → a bootstrap prompt, so the worker runs its Session Start Ritual on turn
     // one instead of sitting idle (mirrors the `spawn` wrapper).
-    const c4 = contract4Args(req);
-    if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
+    const extraArgs = contract4LaunchArgs({ effort: req.effort });
     const cmd = buildSpawnCmd(aios.shellSettings().claudeCmd, req.name, {
-      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
+      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs, shell: typedShellFor(process.platform),
     });
     // the first prompt the worker receives is bus-typed too — record exactly that text.
     recordTyped(firstPromptText(req.task || 'Start session', taskFile, taskVia) as string, req.name, 'spawn');
@@ -1445,7 +1443,7 @@ async function resumeOrReveal(win: () => BrowserWindow | undefined, heldPath: st
        coordinator with exactly this request, so without the flag every finished worker pulled
        the operator's screen onto the coordinator's tab, mid-sentence. */
     emit(win(), 'focusByName', { name: req.name, background: true });
-    log(`resume '${req.name}' — already running, revealing and delivering${req.effort || req.advisor || req.addDirs !== undefined ? ' (effort/advisor/addDirs NOT applied: a running session cannot change them)' : ''}${req.group ? ` (group '${req.group}' NOT applied: a running session keeps its tab where it is)` : ''}`);
+    log(`resume '${req.name}' — already running, revealing and delivering${req.effort || req.addDirs !== undefined ? ' (effort/addDirs NOT applied: a running session cannot change them)' : ''}${req.group ? ` (group '${req.group}' NOT applied: a running session keeps its tab where it is)` : ''}`);
     if (req.prompt) void runSend(win, heldPath, { ...req, action: 'send' }, Date.now());
     else try { fs.unlinkSync(heldPath); } catch { /* already gone */ }
     return;
@@ -1475,6 +1473,11 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
           + 'It was not reopened under the old name: its terminal and its tab would carry different names, and bus messages to either would be lost.');
         return;
       }
+      const held = aios.listRunningAgents().find((a) => a.sessionId === sid);   // #299: found by its transcript, though not by that name
+      if (held) {
+        markUndelivered(heldPath, req, `resume '${req.name}': that session is already running as '${held.name}' (pid ${held.pid}), so it was not started a second time. Send to '${held.name}' instead.`);
+        return;
+      }
       const refusal = firstPromptRefusal(req.prompt, busPlugins);   // a resume's prompt is a message too (core/busText)
       if (refusal) { markUndelivered(heldPath, req, `resume '${req.name}' refused, the session was not reopened: ${refusal}`); return; }
       const where = launchCwd(heldPath, req);
@@ -1494,9 +1497,8 @@ async function runResume(win: () => BrowserWindow | undefined, heldPath: string,
         }
         taskVia = taskTransport(req.prompt as string, paneShellKind(process.platform, process.env.SHELL));
       }
-      const c4 = contract4Args(req);
-      if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
-      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform), name: req.name });
+      const extraArgs = contract4LaunchArgs({ effort: req.effort });
+      const cmd = buildResumeCmd(aios.shellSettings().claudeCmd, sid, { prompt: req.prompt, taskFile, taskVia, addDirs, extraArgs, shell: typedShellFor(process.platform), name: req.name });
       const typed = firstPromptText(req.prompt, taskFile, taskVia);
       if (typed) recordTyped(typed, req.name, 'resume', req.from);
       // background: the new session opens as a tab with an activity mark; the operator's
@@ -1543,16 +1545,6 @@ function launchAddDirs(heldPath: string, req: BusRequest): string[] | null {
 }
 
 /** spawn / kill act immediately once claimed — nothing about the target can refuse them. */
-/**
- * The arguments contract 4 adds to a launch: `--effort` and the advisor (as
- * `--settings {"advisorModel":…}`). A rung names a fixed model from the contract's table.
- */
-function contract4Args(req: BusRequest): { args: string[] } | { error: string } {
-  /* A rung names a FIXED advisor model from the contract's own table (judgment = claude-opus-5-6),
-     never hooks/resolve-tier, which answers judgment with '' ("inherit the default"). */
-  return { args: settingsToFile(contract4LaunchArgs({ effort: req.effort, advisorModel: advisorModelFor(req.advisor, req.advisorRung) })) };
-}
-
 /* Contract 5: show a file in the viewer for a session that asked (@the-aios/surface-core/openRequest holds
    the checks; inbox-contract-5.md in the framework is the rule).
    THE ROOT is the framework root only: the workspace-folder list lives in a
@@ -1689,6 +1681,7 @@ function runImmediate(win: () => BrowserWindow | undefined, heldPath: string, re
       markUndelivered(heldPath, req, req.fieldError.reason);
       return;
     }
+    if (req.advisorIgnored) log(`${req.action ?? 'spawn'} '${req.name}': its "advisor" field has no effect`);
     if (req.action === 'unknown') {
       /* Refuse a verb we do not implement rather than defaulting it to spawn — see BusAction. */
       markUndelivered(heldPath, req,

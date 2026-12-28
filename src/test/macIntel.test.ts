@@ -164,6 +164,7 @@ test('CI builds and smokes x64 on a real Intel runner, proves it is one, and nev
   assert.match(job, /electron-builder --mac --publish never -c\.mac\.identity=null -c\.mac\.notarize=false/, 'the universal the release builds (macUniversal.test.ts)');
   assert.match(job, /npm run verify:package/);
   assert.match(job, /AIOS_SMOKE_STRICT: '1'/);
+  assert.match(job, /run: npm run test:e2e:view\n\s+env:\n\s+AIOS_VIEW_E2E_STRICT: '1'/, 'the page lifecycle, where a skip is a failure');
 });
 
 test('the smoke reports how much of its 25 s ceiling it used, and names the ceiling when it loses', () => {

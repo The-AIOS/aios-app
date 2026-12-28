@@ -64,9 +64,8 @@ export const CLAUDE_KEYS: Record<string, ClaudeKeySpec> = {
   /* Claude Code's persisted effort (`effortLevel`, low · medium · high · xhigh). Not
      seeded: absent means "the model's default", and the default is Claude's to choose. */
   effort: { path: 'effortLevel', store: 'settings', kind: 'enum', seed: '' },
-  /* The advisor (`advisorModel`: fable · opus · sonnet, or an id). Not seeded: no rung
-     has a default advisor, and absent means none. */
-  advisor: { path: 'advisorModel', store: 'settings', kind: 'enum', seed: '' },
+  /* `advisorModel` is deliberately not here (#427): Claude Code turns its advisor off on 5 January 2027. The App neither
+     shows it nor writes it, so an advisor the operator saved stays in their settings exactly as it is. */
   mode: { path: 'permissions.defaultMode', store: 'settings', kind: 'enum', seed: 'default', seedOnInstall: true },
   /* SEEDED TRUE, deliberately. Publishing App-launched sessions to the operator's account is the
      product default (it is what `spawn` has always done), and seeding makes the toggle honest by

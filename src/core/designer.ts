@@ -24,6 +24,17 @@
  */
 export type DesignerKind = 'agent' | 'skill' | 'command';
 
+/**
+ * Where a unit lives inside the framework, always with forward slashes, and whether it is the operator's own (under a
+ * `custom` folder). Windows hands the path over with backslashes: matched as it came, none of the operator's agents or
+ * skills was ever theirs there, and the list to update was always empty (#422).
+ */
+export function catalogPlace(root: string, abs: string, sep: string): { path: string; custom: boolean } {
+  const rel = abs.startsWith(root) ? abs.slice(root.length) : abs;
+  const p = (sep === '\\' ? rel.replace(/\\/g, '/') : rel).replace(/^\/+/, '');
+  return { path: p, custom: /(^|\/)custom(\/|$)/.test(p) };
+}
+
 export interface DesignerFields {
   name: string;
   description: string;

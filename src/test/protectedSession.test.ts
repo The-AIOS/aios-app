@@ -196,21 +196,49 @@ test('the button: a live one is revealed, a restored one is replaced, a refusal 
   const src = grab(/^const PROTECTED_TOAST_MS = .*\nconst TRUST_TOAST_MS = .*\nlet openingProtected = false;\nasync function openProtected\(\) \{[\s\S]*?\n\}/m, 'openProtected');
   const run = async (panes: Map<string, unknown>, reply: unknown, clicks = 1): Promise<string[]> => {
     const log: string[] = [];
-    await new Function('panes', 'setActive', 'closePane', 'createPane', 'toast', 't', 'window', 'n', `${src}\nreturn Promise.all(Array.from({ length: n }, () => openProtected()));`)(
+    await new Function('panes', 'setActive', 'closePane', 'createPane', 'toast', 'retireWhen', 't', 'window', 'n', `${src}\nreturn Promise.all(Array.from({ length: n }, () => openProtected()));`)(
       panes, (id: string) => log.push('reveal ' + id), (id: string) => { panes.delete(id); log.push('close ' + id); },
-      async (o: object) => { log.push('create ' + JSON.stringify(o)); return 7; }, (m: string) => log.push('toast ' + m), (k: string) => k,
+      async (o: object) => { log.push('create ' + JSON.stringify(o)); return 7; }, (m: string) => { log.push('toast ' + m); return m; }, (m: string) => log.push('until answered ' + m), (k: string) => k,
       { glassShell: { protectedOpen: async () => { if (reply instanceof Error) throw reply; return reply; } } }, clicks);
     return log;
   };
   const L = { cmd: 'C', cwd: '/p' }; const NEW = 'create {"name":"protected","cmd":"C","cwd":"/p","mustCwd":true}';
   assert.deepEqual(await run(new Map(), L), [NEW]);
-  assert.deepEqual(await run(new Map(), { ...L, asksTrust: true }), [NEW, 'toast protected.trust'], 'the first time, it says what the question is');
+  assert.deepEqual(await run(new Map(), { ...L, asksTrust: true }), [NEW, 'toast protected.trust', 'until answered protected.trust'], 'the first time, it says what the question is');
   assert.deepEqual(await run(new Map(), L, 2), [NEW], 'two quick clicks, one session');
   assert.deepEqual(await run(new Map([['4', { kind: 'term', name: 'protected' }]]), L), ['reveal 4']);
   assert.deepEqual(await run(new Map([['5', { kind: 'term', name: 'protected', exited: true }]]), L), [NEW]);
   assert.deepEqual(await run(new Map([['r', { kind: 'restore', name: 'protected' }]]), L), ['close r', NEW]);
   for (const bad of [{ refused: true }, null, new Error('x')]) assert.deepEqual(await run(new Map([['r', { kind: 'restore', name: 'protected' }]]), bad), ['toast protected.failed'], 'and the old tab stays');
   assert.deepEqual(await run(new Map(), { refused: true, why: 'x' }), ['toast protected.failedWhy'], 'with its reason, when there is one');
+});
+
+test('#431: the trust notice goes once the question is answered, and not before', () => {
+  const src = grab(/^function trustAnswered\(id\) \{[\s\S]*?\n\}/m, 'trustAnswered');
+  const answered = (pane: object | undefined, rows: object[] = []): boolean =>
+    new Function('panes', 'pulse', `${src}\nreturn trustAnswered(7);`)(new Map(pane ? [[7, pane]] : []), { lastRunning: { running: rows } }) as boolean;
+  const pane = { kind: 'term', sessionId: 's1' };
+  assert.equal(answered({ kind: 'term' }), false, 'nothing registered yet: the question may not even be there');
+  assert.equal(answered(pane, []), false);
+  for (const status of ['idle', 'waiting', '', undefined]) assert.equal(answered(pane, [{ id: 's1', status }]), false, `registered and ${status}: it may still be open`);
+  assert.equal(answered(pane, [{ id: 's2', status: 'busy' }]), false, 'another session at work says nothing');
+  assert.equal(answered(pane, [{ id: 's1', status: 'busy' }]), true, 'Yes: it starts on its first prompt');
+  assert.equal(answered({ ...pane, exited: true }), true, 'No: it ended');
+  assert.equal(answered(undefined), true, 'the tab was closed');
+});
+
+test('#431: a notice closed early stops its watch, and one that ran out does too', () => {
+  const src = grab(/^function retireWhen\(notice, done\) \{[\s\S]*?\n\}/m, 'retireWhen');
+  const run = (states: { connected: boolean; done: boolean }[]): string[] => {
+    const log: string[] = []; let tick = (): void => { /* set below */ }; let on = true;
+    const notice = { isConnected: true }; let now = { connected: true, done: false };
+    new Function('setInterval', 'clearInterval', 'retire', 'notice', 'done', `${src}\nretireWhen(notice, done);`)(
+      (f: () => void) => { tick = f; return 1; }, () => { on = false; log.push('stop'); }, () => log.push('close'), notice, () => now.done);
+    for (const s of states) { if (!on) break; now = s; notice.isConnected = s.connected; tick(); log.push('look'); }
+    return log;
+  };
+  assert.deepEqual(run([{ connected: true, done: false }, { connected: true, done: true }, { connected: true, done: true }]), ['look', 'stop', 'close', 'look']);
+  assert.deepEqual(run([{ connected: false, done: false }]), ['stop', 'close', 'look'], 'its own time ran out first');
 });
 
 test('every start goes through the one check, and a protected one never falls back to another folder', () => {

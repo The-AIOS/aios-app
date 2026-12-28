@@ -70,7 +70,7 @@ test('NEGATIVE CONTROL: a version that starts every tab at once is caught', () =
 });
 
 test('a lazy tab starts when it is opened: the same path a relaunch uses', () => {
-  assert.match(app, /if \(p\.kind === 'restore'\) \{ void materializeRestore\(id\); return; \}/, 'opening a restore tab resumes it');
+  assert.match(app, /if \(p\.kind === 'restore'\) \{ p\.behind = false; void materializeRestore\(id\); return; \}/, 'opening a restore tab resumes it');
   assert.match(grab(app, /function createRestoreTab\(s\) \{[\s\S]*?\n\}/, 'createRestoreTab'), /tab\.classList\.add\('restoring'\)/, 'its name reads as not yet started');
 });
 

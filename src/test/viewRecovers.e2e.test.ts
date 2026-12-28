@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { electronBinary, launchApp, waitFor, type App, type Cdp } from './appHarness';
+import { electronBinary, launchApp, removeTemp, waitFor, type App, type Cdp } from './appHarness';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
 const { bin, why } = electronBinary(STRICT);
@@ -124,7 +124,7 @@ test('after the recovery the width nudge reaches a full-screen program and a cla
     await new Promise((r) => setTimeout(r, 1_000));   // the nudge is done for every tab by now (50 ms, then 150 ms)
     assert.equal(await count(back, normal, 'normal'), before, 'a program on the normal screen, not a claude session, was resized by the recovery');
     back.close();
-  } finally { await app.stop(); fs.rmSync(fake, { recursive: true, force: true }); }
+  } finally { await app.stop(); removeTemp(fake); }
 });
 
 test('a page that keeps dying stops being reloaded after three tries in a minute, and the terminals keep running', { skip, timeout: 240_000 }, async () => {

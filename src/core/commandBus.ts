@@ -69,8 +69,7 @@ export interface BusRequest {
   /* Contract 4 — optional, decided by core/contract4 (shared with Glass). */
   from?: string;                // send/resume: the writer's registry name — a claim, not an identity
   effort?: string;              // spawn/resume: low · medium · high · xhigh · max
-  advisor?: string;             // spawn/resume: a rung (resolved via resolve-tier) or a model id
-  advisorRung?: boolean;
+  advisorIgnored?: true;        // spawn/resume: the request named an advisor, which has no effect
   /* A contract-4 field that must be dead-lettered, naming the field and the value as written. */
   fieldError?: { field: string; value: string; reason: string };
   /* spawn/resume, App only: the tab group the new session's tab joins, by name (created if absent).
@@ -273,8 +272,8 @@ function groupOf(j: Record<string, unknown>, action: BusAction): Partial<BusRequ
 
 function contract4Of(j: Record<string, unknown>, action: BusAction): Partial<BusRequest> {
   const c = contract4Fields(j, action);
-  if (!c.accept) return { fieldError: { field: c.field, value: c.value, reason: `${c.field} '${c.value}' is not valid — ${c.field === 'effort' ? 'use one of low, medium, high, xhigh, max' : 'use a rung or a model id'}` } };
-  return { from: c.from, effort: c.effort, advisor: c.advisor, advisorRung: c.advisorRung };
+  if (!c.accept) return { fieldError: { field: c.field, value: c.value, reason: `${c.field} '${c.value}' is not valid — use one of low, medium, high, xhigh, max` } };
+  return { from: c.from, effort: c.effort, advisorIgnored: c.advisorIgnored };
 }
 
 /**

@@ -196,7 +196,7 @@ test('each hold reason names the session and what happens next', () => {
   assert.match(holdText('status', 'lead', "'lead' is waiting", 'waiting'), /dialog or a prompt/);
   assert.match(holdText('queue', 'lead', 'a.json.holding'), /behind an older message to 'lead' \(a\.json\.holding\)/);
   assert.match(holdText('subagents', 'lead'), /background subagents/);
-  assert.match(holdText('draft', 'lead'), /writing in 'lead'/);
+  assert.match(holdText('draft', 'lead'), /input box of 'lead' holds text that was not sent/);
 });
 
 test('the background dead letter says what happened and what to do, typed or not', () => {

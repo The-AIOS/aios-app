@@ -125,53 +125,20 @@ test('stampAgentSuggestion: the dispatched line leaves the list and the count', 
     assert.equal(open.length, 2);
     const fn = aios.stampAgentSuggestion;
     assert.equal(fn(open[0].raw), true);
-    assert.equal(aios.countAgentSuggestions(), 1);
     assert.deepEqual(aios.listAgentSuggestions().map((s) => s.task), ['Ingest the keynote']);
     assert.equal(fn(open[0].raw), false, 'dispatching it again finds nothing to stamp');
     assert.equal(fs.readFileSync(notePath, 'utf8').split(ROCKET).length - 1, 1);
+    const old = path.join(path.dirname(notePath), '..', '2020-01', '2020-01-02.md');
+    fs.mkdirSync(path.dirname(old)); fs.renameSync(notePath, old);
+    assert.deepEqual(aios.listAgentSuggestions(), [], 'with no note for today, an older one hands out nothing');
+    assert.equal(fn('- 🤖 Ingest the keynote _(→ command: `/aios:ingest`)_'), false);
   } finally {
     if (prev === undefined) delete process.env.GLASS_FRAMEWORK_PATH; else process.env.GLASS_FRAMEWORK_PATH = prev;
   }
 });
 
-// The picker lives in the renderer; these EXECUTE the real function out of renderer/app.js.
+// The page's own functions are EXECUTED out of renderer/app.js.
 const app = fs.readFileSync(path.join(REPO, 'renderer', 'app.js'), 'utf8');
-function pickerHarness(pick: unknown, dispatched: boolean) {
-  const m = /async function pickSuggestion\(\) \{[\s\S]*?\n\}/.exec(app);
-  if (!m) assert.fail('pickSuggestion must be findable in renderer/app.js');
-  const ran: string[] = [];
-  const stamped: string[] = [];
-  const window = { glassShell: {
-    aiosLists: async () => ({ suggestions: [pick] }),
-    aiosStampSuggestion: async (r: string) => { stamped.push(r); return true; },
-  } };
-  const run = new Function('window', 'toast', 't', 'listModal', 'runWhere', m[0] + '\nreturn pickSuggestion;')(
-    window, () => undefined, (k: string) => k, async () => pick,
-    async (slash: string) => { ran.push(slash); return dispatched; },
-  ) as () => Promise<void>;
-  return { run, ran, stamped };
-}
-
-test('picker: a dispatched agent suggestion is stamped', async () => {
-  const h = pickerHarness({ task: 'Draft the deck', agent: 'deck-builder', raw: '- 🤖 Draft the deck _(→ agent: [[deck-builder]])_' }, true);
-  await h.run();
-  assert.deepEqual(h.ran, ['/aios:agent deck-builder — Draft the deck']);
-  assert.deepEqual(h.stamped, ['- 🤖 Draft the deck _(→ agent: [[deck-builder]])_']);
-});
-
-test('picker: a dispatched command suggestion is stamped', async () => {
-  const h = pickerHarness({ task: 'Ingest the keynote', command: '/aios:ingest', url: 'https://example.com/talk', raw: 'RAW' }, true);
-  await h.run();
-  assert.deepEqual(h.ran, ['/aios:ingest https://example.com/talk']);
-  assert.deepEqual(h.stamped, ['RAW']);
-});
-
-test('picker: backing out of "run where?" stamps nothing', async () => {
-  const h = pickerHarness({ task: 'Draft the deck', agent: 'deck-builder', raw: 'RAW' }, false);
-  await h.run();
-  assert.equal(h.ran.length, 1);
-  assert.deepEqual(h.stamped, [], 'nothing was handed to an agent, so the line stays open');
-});
 
 test('the stamp is wired end to end: one channel name, and the badge is re-posted', () => {
   const main = fs.readFileSync(path.join(REPO, 'src', 'main', 'main.ts'), 'utf8');
@@ -181,20 +148,21 @@ test('the stamp is wired end to end: one channel name, and the badge is re-poste
   assert.match(handler![0], /aios\.stampAgentSuggestion\(/);
   assert.match(handler![0], /; if \(r\) host\?\.postState\(\); return r; \}\);$/, 'the count is displayed state: re-post it when a line was stamped');
   assert.match(preload, /aiosStampSuggestion: \(raw: string\)[^\n]*ipcRenderer\.invoke\('aios:stampSuggestion', raw\)/);
-  assert.match(app, /window\.glassShell\.aiosStampSuggestion\(v\.raw\)/);
+  assert.match(app, /window\.glassShell\.aiosStampSuggestion\(s\.raw\)/);
 });
 
-// runWhere tells the picker whether anything was handed over. EXECUTED, path by path: a regex
+// runWhere tells its caller whether anything was handed over. EXECUTED, path by path: a regex
 // over its source cannot tell `return true` from a path that falls off the end.
 function runWhereHarness(mode: string, live: string[], choice: string | null, openPane: string | null) {
   const m = /async function runWhere\(slash, name\) \{[\s\S]*?\n\}/.exec(app);
   if (!m) assert.fail('runWhere must be findable in renderer/app.js');
+  const tmux = /const inTmux = .*\n/.exec(app)![0] + /function tellTmux\([\s\S]*?\n\}/.exec(app)![0] + '\n';
   const did: string[] = [];
   const panes = new Map<string, { exited: boolean }>();
   if (openPane) panes.set('p1', { exited: false });
   const run = new Function(
     'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable',
-    m[0] + '\nreturn runWhere;',
+    tmux + m[0] + '\nreturn runWhere;',
   )(
     { glassShell: { shellConfig: async () => ({ terminalMode: mode }) } },
     { lastRunning: { running: live.map((name) => ({ name, status: 'idle' })) } },
@@ -221,3 +189,92 @@ for (const [what, mode, live, choice, open, want, did] of [
     assert.deepEqual(h.did, did);
   });
 }
+
+/* ── #221: the row and its list ───── */
+const pageFn = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\\(`, 'm').exec(app); assert.ok(m, n); return app.slice(m.index, app.indexOf('\n}\n', m.index) + 3); };
+interface Line { task: string; agent?: string; command?: string; url?: string; raw: string }
+function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean; handoff?: boolean; pick?: (offered: Line[]) => Line[] | null } = {}) {
+  const note = [...open], did: string[] = [], toasts: string[] = [], tabs: string[] = [], lists: { title: string; rows: { label: string; desc: string; picked?: boolean; value: Line }[]; opts: Record<string, unknown> }[] = [];
+  const { runSuggestions: run, pickSuggestion: go } = new Function('checkModal', 'window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf',
+    ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions', 'pickSuggestion'].map(pageFn).join('') + 'const agentsRepaint = () => renderAgentsCard([]);return { runSuggestions, pickSuggestion };')(
+    async (title: string, rows: typeof lists[0]['rows'], opts: Record<string, unknown>) => { lists.push({ title, rows, opts }); return over.pick ? over.pick(rows.map((r) => r.value)) : null; },
+    { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => (over.handoff === false ? { error: 'no room' } : p), askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
+      aiosStampSuggestion: async (raw: string) => { if (over.stamps === false) return false; const i = note.findIndex((x) => x.raw === raw); if (i >= 0) note.splice(i, 1); did.push('stamped ' + raw); return i >= 0; } } },
+    (x: string) => toasts.push(x), (k: string, v?: { task: string; why?: string }) => (v ? [k, v.task, v.why].filter(Boolean).join(' | ') : k), {}, () => { /* */ }, new Set(), async () => over.ready !== false, async () => true,
+    (x: string) => /\x07/.test(x), () => tabs, async (o: { name: string; cmd: string; background: boolean }) => { const ok = over.starts ? over.starts(o.name) : true; if (ok instanceof Error) throw ok; if (!ok) return null; tabs.push(o.name); did.push(`${o.name}${o.background ? ' (behind)' : ''}: ${o.cmd}`); return tabs.length; },
+    'claude', (x: string) => `'${x}'`, () => '', () => '') as { runSuggestions: (l: Line[]) => Promise<void>; pickSuggestion: () => Promise<void> };
+  return { run, go, note, did, toasts, lists };
+}
+const DECK: Line = { task: 'Draft the **deck**', agent: 'deck-builder', raw: 'a' }, TALK: Line = { task: 'Ingest the talk', command: '/aios:ingest', url: 'https://example.com/talk', raw: 'b' }, DECK2: Line = { task: 'Fix slide 3', agent: 'deck-builder', raw: 'c' };
+
+test('one chosen: one session with the line\'s task, then the line is marked; the same line again starts nothing', async () => {
+  const c = card([DECK, TALK]);
+  await Promise.all([c.run([DECK]), c.run([DECK])]); await c.run([DECK]);
+  assert.deepEqual(c.did, ["deck-builder: claude --name deck-builder '/aios:agent deck-builder — Draft the **deck**'".replace('--name deck-builder', "--name 'deck-builder'"), 'stamped a']);
+  assert.deepEqual(c.note, [TALK]);
+});
+
+test('several chosen: each once, each under its own name, until none is left', async () => {
+  const c = card([DECK, TALK, DECK2]), all = [...c.note];
+  await Promise.all([c.run([TALK]), c.run(all)]);
+  assert.deepEqual(c.did.filter((x) => x.includes(': ')).map((x) => x.split(': ')[0]).sort(), ['deck-builder (behind)', 'deck-builder-2 (behind)', 'ingest']);
+  assert.ok(c.did.includes("ingest: claude --name 'ingest' '/aios:ingest https://example.com/talk'"));
+  assert.deepEqual(c.note, []);
+});
+
+test('one that does not start is not marked and says why; the others still start', async () => {
+  const c = card([DECK, TALK], { starts: (n) => (n === 'ingest' ? true : new Error('no terminal')) });
+  await c.run([...c.note]);
+  assert.deepEqual([c.note, c.toasts], [[DECK], ['suggestion.failed | Draft the deck | no terminal']]);
+  const shut = card([DECK, TALK], { ready: false });
+  await shut.run([...shut.note]);
+  assert.deepEqual([shut.note.length, shut.did], [2, []], 'AIOS is not set up yet: asked once, nothing starts');
+  const odd = card([{ ...DECK, task: 'x\x07' }]);
+  await odd.run([...odd.note]);
+  assert.deepEqual([odd.note.length, odd.did], [1, []]);
+  const kept = card([DECK], { handoff: false });
+  await kept.run([...kept.note]);
+  assert.deepEqual([kept.note.length, kept.did, kept.toasts.length], [1, [], 1], 'a task that could not be handed over starts nothing');
+});
+
+test('a line that started and could not be marked never starts again; one finished meanwhile does not start', async () => {
+  const c = card([DECK], { stamps: false });
+  await c.run([DECK]); await c.run([DECK]);
+  assert.deepEqual([c.did.length, c.toasts], [1, ['suggestion.notMarked | Draft the deck']]);
+  const gone = card([TALK]);
+  await gone.run([DECK, TALK]);
+  assert.deepEqual(gone.did.length, 2, 'only the one still open');
+});
+
+test('Go with agents opens the list of every open line, all checked, and starts nothing by itself', async () => {
+  const c = card([DECK, TALK, DECK2]);
+  await c.go();
+  assert.deepEqual([c.did, c.note.length], [[], 3], 'cancelled: nothing started, nothing marked');
+  assert.deepEqual(c.lists[0].rows.map((r) => [r.label, r.desc, r.picked !== false]), [['Draft the deck', 'suggestion.agentDesc', true], ['Ingest the talk', 'suggestion.commandDesc', true], ['Fix slide 3', 'suggestion.agentDesc', true]]);
+  assert.ok(c.lists[0].opts.fullList && !c.lists[0].opts.allowEmpty, 'check all, Cancel, and no start with none checked');
+});
+
+test('only the chosen lines start, each once, however many times it is confirmed', async () => {
+  const c = card([DECK, TALK, DECK2], { pick: (rows) => rows.filter((r) => r.raw !== 'b') });
+  await Promise.all([c.go(), c.go()]);
+  assert.deepEqual(c.did.filter((x) => x.includes(': ')).map((x) => x.split(': ')[0]), ['deck-builder (behind)', 'deck-builder-2 (behind)']);
+  assert.deepEqual(c.note, [TALK]);
+  const one = card([DECK, TALK], { pick: (rows) => [rows[1]] });
+  await one.go();
+  assert.deepEqual(one.did, ["ingest: claude --name 'ingest' '/aios:ingest https://example.com/talk'", 'stamped b'], 'one alone opens in front');
+});
+
+test('a line that started and could not be marked is not offered again; with none left it says so', async () => {
+  const c = card([DECK], { stamps: false, pick: (rows) => rows });
+  await c.go(); await c.go();
+  assert.deepEqual([c.did.length, c.lists.length, c.toasts], [1, 1, ['suggestion.notMarked | Draft the deck', 'suggestion.none']]);
+});
+
+test('the row, the rail icon and the shortcut all open that list, and nothing else starts these lines', () => {
+  const calls = [...app.matchAll(/(?<!function )\brunSuggestions\(/g)].length;
+  assert.equal(calls, 1, 'only the list starts them');
+  assert.match(pageFn('pickSuggestion'), /if \(chosen\) await runSuggestions\(chosen\);/);
+  assert.match(pageFn('renderAgentsCard'), /onClick: \(\) => void pickSuggestion\(\)/);
+  assert.match(app, /railAgents\.addEventListener\('click', \(\) => void pickSuggestion\(\)\);/);
+  assert.match(app, /case 'pickSuggestion': void pickSuggestion\(\); return;/);
+});

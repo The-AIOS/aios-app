@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 import { needsPointer } from './busPayload';
+import { midTurnMessage } from './midTurn';
 /**
  * Spawn-inbox send queue — the pure decisions, ported from the Glass extension's
  * src/core/sendQueue.ts so the two fulfillers provably agree. Names and semantics are
@@ -126,8 +127,9 @@ const isUserRecord = (rec: unknown): boolean => {
   return r.type === 'user' || r.message?.role === 'user';
 };
 
-const recordText = (rec: unknown): string => {
-  const c = (rec as { message?: { content?: unknown } }).message?.content;
+const recordText = (rec: unknown): string => contentText((rec as { message?: { content?: unknown } }).message?.content);
+
+const contentText = (c: unknown): string => {
   if (typeof c === 'string') return c;
   if (Array.isArray(c)) {
     return c.map((blk) => (blk && typeof blk === 'object' ? String((blk as { text?: unknown }).text ?? '') : '')).join(' ');
@@ -150,7 +152,9 @@ const recordTimeMs = (rec: unknown): number | undefined => {
 };
 
 /**
- * Count user turns containing `needle` — optionally only those at or after `sinceMs`.
+ * Count user turns containing `needle` — optionally only those at or after `sinceMs`. A message taken in the middle of
+ * a turn (./midTurn) is one of them. Counting user records alone read it as missing and typed it again once the target was
+ * idle: measured over 60 transcripts, 12 of 29 such messages were typed twice, all 12 by the bus (aios-app#436).
  *
  * WHY `sinceMs` EXISTS, and why its absence was a correctness bug rather than noise.
  *
@@ -189,12 +193,14 @@ export function countUserTurnsContaining(jsonl: string, needle: string, sinceMs?
     if (!line.includes(needle)) continue;   // cheap prefilter before JSON.parse
     let rec: unknown;
     try { rec = JSON.parse(line); } catch { continue; }
-    if (!isUserRecord(rec)) continue;       // assistant echoes must not count
+    const midTurn = isUserRecord(rec) ? null : midTurnMessage(rec);
+    if (midTurn === null && !isUserRecord(rec)) continue;   // assistant echoes must not count
+    const text = midTurn === null ? recordText(rec) : contentText(midTurn);
     if (sinceMs !== undefined) {
       const t = recordTimeMs(rec);
       if (t === undefined || t < sinceMs) continue;   // not ours, or unplaceable in time
     }
-    if (recordText(rec).includes(needle)) n++;
+    if (text.includes(needle)) n++;
   }
   return n;
 }
@@ -237,16 +243,56 @@ export function countLocalCommands(jsonl: string, command: string, sinceMs?: num
   return n;
 }
 
+const collapse = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/**
+ * Count the runs of the slash command `text` IS, with the same arguments, at or after `sinceMs` (aios-app#414).
+ *
+ * Claude Code does not record a command as it was typed. It writes the name and the arguments apart,
+ * `<command-name>/model</command-name>` … `<command-args>the-id</command-args>`, in a `user` record or in a
+ * `system`/`local_command` one depending on the command and the version. So `/model the-id` appears nowhere, and a send
+ * that had worked was watched for 30 minutes and ended as `.undelivered`, with every later message waiting behind it.
+ *
+ * A send with arguments counts only a run with exactly those (spacing aside): the same command run with others is not
+ * this delivery. A send without any counts every run of the command, as countLocalCommands always has. The record's text
+ * must BEGIN with the command tags, so a message that quotes them is not a run. The two record kinds are counted apart
+ * and the larger is returned, so a command that writes both is never read as two.
+ */
+export function countCommandRuns(jsonl: string, text: string, sinceMs?: number): number {
+  const command = slashCommandOf(text);
+  if (!command) return 0;
+  const args = collapse(text.trim().slice(command.length));
+  const tag = `<command-name>${command}</command-name>`;
+  let user = 0, system = 0;
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes(tag)) continue;
+    let rec: unknown;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (!rec || typeof rec !== 'object') continue;
+    const r = rec as { type?: unknown; subtype?: unknown; content?: unknown; isMeta?: unknown };
+    const isSystem = r.type === 'system' && r.subtype === 'local_command';
+    if (!isSystem && (!isUserRecord(rec) || r.isMeta === true)) continue;
+    const said = isSystem ? contentText(r.content) : recordText(rec);
+    if (!/^\s*<command-(?:name|message)>/.test(said) || !said.includes(tag)) continue;
+    if (args && collapse(/<command-args>([\s\S]*)<\/command-args>/.exec(said)?.[1] ?? '') !== args) continue;
+    if (sinceMs !== undefined) {
+      const t = recordTimeMs(rec);
+      if (t === undefined || t < sinceMs) continue;
+    }
+    if (isSystem) system++; else user++;
+  }
+  return Math.max(user, system);
+}
+
 /**
  * How many times `deliverText` has landed in this transcript since `sinceMs` — the number both
- * fulfillers verify a `send` with. For a slash command, whichever record kind the command
- * produces counts (a built-in writes `local_command`, a custom one a user turn); the larger is
- * taken, never the sum, so one delivery is never read as two.
+ * fulfillers verify a `send` with. For a slash command, whichever record the command produces counts
+ * (countCommandRuns, or a user turn holding it as typed); the larger is taken, never the sum, so one
+ * delivery is never read as two.
  */
 export function countDeliveries(jsonl: string, deliverText: string, needle: string, sinceMs?: number): number {
   const turns = countUserTurnsContaining(jsonl, needle, sinceMs);
-  const cmd = slashCommandOf(deliverText);
-  return cmd ? Math.max(turns, countLocalCommands(jsonl, cmd, sinceMs)) : turns;
+  return Math.max(turns, countCommandRuns(jsonl, deliverText, sinceMs));
 }
 
 /** Verdict for a verification poll, given the baseline taken BEFORE delivering. */
@@ -274,7 +320,7 @@ export function verifyVerdict(before: number, now: number): VerifyVerdict {
    follows, and `"surface"` is how it can insist on one. Still ADDITIVE for every contract-1/2
    request: absent `action` means spawn, exactly as before.
    Contract 4 (canonical inbox-contract-4.md, App 0.11.0 / Glass 0.5.11) adds three OPTIONAL fields —
-   `from` (send/resume), `effort` and `advisor` (spawn/resume) — and the queue amendment.
+   `from` (send/resume), `effort` and `advisor` (spawn/resume; the advisor has no effect any more) — and the queue amendment.
    Stamped 4 only now that BOTH surfaces honour every field; an older surface reading a contract-4
    README refuses to downgrade it (shouldWriteDoc). Additive: a contract-3 request is unchanged. */
 export const INBOX_CONTRACT = 5;   // contract 5: the `open` verb (framework inbox-contract-5.md), stamped once both surfaces implement it

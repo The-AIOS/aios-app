@@ -121,7 +121,7 @@ test('#407: a batch held after it is taken is typed whole on a later pass, never
   /* One batch per carrier: a later pass takes no second batch (its text is already written), so newer sends keep their own turn. */
   assert.match(bus, /const batchKeys = batchTaken === undefined \? batchSameDeliver\(batchFor\(me, heldNow\), heldNow, req\.deliver\) : \[\];/);
   /* The holds that can follow a taken batch all sit after it in the loop, before anything is typed. */
-  const draft = bus.indexOf("its operator is writing in that session");
+  const draft = bus.indexOf("its input box holds text that was not sent");
   const typed = bus.indexOf("emit(win(), 'sendByName'");
   assert.ok(draft > end && typed > draft, 'the draft hold comes after the batch is built and before the type');
 });

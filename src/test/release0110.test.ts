@@ -38,16 +38,18 @@ test('Every App terminal goes through the locale default', () => {
 });
 
 test('pbcopy really needs it (macOS only) — with the default, a UTF-8 arrow round-trips', { skip: process.platform !== 'darwin' ? 'macOS pasteboard' : false }, () => {
-  /* The measured mechanism, kept as a live check: pbcopy decodes stdin by the process locale. */
+  /* The measured mechanism, kept as a live check: pbcopy decodes stdin by the process locale.
+     On the font board, never the general one: that is the clipboard of whoever is using this computer. */
+  const BOARD = ['-pboard', 'font'];
   const cp = require('child_process') as typeof import('child_process');
   let saved = '';
-  try { saved = cp.execFileSync('/usr/bin/pbpaste', { encoding: 'utf8' }); } catch { return; }   // no pasteboard (CI, ssh)
+  try { saved = cp.execFileSync('/usr/bin/pbpaste', BOARD, { encoding: 'utf8' }); } catch { return; }   // no pasteboard (CI, ssh)
   const text = 'a→b — á';
   try {
-    cp.execFileSync('/usr/bin/pbcopy', { input: text, env: withDefaultLocale({ PATH: '/usr/bin:/bin' }, 'darwin') });
-    assert.equal(cp.execFileSync('/usr/bin/pbpaste', { encoding: 'utf8', env: { LANG: 'C.UTF-8' } }), text);
+    cp.execFileSync('/usr/bin/pbcopy', BOARD, { input: text, env: withDefaultLocale({ PATH: '/usr/bin:/bin' }, 'darwin') });
+    assert.equal(cp.execFileSync('/usr/bin/pbpaste', BOARD, { encoding: 'utf8', env: { LANG: 'C.UTF-8' } }), text);
   } finally {
-    cp.execFileSync('/usr/bin/pbcopy', { input: saved, env: { LANG: 'C.UTF-8' } });
+    cp.execFileSync('/usr/bin/pbcopy', BOARD, { input: saved, env: { LANG: 'C.UTF-8' } });
   }
 });
 
@@ -274,8 +276,8 @@ test('#24 contrast: every text token clears 4.5:1 on every surface, in both them
 
 test('Contract-4 launch args go before the prompt, quoted; a bad field is dead-lettered by name', async () => {
   const { buildSpawnCmd, buildResumeCmd, parseRequest } = await import('../core/commandBus');
-  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low', '--settings', '{"advisorModel":"claude-opus-5-5"}'] });
-  assert.equal(spawn, `claude --name worker '--effort' 'low' '--settings' '{"advisorModel":"claude-opus-5-5"}' 'sweep the notes'`);
+  const spawn = buildSpawnCmd('claude', 'worker', { task: 'sweep the notes', extraArgs: ['--effort', 'low'] });
+  assert.equal(spawn, `claude --name worker '--effort' 'low' 'sweep the notes'`);
   const resume = buildResumeCmd('claude', 'abc-123', { prompt: 'go on', extraArgs: ['--effort', 'high'] });
   assert.equal(resume, `claude --resume 'abc-123' '--effort' 'high' 'go on'`);
   assert.equal(buildSpawnCmd('claude', 'w', { task: 'x' }), `claude --name w 'x'`, 'a contract-3 request builds exactly as before');
@@ -325,26 +327,27 @@ test('The picker carries the current generation, ordered by the ladder; effort i
   }
 });
 
-test('An advisor weaker than the main model is flagged — the rule Claude applies silently', async () => {
-  const { canAdvise, familyRank, ADVISOR_OPTIONS } = await import('../core/advisor');
-  const { CLAUDE_KEYS, coerce } = await import('../core/claudeConfig');
-  assert.deepEqual([...ADVISOR_OPTIONS], ['fable', 'opus', 'sonnet'], 'the aliases Claude 2.1.296 offers');
-  assert.equal(canAdvise('sonnet', 'claude-opus-5-5'), false, 'measured: Opus + sonnet advisor = silently unused');
-  assert.equal(canAdvise('opus', 'claude-opus-5-5[1m]'), true, 'equal capability advises');
-  assert.equal(canAdvise('fable', 'claude-sonnet-5-5'), true);
-  assert.equal(canAdvise('opus', ''), undefined, 'an unset main model is Claude\'s default — no claim either way');
-  assert.equal(canAdvise('', 'claude-opus-5-5'), undefined, 'no advisor, nothing to say');
-  assert.equal(CLAUDE_KEYS.advisor.path, 'advisorModel');
-  assert.equal(coerce('advisor', ''), undefined, 'Off deletes the key');
-  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
-  /* The renderer cannot import core, so its copy of the rule is asserted to match. */
-  assert.match(app, /const RANKS = \[\[\/fable\/i, 4\], \[\/opus\/i, 3\], \[\/sonnet\/i, 2\], \[\/haiku\/i, 1\]\];/);
-  for (const m of ['fable', 'opus', 'sonnet', 'haiku']) assert.ok(familyRank(m));
-  assert.match(app, /const bad = advSel\.value && a !== undefined && m !== undefined && a < m;/);
-  for (const loc of ['en', 'es', 'pt-br']) {
+test('#427: Settings has no advisor row, and an advisor the operator saved is never read, changed or deleted', async () => {
+  const { CLAUDE_KEYS, seedableKeys } = await import('../core/claudeConfig');
+  const aiosMod = await import('../main/aios');
+  assert.ok(!Object.values(CLAUDE_KEYS).some((k) => k.path === 'advisorModel'), 'not in the registry of keys the App reads and writes');
+  assert.ok(!seedableKeys().includes('advisor'));
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8'), /advisor/i, 'no row, no text');
+  for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const d = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'i18n', 'locales', `${loc}.json`), 'utf8'));
-    for (const k of ['settings.advisor', 'settings.advisorHint', 'settings.advisorOff', 'settings.advisorCannot']) assert.ok(d[k], `${loc}: ${k}`);
-    assert.match(d['settings.advisorCannot'], /\{advisor\}/);
+    assert.deepEqual(Object.keys(d).filter((k) => k.startsWith('settings.advisor')), [], loc);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-kept-')), file = path.join(dir, 'settings.json');
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(file, JSON.stringify({ advisorModel: 'opus', effortLevel: 'low' }) + '\n');
+    aiosMod.setClaudeConfig('effort', 'high');                    // control: this write does land
+    aiosMod.setClaudeConfig('advisor', '');                       // what an older window could still send
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { advisorModel: 'opus', effortLevel: 'high' });
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -663,22 +666,6 @@ test('review nit: the sibling-release counter is `_releases` on both surfaces, a
   assert.doesNotMatch(src, /body\.releases = /, 'the App no longer writes the old name');
 });
 
-import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
-test('review nit: an advised Sonnet/Haiku worker gets canonical\'s consult instruction; Opus, Fable and unset do not', () => {
-  assert.equal(needsConsultBlock('claude-sonnet-5-5', 'claude-opus-5-5'), true);
-  assert.equal(needsConsultBlock('claude-haiku-5-5', 'claude-opus-5-5'), true);
-  assert.equal(needsConsultBlock('claude-opus-5-5', 'claude-fable-5-1'), false, 'the instruction lowered Opus/Fable pass rates');
-  assert.equal(needsConsultBlock(undefined, 'claude-opus-5-5'), false, 'judgment = Claude\'s default, unranked');
-  assert.equal(needsConsultBlock('claude-sonnet-5-5', undefined), false, 'no advisor, nothing to consult');
-  const wrapper = path.join(os.homedir(), 'aios', 'hooks', 'claude-identity', 'install-wrappers.sh');
-  if (fs.existsSync(wrapper)) {   // the canonical text, verbatim, when a framework is present
-    const m = /cat <<'ADVISOR'\n([\s\S]*?)ADVISOR\n/.exec(fs.readFileSync(wrapper, 'utf8'));
-    if (m) assert.equal(ADVISOR_CONSULT_BLOCK, m[1], 'byte-identical to canonical\'s spawn --advisor block');
-  }
-  const bus = fs.readFileSync(path.join(ROOT, 'src', 'main', 'commandBus.ts'), 'utf8');
-  assert.match(bus, /if \(needsConsultBlock\(model, advisorModelFor\(req\.advisor, req\.advisorRung\)\)\)/);
-});
-
 import { speakable as speakableText } from '../core/speakable';
 test('review nit: read-aloud keeps snake_case words, strips only emphasis, and stops when its pane closes', () => {
   const out = speakableText('The _important_ part: update __session_insights__ and the run_id field.', 'the rest is on screen');
@@ -715,7 +702,8 @@ test('app#59: a restored tab never starts a second process on a session that is 
   const fn = /async function materializeRestore\(id\) \{[\s\S]*?\n\}/.exec(app)![0];
   const resumeAt = fn.indexOf('--resume');
   assert.ok(fn.indexOf('openHere') > -1 && fn.indexOf('openHere') < resumeAt, 'checks our own tabs BEFORE resuming');
-  assert.ok(fn.indexOf('sessionIsLive') > -1 && fn.indexOf('sessionIsLive') < resumeAt, 'and the live registry BEFORE resuming');
+  const asks = fn.indexOf('await window.glassShell.sessionHolder(cmd)');   // #299: who holds it, and how to get there
+  assert.ok(asks > -1 && asks < fn.indexOf('createPane('), 'and the live registry BEFORE resuming');
   // `return true` since unattended mode: the sequence reads "running" from it
   assert.match(fn, /if \(openHere\) \{ closePane\(id\); setActive\(openHere\[0\]\); return(?: true)?; \}/, 'already in a tab: go there');
   assert.match(main, /return !!sid && aios\.listRunningAgents\(\)\.some\(\(a\) => a\.sessionId === sid\);/, 'main answers from the full registry, not the filtered panel list');

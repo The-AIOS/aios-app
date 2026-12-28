@@ -67,7 +67,7 @@ export async function closedSettled(): Promise<CountStatus> { await settle(); re
 export function status(): CountStatus {
   const f = readCountFile(stateFile());
   const env = countEnv(process.env, shellDnt);
-  return { on: f.kind === 'on', ask: countAsk(f, env, app.getVersion()), dnt: doNotTrack(env) };
+  return { on: f.kind === 'on', ask: countAsk(f, env, Date.now()), dnt: doNotTrack(env) };
 }
 
 /** The operator's choice, and the only writer of a secret. On ("Count this install", or the switch): a new secret with the
@@ -85,15 +85,15 @@ export function setEnabled(on: boolean): CountStatus {
   return status();
 }
 
-/** The operator closed the question by hand without choosing: the asked record with this version, so it is asked once more
- *  after the next update at most. Only a question the App would show leaves one; otherwise nothing is written. */
+/** The operator closed the question by hand without choosing: the asked record with this version and the day, so it is
+ *  asked once more, at least 7 days later. Only a question the App would show leaves one; otherwise nothing is written. */
 export function closed(): CountStatus {
-  const rec = afterClose(readCountFile(stateFile()), countEnv(process.env, shellDnt), app.getVersion());
+  const rec = afterClose(readCountFile(stateFile()), countEnv(process.env, shellDnt), app.getVersion(), Date.now());
   if (rec) { try { writeCountState(rec, stateFile()); } catch { /* not written: asked again at the next launch */ } }
   return status();
 }
 
-/** Opt-in: nothing is made at launch. A record that is on without the operator's choice (left by a build that counted by
+/** Opt-in: no secret is made at launch, and nothing is written with no record. An asked record from 0.21.0 gets its day. A record that is on without the operator's choice (left by a build that counted by
  *  default) is withdrawn. */
 export function ensureDefault(file: string = stateFile()): void { ensureCountDefault(file); }
 
@@ -125,7 +125,7 @@ function settle(): Promise<void> {
   if (!settled) {
     settled = probeShellDnt().catch(() => false).then((dnt) => {
       shellDnt = dnt;
-      try { ensureDefault(); } catch { /* not withdrawn this launch; the next launch tries again */ }
+      try { ensureDefault(); } catch { /* not withdrawn, or no day written, this launch; the next launch tries again */ }
     });
   }
   return settled;

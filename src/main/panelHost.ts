@@ -200,6 +200,7 @@ export class PanelHost {
   private lastState = '';
 
   private stateSnapshot(): Record<string, unknown> {
+    const suggestions = aios.listAgentSuggestions();
     return {
       type: 'state',
       operator: aios.operatorName(),
@@ -216,7 +217,7 @@ export class PanelHost {
       declared: aios.countNotes('declared'),
       observed: aios.countNotes('observed'),
       projects: aios.countNotes('projects'),
-      goAgents: aios.countAgentSuggestions(),
+      suggestions, goAgents: suggestions.length,
       learnings: aios.recentLearnings(),
       nudge: aios.shellSettings().showNudges
         ? (() => { const now = new Date(); return aios.nudgeState(now.getHours(), now.getDay(), aios.listOperatorSessions().length); })()

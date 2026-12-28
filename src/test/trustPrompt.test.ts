@@ -80,10 +80,11 @@ test('the question drawn with cursor moves instead of spaces is still recognised
   assert.equal(isTrustPrompt(raw), false, 'negative control: without stripping, the escapes hide the words');
 });
 
-test('wiring: main watches a bus tab started with --add-dir and leaves a dead letter, never an answer', () => {
+test('wiring: main watches a bus tab, or one opened behind the others, started with --add-dir and leaves a dead letter, never an answer', () => {
   const main = fs.readFileSync('src/main/main.ts', 'utf8');
   const bus = fs.readFileSync('src/main/commandBus.ts', 'utf8');
-  assert.match(main, /opts\.bus === true && watchesForTrust\(opts\.cmd\)/, 'only tabs the bus opened are watched (review of #182)');
+  assert.match(main, /\(opts\.bus === true \|\| opts\.behind === true\) && watchesForTrust\(opts\.cmd\)/, 'only tabs nobody is looking at are watched (review of #182, #221)');
+  assert.match(fs.readFileSync('renderer/app.js', 'utf8'), /ptySpawn\(\{[^}]*\bbehind: background\b/, 'the page says which tab it opens behind');
   assert.match(main, /clearTrustLetterWhenLive\(String\(opts\.name\), spawnedAt\)/, 'the dead letter is removed once the session starts');
   assert.match(main, /const live = trustSessionStarted\(aios\.listRunningAgents\(\), name, spawnedAt,/, 'cleared through the tested rule');
   assert.match(bus, /export function clearTrustBlocked/);
@@ -95,6 +96,19 @@ test('wiring: main watches a bus tab started with --add-dir and leaves a dead le
   const watchBlock = main.slice(main.indexOf('const trustWatch'), main.indexOf('reportTrustBlocked(String'));
   assert.ok(watchBlock.length > 100, 'the watch block was found');
   assert.equal(/\.write\(/.test(watchBlock), false, 'the App must never answer the trust question itself');
+});
+
+test('the notice for a waiting tab is said in the person\'s language: which tab, that they answer, and how not to be asked again', () => {
+  const main = fs.readFileSync('src/main/main.ts', 'utf8');
+  assert.match(main, /t\('trust\.waiting', \{ name: String\(opts\.name\), command: trustRunLine\(typedShellFor\(process\.platform\)\) \}\)/);
+  const said = new Set<string>();
+  for (const l of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const b = JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8')) as Record<string, string>, x = b['trust.waiting'];
+    said.add(x);
+    for (const part of ['{name}', '{command}', 'Claude Code', 'Yes', '/exit', 'AIOS']) assert.ok(x.includes(part), l + ': ' + part);
+    if (l !== 'en') assert.doesNotMatch(b['chat.skin.prompt.trust'] + b['chat.skin.dlg.kind.trust'], /asks whether/, l);
+  }
+  assert.equal(said.size, 5);
 });
 
 test('third review of #182: the letter clears only for the session that tab started, once it has really started', () => {

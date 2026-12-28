@@ -82,22 +82,6 @@ A change here changes both surfaces, and a surface gets it when it moves to the 
 A change to how a request on the bus is decided is a protocol change: both surfaces have to be
 running the new version before the spawn-inbox README describes it.
 
-### Until Glass depends on this package
-
-The App runs the package today. Glass still runs its own copies of the 26 modules the package
-started with (version 0.1.0), and its tests still pin seven of them by digest against the copies
-the App used to keep. Until Glass depends on a published version, **those 26 modules are not
-edited**: a change to one would reach the App and not Glass, and no test in either repository
-would say so. Fix what is urgent in Glass's copy and here in the same breath, or wait for the
-adoption. A NEW module is fine, and is how the package grows meanwhile: it calls the 26 without
-changing them, and Glass gets it when it adopts. Delete this section when Glass has adopted the
-package.
-
-The 26: `accounts` `addDir` `attention` `bashResolve` `busLog` `busPayload` `busVerbs`
-`claudeLanguage` `contract4` `freshness` `frontmatter` `memo` `nameHolder` `nameMatch`
-`nudgeCommand` `presence` `primaryIdentity` `procStart` `resumeTarget` `routineHealth`
-`sendQueue` `sessionName` `supersede` `taskModel` `toolUse` `usageReader`.
-
 ## Licence
 
 GPL-2.0-or-later, the licence of the App, of Glass and of the framework.
