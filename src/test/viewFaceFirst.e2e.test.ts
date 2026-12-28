@@ -68,6 +68,8 @@ test('the face is the first card, before and after it is made, until the operato
     assert.deepEqual(await shown(page), cards);
     assert.equal(await page.eval<number>('new Promise((r) => setTimeout(() => r(window.__orders.length), 200))'), 1, 'no jump');
     // a pass with nothing new leaves the card, its page and the keyboard alone
+    // the Set up view gives its own button the focus once, when it first shows its steps: on a slow computer that comes this late
+    await waitFor('the Set up view and its steps', () => page.eval<boolean>(`!!document.querySelector('.onboarding .step.active, .onboarding .onboarding-done')`), 20_000);
     await page.eval(`(() => { const c = document.getElementById('${FACE}'); window.__loads = 0; c.querySelector('iframe').addEventListener('load', () => window.__loads++); c.querySelector('.ptitle').focus(); return 0; })()`);
     await page.eval('new Promise((r) => setTimeout(r, 500)).then(() => { window.__loads = 0; return refreshBoards(); }).then(() => new Promise((r) => setTimeout(() => r(0), 300)))');
     assert.deepEqual(await page.eval<unknown[]>(`[window.__loads, document.activeElement === document.querySelector('#${FACE} .ptitle')]`), [0, true]);
