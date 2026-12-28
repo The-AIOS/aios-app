@@ -922,13 +922,25 @@ function moveCard(card, dir) {
   persistPulseOrder();
   const t = card.querySelector('.ptitle'); if (t) t.focus();
 }
+/** The cards' order: the operator's own, then the cards it does not name, as they are. A card marked `first` (the avatar, or the
+ *  offer to make it: #220) goes before all of them while the operator's order does not name it. Pure. */
+function pulseOrderOf(domIds, saved, first) {
+  const top = domIds.filter((k) => first.includes(k) && !saved.includes(k));
+  return [...top, ...saved.filter((k) => domIds.includes(k)), ...domIds.filter((k) => !saved.includes(k) && !top.includes(k))];
+}
+/** A board's card enters the panel: last, or before every other card when it goes first. It is put there once, so it never shows
+ *  at the bottom and jumps up. */
+function placeBoardCard(panel, card, first) {
+  if (first) card.dataset.first = '1';
+  panel.insertBefore(card, (first && movablePulseCards().find((c) => !c.dataset.first)) || null);
+}
 function applyPulseOrder() {
   let saved;
   try { saved = JSON.parse(localStorage.getItem('pulseOrder') || 'null'); } catch { saved = null; }
   if (!Array.isArray(saved) || !saved.length) return;
   const cards = movablePulseCards();
   const domIds = cards.map((c) => c.id);
-  const target = saved.filter((k) => domIds.includes(k)).concat(domIds.filter((k) => !saved.includes(k)));
+  const target = pulseOrderOf(domIds, saved, cards.filter((c) => c.dataset.first).map((c) => c.id));
   for (let i = 0; i < target.length; i++) {
     const cur = movablePulseCards();
     if (cur[i] && cur[i].id !== target[i]) {
@@ -1491,7 +1503,7 @@ function paintAvatarInvite(panel, name) {
     b = { card: el('div', 'pcard'), icon: 'robot', invite: true };
     b.card.id = boardCardId(name);
     boardCards.set(name, b);
-    panel.appendChild(b.card);
+    placeBoardCard(panel, b.card, true);
   }
   const loc = window.i18n.getLocale();
   if (b.sig === loc) return false;
@@ -1562,7 +1574,7 @@ async function refreshBoards() {
       const wrap = el('div', 'boardwrap');           // resizable by its corner; the page cannot size itself (no scripts)
       wrap.appendChild(frame);
       card.appendChild(wrap);
-      if (placeholder) placeholder.replaceWith(card); else panel.appendChild(card);
+      if (placeholder) { if (r.avatar) card.dataset.first = '1'; placeholder.replaceWith(card); } else placeBoardCard(panel, card, r.avatar);
       b = { card, frame, wrap, url: '' };
       boardCards.set(r.name, b);
       added = true;
