@@ -65,6 +65,8 @@ test('24 tasks are one row; its list starts only what is checked, once', { skip,
     assert.deepEqual(fits, { rows: 24, checked: 24, inside: true, scrolls: true, wide: true });
 
     await key('Escape', 27); await closed();
+    await page.eval(`document.querySelector('#pAgents .pbtn').focus(); Promise.all([pickSuggestion(), pickSuggestion()]); 0`); await opened(); await sleep(300);   // asked for twice before it was up: a slow computer, or the shortcut again
+    await key('Escape', 27); await closed();
     assert.equal(await page.eval<boolean>(`document.activeElement === document.querySelector('#pAgents .pbtn')`), true, 'the focus is back on the row');
     await key('Enter', 13, { autoRepeat: false }); await opened(); await key('Enter', 13, { autoRepeat: true }); await sleep(200);
     assert.ok(await isOpen(), 'an Enter still held down does not confirm the list');

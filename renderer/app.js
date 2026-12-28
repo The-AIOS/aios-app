@@ -16950,10 +16950,10 @@ async function addMarketplaceFlow() {
    has "check all / uncheck all" and a Cancel button. */
 function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList } = {}) {
   return new Promise((resolve) => {
-    const opener = document.activeElement;
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     claimModal(wrap, () => done(null));
+    const opener = document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
     /* .mcheck: the picker fits the window, whatever its height — the list scrolls and the title, filter and button stay
        on screen (#144: on a 14-inch Windows laptop the "Resume selected" button sat below the bottom edge). */
     wrap.innerHTML = `<div class="modal mcheck"><div class="mtitle"></div><div class="msub"></div>
