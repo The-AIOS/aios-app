@@ -1058,9 +1058,10 @@ function renderPulseState(m) {
   if (pulse.lastRunning) renderPulseRunning(pulse.lastRunning);
 }
 
-/* AGENTS CAN HANDLE (#221): today's open lines, each with Run it, and Go with agents for all of them. The rows are the badge's
-   own list. A line is stamped 🚀 only once its session has started; until then it is in `starting`, so a second click finds it
-   taken. A line that could not be stamped stays there: its session runs, and it must not start again. */
+/* AGENTS CAN HANDLE (#221): one row with the number of today's open lines, the badge's own number. It opens the list the rail
+   icon and the shortcut open, and only what is checked there starts. A line is stamped 🚀 only once its session has started;
+   until then it is in `agentsStarting`, so nothing can start it twice. A line that could not be stamped stays there: its
+   session runs, and it must not start again. */
 const agentsStarting = new Set();
 /** A task as a person reads it: the note's markdown taken off. Pure. */
 function suggestionLabel(task) {
@@ -1073,23 +1074,8 @@ function renderAgentsCard(rows) {
   if (A.dataset.now !== now) {   // unchanged: left alone, keyboard focus included
     A.dataset.now = now;
     A.replaceChildren(pulseTitle(A, 'pAgents', t('pulse.agents')));
-    for (const s of rows) {
-      const row = el('div', 'pagrow'), words = el('div', 'pagwords'), run = el('button', 'phfix', t('suggestion.run'));
-      const what = el('div', 'pagtask', suggestionLabel(s.task));
-      what.title = suggestionLabel(s.task);
-      words.append(what, el('div', 'pagwho', s.agent ? t('suggestion.agentDesc', { agent: s.agent }) : t('suggestion.commandDesc', { command: s.command || '' })));
-      run.type = 'button'; run.disabled = agentsStarting.has(s.raw);
-      run.setAttribute('aria-label', t('suggestion.run') + ': ' + suggestionLabel(s.task));
-      run.addEventListener('click', () => void runSuggestions([s]));
-      row.append(words, run);
-      A.append(row);
-    }
-    if (rows.length > 1) {
-      const all = el('button', 'vbtn pagall', t('shortcuts.goAgents'));
-      all.type = 'button'; all.disabled = rows.every((s) => agentsStarting.has(s.raw));
-      all.addEventListener('click', () => void runSuggestions(rows));
-      A.append(all);
-    }
+    const row = pbtn(A, { emoji: 'robot', label: t('pulse.goWithAgents'), val: rows.length, onClick: () => void pickSuggestion(), accent: true });
+    row.disabled = rows.every((s) => agentsStarting.has(s.raw));
   }
   showPanelCard(A, rows.length > 0);
 }
@@ -1105,7 +1091,7 @@ async function runSuggestions(list) {
     if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
     for (const s of todo) {
       const { suggestions } = await window.glassShell.aiosLists();
-      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the card was drawn
+      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the list was drawn
       if (!(await startSuggestion(s, todo.length > 1))) continue;
       if (await window.glassShell.aiosStampSuggestion(s.raw).catch(() => false)) continue;
       started.add(s.raw);
@@ -16960,17 +16946,21 @@ async function addMarketplaceFlow() {
    ↑↓ to move, Space toggles, Enter confirms, Esc cancels. Used by close-all (#16)
    and any other "pick several, then act" flow, so popups read the same everywhere.
    items: [{label, desc?, icon?, value, picked?, dot?}] → resolves an array of values
-   (or null on cancel). */
-function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted } = {}) {
+   (or null on cancel). fullList: for labels that are sentences (tasks, not names): they wrap to two lines, and the picker
+   has "check all / uncheck all" and a Cancel button. */
+function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     claimModal(wrap, () => done(null));
+    const opener = document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
     /* .mcheck: the picker fits the window, whatever its height — the list scrolls and the title, filter and button stay
        on screen (#144: on a 14-inch Windows laptop the "Resume selected" button sat below the bottom edge). */
     wrap.innerHTML = `<div class="modal mcheck"><div class="mtitle"></div><div class="msub"></div>
       <input id="checkInput" /><div class="plist"></div>
       <div class="mfoot"><span class="mhint"></span><span class="mbtns"><button class="vbtn primary mgo"></button></span></div></div>`;
+    const box = wrap.querySelector('.modal');
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', title);
     wrap.querySelector('.mtitle').textContent = title;
     wrap.querySelector('.msub').textContent = hint || '';
     /* An ALTERNATIVE ROUTE, not an item in the list. "Use Claude's own picker instead" was a row
@@ -16994,6 +16984,10 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
     const input = wrap.querySelector('#checkInput');
     input.placeholder = placeholder || t('modal.filterPlaceholder');
     const list = wrap.querySelector('.plist');
+    /* The focus stays in the filter box while the arrows move, so a screen reader is told which row they are on. */
+    list.id = 'checkList'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-multiselectable', 'true'); list.setAttribute('aria-label', title);
+    for (const [k, v] of [['role', 'combobox'], ['aria-expanded', 'true'], ['aria-controls', 'checkList']]) input.setAttribute(k, v);
+    go.setAttribute('aria-live', 'polite');   // the number on the button, said as rows are checked
     /* After a click in the list the focus goes back to the filter box: Enter and the arrows are read there, and a row is
        not focusable, so the click left the focus on <body> and the next Enter went nowhere (#144). Given back on click
        rather than kept by cancelling mousedown, which would also stop the list's scrollbar being dragged. */
@@ -17017,11 +17011,23 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       list.scrollTop = keep;
       return true;
     };
-    const done = (val) => { wrap.remove(); resolve(val); };
+    const done = (val) => { wrap.remove(); if (val === null && opener && opener.isConnected) opener.focus({ preventScroll: true }); resolve(val); };
     const chosen = () => state.filter((s) => s.on && !s.act).map((s) => s.value);
+    /* Check all and uncheck all act on the rows the filter shows, as Glass's picker does. */
+    const allOn = () => filtered.every((s) => s.on);
+    let all = null;
+    if (fullList) {
+      box.classList.add('mfull');
+      all = el('button', 'malt'); all.type = 'button';
+      all.addEventListener('click', (e) => { const on = !allOn(); for (const s of filtered) s.on = on; paint(); paintGo(); if (e.detail) input.focus({ preventScroll: true }); });   // clicked, not pressed: the arrows and space are for the list again
+      box.insertBefore(all, list);
+      const cancel = el('button', 'vbtn', t('modal.cancel')); cancel.type = 'button';
+      cancel.addEventListener('click', () => done(null));
+      go.before(cancel);
+    }
     // allowEmpty: for a "which of these do you want?" list, zero is a real answer
     // (hide every card); for close-all it isn't, so confirm stays disabled there.
-    const paintGo = () => { const n = state.filter((s) => s.on && !s.act).length; go.textContent = (confirmLabel || t('modal.confirm')) + (n ? ` (${n})` : ''); go.disabled = !n && !allowEmpty; };
+    const paintGo = () => { const n = state.filter((s) => s.on && !s.act).length; go.textContent = (confirmLabel || t('modal.confirm')) + (n ? ` (${n})` : ''); go.disabled = !n && !allowEmpty; if (all) all.textContent = t(allOn() ? 'modal.uncheckAll' : 'modal.checkAll'); };
     /* The remainder must be VISIBLE, not merely reachable. A list that silently stops looks
        complete — the operator has no way to know 149 more exist below. */
     const paintTail = () => {
@@ -17056,11 +17062,13 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
           return;
         }
         r.className = 'prow check' + (idx === sel ? ' on' : '');
+        r.id = 'checkRow' + idx; r.setAttribute('role', 'option'); r.setAttribute('aria-selected', String(it.on));
         const bx = document.createElement('span'); bx.className = 'pcheck' + (it.on ? ' ticked' : '');
         bx.innerHTML = it.on ? icon('check', 11) : '';
         r.appendChild(bx);
         if (it.dot) { const d = document.createElement('span'); d.className = 'pindot ' + it.dot; r.appendChild(d); }
         const lb = document.createElement('span'); lb.className = 'plabel'; lb.textContent = it.label;
+        if (fullList) lb.title = it.label;
         r.appendChild(lb);
         if (it.desc) { const d = document.createElement('span'); d.className = 'pdesc'; d.textContent = it.desc; r.appendChild(d); }
         r.addEventListener('click', () => { it.on = !it.on; sel = idx; paint(); paintGo(); });   // the clicked row is also the highlighted one, so Enter acts on what the hand just touched
@@ -17070,11 +17078,12 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       paintTail();
       const on = list.querySelector('.prow.on');
       if (on && !HOVER_PAINT) on.scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', on ? on.id : '');
     }
     input.addEventListener('input', () => {
       const q = input.value.trim().toLowerCase();
       filtered = q ? state.filter((it) => (it.label + ' ' + (it.desc || '') + ' ' + (it.hay || '')).toLowerCase().includes(q)) : state;
-      shown = ROWS_PAGE; sel = 0; paint();
+      shown = ROWS_PAGE; sel = 0; paint(); paintGo();
     });
     list.addEventListener('scroll', () => {
       if (list.scrollTop + list.clientHeight >= list.scrollHeight - 40) grow();
@@ -17088,6 +17097,7 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       else if (e.key === ' ') { e.preventDefault(); const it = filtered[sel]; if (it && !it.act) { it.on = !it.on; paint(); paintGo(); } }
       else if (e.key === 'Enter') {
         e.preventDefault();
+        if (e.repeat) return;   // an Enter still held down from opening the picker never confirms it
         /* Enter on an action row runs THAT row. Without this, keyboard users confirmed the whole
            selection while looking straight at "Show 10 more" — the mouse and the keyboard would
            have done two different things from the same highlighted row. */
@@ -17099,10 +17109,20 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
         if (enterPicksHighlighted && it && !state.some((s) => s.on)) { done([it.value]); return; }
         if (state.some((s) => s.on) || allowEmpty) done(chosen());
       }
-      else if (e.key === 'Escape') { e.preventDefault(); done(null); }
+    });
+    /* Esc cancels from the buttons too, and Tab stays inside the picker. */
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(null); return; }
+      if (e.key !== 'Tab') return;
+      const stops = [...wrap.querySelectorAll('input, button:not(:disabled)')], to = stops.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
+      if (to < 0 || to >= stops.length) { e.preventDefault(); stops[to < 0 ? stops.length - 1 : 0].focus(); }
     });
     go.addEventListener('click', () => { if (state.some((s) => s.on) || allowEmpty) done(chosen()); });
-    wrap.addEventListener('click', (e) => { if (e.target === wrap) done(null); });
+    /* A click outside cancels; the second half of the double click that opened the picker is not one. */
+    wrap.addEventListener('click', (e) => { if (e.target === wrap && e.detail < 2) done(null); });
+    /* A click on the title, between the rows or on a disabled button takes the focus nowhere: back to the filter box, where Esc,
+       the arrows and space are read. */
+    wrap.addEventListener('focusout', () => setTimeout(() => { if (wrap.isConnected && !wrap.contains(document.activeElement)) input.focus({ preventScroll: true }); }));
     document.body.appendChild(wrap);
     paint(); paintGo(); input.focus();
   });
@@ -17752,25 +17772,14 @@ async function pickDaily() {
   ], '');
   if (v) void runWhere('/aios:' + v, v);
 }
+/** Go with agents: the row in the panel, the rail icon and the shortcut. Every open line, all checked, as in Glass; only what is confirmed starts. */
 async function pickSuggestion() {
   const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
-  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
-  if (!v || agentsStarting.has(v.raw)) return;   // the card may have started it while the list was open
-  agentsStarting.add(v.raw);   // held as the card holds one, until it is marked
-  agentsRepaint();
-  let sent = false, marked = false;
-  try {
-    if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-    else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
-    /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
-       line is not handed out twice. Backing out of "run where?" hands nothing over. */
-    if (sent) marked = await window.glassShell.aiosStampSuggestion(v.raw).catch(() => false);
-  } finally {
-    if (!sent || marked) agentsStarting.delete(v.raw);
-    else toast(t('suggestion.notMarked', { task: suggestionLabel(v.task).slice(0, 60) }));
-    agentsRepaint();
-  }
+  const chosen = await checkModal(t('pulse.goWithAgents'), suggestions.map((x) => ({
+    label: suggestionLabel(x.task), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), value: x,
+  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true });
+  if (chosen) await runSuggestions(chosen);
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));
