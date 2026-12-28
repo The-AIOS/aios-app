@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { electronBinary, launchApp, waitFor } from './appHarness';
+import { electronBinary, launchApp, sleep, waitFor } from './appHarness';
 import { openStandIn, putStandIn } from './claudeStandIn';
 
 const STRICT = process.env.AIOS_VIEW_E2E_STRICT === '1';
@@ -77,8 +77,15 @@ test('a page held up right after the Enter still knows the next suggestion, and 
     }
     await heldUp('stop me', 1700);
     await stops('stop me', 'a stopped turn puts its text back');
-    await type('\x15'); await type('my draft'); await type('\x13');
-    await heldUp('a quick one', 1700);
-    await stops('my draft', 'a draft set aside, back after the next message');
+    /* With the cursor inside it: right behind the text, or right before it, another rule answers. */
+    for (const ms of [0, 1700]) {
+      await type('\x15'); await type('my draft'); await until('my draft'); await type('\x01'); await type('\x06'); await type('\x13');
+      await heldUp('a quick one', ms);
+      await until('my draft');
+      assert.equal(await page.eval('panes.get(T).term.buffer.active.cursorX'), 3, 'the cursor is inside the draft');
+      await stops('my draft', `a draft set aside, back after the next message, the page held up for ${ms} ms`);
+      await sleep(2000);
+      await stops('my draft', 'and after that turn has ended');
+    }
   } finally { await app.stop(); }
 });
