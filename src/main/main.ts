@@ -7,6 +7,7 @@ import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards, avatarInvite, canAddCard } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
+import { trackShell, endShellsOnQuit } from './shellsOnQuit';
 import { installViewRecovery } from './viewRecovery';
 import { ModeTracker } from './ptyModes';
 import { installWebPermissionPolicy, installBrowserPermissionPolicy, hardenWebviewAttach, BROWSER_PARTITION } from './webPermissions';
@@ -432,6 +433,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
     cwd,
     env: held?.env ?? termEnv(opts.cmd, opts.name),
   });
+  trackShell(p);
   const id = nextId++;
   ptys.set(id, p);
   ptyOwners.claim(id, e.sender.id);
@@ -3696,6 +3698,8 @@ app.whenReady().then(() => {
 app.on('before-quit', markQuitting);
 /* The chat sessions are child processes of this app; closing them here keeps a quit from orphaning them. */
 app.on('before-quit', () => { tail.unwatchAll(); for (const id of [...skins.keys()]) void endSkin(id, false); });
+/* Windows: the shells go once the windows have, or node-pty can hold the quit for good (shellsOnQuit.ts). */
+app.on('will-quit', () => endShellsOnQuit());
 /* The Dock icon brings the hidden window back. */
 app.on('activate', () => {
   if (!(SMOKE || CHAT_SHOT) && mainWin && !mainWin.isDestroyed()) { mainWin.show(); mainWin.focus(); }   // a QA run has no Dock icon to click, but never relies on that
