@@ -3240,7 +3240,10 @@ function restoreFocus(snap, exceptId) {
   // through setActive, the one chokepoint for tab switches (split-zone visibility, persistence)
   for (const z of ['main', 'term']) {
     const id = snap[z];
-    if (id !== null && id !== exceptId && panes.has(id) && active[z] !== id) setActive(id);
+    if (id === null || id === exceptId || !panes.has(id) || active[z] === id) continue;
+    /* A tab not yet reopened is handed the view back as it was. setActive would START it, and it would then come to the front
+       over the session the operator was in: a plain terminal reopening behind did that to the first tab (#363). */
+    if (panes.get(id).kind === 'restore') { active[z] = id; setVisible(z); } else setActive(id);
   }
   if (snap.el && document.contains(snap.el) && typeof snap.el.focus === 'function') snap.el.focus();
 }
