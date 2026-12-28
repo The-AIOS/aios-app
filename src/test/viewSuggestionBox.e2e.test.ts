@@ -56,16 +56,16 @@ test('a suggestion that is not grey stops nothing, and the person\'s text still 
 
 /* The page is held up in the very task that sends the Enter and looks at the box, so that look always comes before Claude Code has
    drawn anything, on any computer. */
-test('a page held up right after the Enter still knows the next suggestion, and still keeps the person\'s text', { skip, timeout: 170_000 }, async () => {
+test('a page held up after the Enter, or late with everything, still knows the next suggestion, and still keeps the person\'s text', { skip, timeout: 170_000 }, async () => {
   assert.ok(bin, `strict mode, but ${why}`);
   const app = launchApp(bin!, { before: putStandIn });
   try {
-    const { page, took, type, say, until, lets, stops } = await openStandIn(app);
+    const { page, box, took, type, say, until, lets, stops } = await openStandIn(app);
     const heldUp = async (text: string, ms: number): Promise<void> => {
       await page.eval(`window.glassShell.ptyWrite(T, ${JSON.stringify(text)}); 0`);
       await until(text);
       await page.eval(`(() => { const p = panes.get(T); window.glassShell.ptyWrite(T, '\\r'); boxLook(T, p); const e = Date.now() + ${ms}; while (Date.now() < e); return 0; })()`);
-      await waitFor(`"${text}" to be taken`, () => took().includes(text), 15_000);
+      await waitFor(`"${text}" to leave the box`, async () => took().includes(text) && (await box()).text !== text, 15_000, 50);
     };
     await say('first');
     await until('run the tests');
@@ -75,6 +75,15 @@ test('a page held up right after the Enter still knows the next suggestion, and 
       await until('run the tests');
       await lets(`the suggestion after a page held up for ${ms} ms`);
     }
+    /* A busy computer: every timer in the page is late, and with it what the terminal shows. */
+    await page.eval('window.lag = 0; { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, (ms || 0) + window.lag, ...a); } 0');
+    for (const ms of [100, 200]) {
+      await page.eval(`window.lag = ${ms}; 0`);
+      await say(`late by ${ms}`);
+      await until('run the tests');
+      await lets(`the suggestion after a turn with every timer ${ms} ms late`);
+    }
+    await page.eval('window.lag = 0; 0');
     await heldUp('stop me', 1700);
     await stops('stop me', 'a stopped turn puts its text back');
     /* With the cursor inside it: right behind the text, or right before it, another rule answers. */

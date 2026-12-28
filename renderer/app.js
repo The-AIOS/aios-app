@@ -11885,7 +11885,7 @@ function promptBoxAt(p) {
     · and the cursor is not right behind it, and it names no file with @: that is how text looks that came in without a key (a
       connected IDE's mention, a message stopped from the phone).
    Anything else keeps the answer the rest of promptBoxState gives. */
-const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10, BOX_START_MS = 5000, BOX_TWICE_MS = 300, BOX_LATE_MS = 100;
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10, BOX_START_MS = 5000, BOX_TWICE_MS = 300, BOX_LATE_MS = 100, BOX_AGAIN_MS = 50;
 const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
 /* Could this text have come in without a key? */
 function boxFromOutside(at) {
@@ -11906,15 +11906,17 @@ function boxInk(at) {
   }
   return grey ? 'grey' : '';
 }
-/* `again`: this look was put off once. A look that comes late was held up with the page, and so was the output behind it: the screen
-   may be an old one. It waits once more, and only once: in the background every timer is late. */
-function boxLookSoon(id, p, again = false) {
-  if (!p.isSession || p.boxLook) return;
+/* Output that comes in while a look is waiting gets a look of its own after it: that one may run before the output is on screen, and
+   Claude Code may draw nothing more until its turn ends. */
+function boxLookSoon(id, p) {
+  if (!p.isSession) return;
+  if (p.boxLook) { p.boxLookMore = true; return; }
   const due = Date.now() + BOX_LOOK_MS;
   p.boxLook = setTimeout(() => {
-    p.boxLook = 0;
-    if (!again && Date.now() - due > BOX_LATE_MS) { boxLookSoon(id, p, true); return; }
-    try { boxLook(id, p); } catch { p.boxSeen = null; }
+    const more = p.boxLookMore;
+    p.boxLook = 0; p.boxLookMore = false;
+    try { boxLook(id, p, Date.now() - due > BOX_LATE_MS); } catch { p.boxSeen = null; }
+    if (more) boxLookSoon(id, p);
   }, BOX_LOOK_MS);
 }
 /* The input this look is about, or null when there is nothing to follow. */
@@ -11922,7 +11924,7 @@ function boxInput(id, p) {
   const inp = window.glassShell.ptyInput(id);
   return inp && inp.enterAt && p.imeAt !== inp.n && !p.attached && !p.exited && p.sessionId ? inp : null;
 }
-function boxLook(id, p) {
+function boxLook(id, p, late = false) {
   const inp = boxInput(id, p);
   if (!inp) { p.boxSeen = null; return; }
   let s = p.boxSeen;
@@ -11941,11 +11943,16 @@ function boxLook(id, p) {
     if (s.own || (s.quietAt && Date.now() - s.quietAt > (s.ranAt ? BOX_SETTLE_MS : BOX_START_MS))) Object.assign(s, { since: Date.now(), blank: false, own: false });
     s.text = null; s.quietAt = 0;
     if (!s.ranAt) s.ranAt = Date.now();
+    const known = s.blank;
     if (at && (at.cut || !/^❯/.test(at.first) || boxInk(at) === 'text')) s.not = true;   // no suggestion shows during a turn: this was put there
     /* Seen twice: a draft set aside comes back a moment after the turn has begun, and that can be long after the Enter. */
     else s.blank = !!at && Date.now() - s.since > BOX_SETTLE_MS && Date.now() - s.ranAt >= BOX_TWICE_MS;
+    if (s.not) return;
+    /* A look that comes late was held up with the page, and so was the output behind it: the screen may be an old one, and blank is
+       believed only when it still is a moment later. Once: in the background every timer is late. */
+    if (s.blank && late && !known) { s.blank = false; setTimeout(() => { if (p.boxSeen === s) try { boxLook(id, p); } catch { p.boxSeen = null; } }, BOX_AGAIN_MS); return; }
     /* In the background Claude Code draws a working turn once and then nothing until it ends: look again without waiting for it. */
-    if (!s.not && !s.blank) setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, Date.now() - s.since > BOX_SETTLE_MS ? BOX_TWICE_MS : BOX_SETTLE_MS);
+    if (!s.blank) setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, Math.max(BOX_TWICE_MS, BOX_SETTLE_MS - (Date.now() - s.since)));
     return;
   }
   if (!s.quietAt) s.quietAt = Date.now();

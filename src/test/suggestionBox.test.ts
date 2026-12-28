@@ -226,15 +226,20 @@ test('#382: a frame drawn without the spinner is not the end of a turn, and the 
 type Frame = [ms: number, text: string, working: boolean];
 /** A look right at the Enter, before Claude Code has drawn anything, then `frames` as it draws them. From `from` to `to` ms after
     the Enter the page is held up: timers and output both wait, and then run in either order. A frame is on the screen only a
-    moment after its output came in, so a look can meet an old screen. The page's own timers make every look but the first. */
-async function heldUp(from: number, to: number, frames: Frame[], first: 'timers' | 'output', before: (s: ReturnType<typeof session>) => void = () => {}): Promise<ReturnType<typeof session>> {
-  const s = session(), t0 = s.w.now, free = (ms: number): number => (ms >= from && ms < to ? to : ms);
+    moment after its output came in, so a look can meet an old screen. The page's own timers make every look but the first.
+    `lag`: every timer, and with it the screen, is that much late. The Enter goes 80 ms after the message (submitToPty), so the look
+    from the message's own output is then still waiting. */
+async function heldUp(from: number, to: number, frames: Frame[], first: 'timers' | 'output', before: (s: ReturnType<typeof session>) => void = () => {}, lag = 0): Promise<ReturnType<typeof session>> {
+  const s = session(), free = (ms: number): number => (ms >= from && ms < to ? to : ms);
   before(s);
-  s.draw(''); s.enter(); await s.look();
-  const out = frames.map((f) => ({ at: free(f[0]), rank: first === 'output' ? 0 : 1, run: (): void => { s.p.lastPtyAt = s.w.now; s.soon(); shown.push({ at: s.w.now - t0, rank: 2, run: () => s.draw(f[1], f[2]) }); } }));
+  s.draw('');
+  if (lag) { s.soon(); s.pass(80 + lag); }
+  s.enter(); const t0 = s.w.now;
+  if (!lag) await s.look();
+  const out = frames.map((f) => ({ at: free(f[0]), rank: first === 'output' ? 0 : 1, run: (): void => { s.p.lastPtyAt = s.w.now; s.soon(); shown.push({ at: s.w.now - t0 + lag, rank: 2, run: () => s.draw(f[1], f[2]) }); } }));
   const shown: typeof out = [];
   for (;;) {
-    const timers = s.w.timers.map((t) => ({ at: free(t.due - t0), rank: first === 'output' ? 1 : 0, run: (): void => { s.w.timers.splice(s.w.timers.indexOf(t), 1); t.run(); } }));
+    const timers = s.w.timers.map((t) => ({ at: free(t.due - t0 + lag), rank: first === 'output' ? 1 : 0, run: (): void => { s.w.timers.splice(s.w.timers.indexOf(t), 1); t.run(); } }));
     const next = [...out, ...shown, ...timers].sort((a, b) => a.at - b.at || a.rank - b.rank)[0];
     if (!next || next.at > 30_000) return s;
     for (const list of [out, shown]) if (list.includes(next)) list.splice(list.indexOf(next), 1);
@@ -270,12 +275,31 @@ test('#382: and what is the person\'s, or cannot be told, still stops a send and
   await stops('another turn, seen only as it starts', [[10, '', false], [6000, '', true], [6900, 'put back', false]], 'put back');
 });
 
-test('#382: a look that comes late is put off once: in the background, where every timer is late, it still comes', async () => {
+test('#382: when every timer is late, as on a busy computer or in the background, the suggestion is still known, and a draft is still the person\'s', async () => {
+  for (const first of ORDERS) for (const lag of [50, 100, 150, 200, 300]) {
+    const run = (frames: Frame[]): Promise<ReturnType<typeof session>> => heldUp(0, 0, frames, first, () => {}, lag);
+    /* The turn's one frame comes in while the look from the message's own output is waiting. */
+    assert.deepEqual((await run([[5, '', true], [2605, SUGGESTION, false]])).goes(), LETS_GO, `${lag} ms late, ${first} first`);
+    assert.deepEqual((await run([[5, '', true], [155, 'my draft', true], [2605, 'my draft', false]])).goes(), STOPS('my draft'), `a draft, ${lag} ms late, ${first} first`);
+  }
+});
+
+test('#382: blank on a look that comes late is believed only when it still is a moment later', async () => {
   const s = session();
-  s.enter(); s.draw('', true);
-  const late = (ms: number): void => { s.pass(ms); s.w.timers.pop()!.run(); };
-  s.soon(); late(1000); assert.equal(s.p.boxSeen, undefined, 'put off');
-  late(1000); assert.ok(s.p.boxSeen, 'and then made');
+  s.draw(''); s.enter(); await s.look();
+  s.pass(10); s.draw('', true); s.soon();
+  const run = async (ms: number): Promise<void> => { s.pass(ms); s.w.timers.shift()!.run(); await Promise.resolve(); };
+  await run(150);   // seen working and blank; then the page is held up, and the draft's output waits
+  s.pass(3000); s.w.timers.shift()!.run(); await run(2000);
+  assert.equal(s.p.boxSeen.blank, false, 'an old screen, on a late look');
+  s.draw('my draft', true); await run(50);
+  assert.equal(s.p.boxSeen.not, true, 'read again');
+  const t = session();
+  t.draw(''); t.enter(); await t.look(); t.draw('', true); t.soon();
+  for (let i = 0; i < 5; i++) { t.pass(1100); t.w.timers.shift()?.run(); await Promise.resolve(); }
+  assert.equal(t.p.boxSeen.blank, true, 'and believed when nothing changed, although every timer is late');
+  t.soon(); t.pass(1100); t.w.timers.shift()!.run();
+  assert.equal(t.p.boxSeen.blank, true, 'and not asked again once it is known: the turn may end right after');
 });
 
 test('#382: a spinner this App does not know proves nothing, and text typed while the page was held up is the person\'s', async () => {
