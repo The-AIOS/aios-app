@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   speakable: (sessionId: string): Promise<{ text: string; lang: string }> => ipcRenderer.invoke('session:speakable', sessionId),
   copyLastAnswer: (sessionId: string): Promise<number> => ipcRenderer.invoke('session:copyLastAnswer', sessionId),
   sessionHolder: (cmd: string): Promise<{ name: string; pid: number; inApp: boolean; pane?: number; attach?: string } | null> => ipcRenderer.invoke('session:holder', cmd),
+  sessionOwnName: (sessionId: string): Promise<string> => ipcRenderer.invoke('session:ownName', sessionId),
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
