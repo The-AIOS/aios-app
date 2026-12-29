@@ -5127,7 +5127,7 @@ async function goToHolder(h, name, { background = false, bus = false } = {}) {
   return id;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null, goToNamed = false } = {}) {
   /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
      the two setup gates: nothing new starts. */
   if (cmd) {
@@ -5146,9 +5146,12 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   /* Issue 95: never start a second session under a name a live process outside the App
      already holds. Two sessions with one name make the bus refuse both, and the copy reruns the
-     startup routine. A holder inside the App is each caller's to reveal (byName). */
+     startup routine. A holder inside the App is each caller's to reveal (byName).
+     `goToNamed` (#491): the caller means that very session, so it is taken there when there is a way, as a row of the Running list
+     is. The others mean a new one: for them a tab that opens says that it started. */
   if (cmd) {
     const held = await window.glassShell.nameHolder(cmd).catch(() => null);
+    if (held && goToNamed) return goToHolder(held, name, { background, bus });
     if (held) { toast(t('session.heldOutside', { name: held.name, pid: String(held.pid) })); return null; }
   }
   const el = document.createElement('div');
@@ -17711,7 +17714,7 @@ function pulseTab(id) {
 function launchPrimary(primary) {
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); pulseTab(hit[0]); return; }
-  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP) });   // USER.md's name: quoted
+  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP), goToNamed: true });   // USER.md's name: quoted
 }
 
 /* Rituals + nudges run in the PRIMARY session (Glass parity) — reuse it when it
@@ -17726,7 +17729,8 @@ async function runInPrimary(slash) {
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
-    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash) });
+    const id = await createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash), goToNamed: true });
+    if (id != null && panes.has(id)) tellTmux([id], slash);   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
   }
 }
 
