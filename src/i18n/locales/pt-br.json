@@ -1302,7 +1302,7 @@
   "whatsnew.h5": "O Designer diz por que um agente não está na lista",
   "whatsnew.b5": "O Designer só lista um agente quando o arquivo dele tem a tag “agent”. Se algum dos seus arquivos não tem, Atualizar um meu agora mostra o nome dele e diz onde a tag vai. Adicione a tag, clique em Atualizar um meu de novo, e o agente aparece na lista.",
   "whatsnew.h6": "Também nesta versão",
-  "whatsnew.b6": "Uma sessão que o App abre de novo recebe o próprio nome. A primeira mensagem que outra sessão envia a uma nova é digitada uma única vez. Depois de uma troca de conta, o aviso sobre as sessões que tinham parado no limite fica certo para uma só sessão, e para nenhuma. Ao fechar a lista de tarefas para agentes, o teclado volta para onde você estava. E, antes de instalar uma atualização, o App também lê a versão dentro do arquivo baixado.",
+  "whatsnew.b6": "Uma sessão que o App abre de novo recebe o próprio nome. A primeira mensagem que outra sessão envia a uma nova é digitada uma única vez. Depois de uma troca de conta, o aviso sobre as sessões que tinham parado no limite também fica correto quando há só uma, ou nenhuma. Ao fechar a lista de tarefas para agentes, o teclado volta para onde você estava. E, antes de instalar uma atualização, o App também lê a versão dentro do arquivo baixado.",
   "whatsnew.more": "Notas completas no GitHub →",
   "star.ask": "O AIOS App é gratuito e de código aberto. Se ele tem sido útil, uma estrela ajuda outras pessoas a encontrá-lo.",
   "star.yes": "Dar uma estrela no GitHub",

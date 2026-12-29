@@ -1302,7 +1302,7 @@
   "whatsnew.h5": "Le Concepteur dit pourquoi un agent n’est pas dans la liste",
   "whatsnew.b5": "Le Concepteur ne liste un agent que si son fichier a le tag « agent ». Si certains de vos fichiers ne l’ont pas, Mettre à jour un des miens les nomme désormais et dit où placer le tag. Ajoutez-le, cliquez de nouveau sur Mettre à jour un des miens, et l’agent est dans la liste.",
   "whatsnew.h6": "Aussi dans cette version",
-  "whatsnew.b6": "Une session que l’App rouvre reçoit son propre nom. Le premier message qu’une autre session envoie à une nouvelle n’est saisi qu’une fois. Après un changement de compte, l’avis sur les sessions arrêtées par la limite est juste pour une seule session, et pour aucune. Quand vous fermez la liste des tâches pour les agents, le clavier revient là où vous étiez. Et avant d’installer une mise à jour, l’App lit aussi la version dans le fichier téléchargé.",
+  "whatsnew.b6": "Une session que l’App rouvre reçoit son propre nom. Le premier message qu’une autre session envoie à une nouvelle n’est saisi qu’une fois. Après un changement de compte, l’avis sur les sessions arrêtées par la limite se lit bien aussi quand il n’y en a qu’une, ou aucune. Quand vous fermez la liste des tâches pour les agents, le clavier revient là où vous étiez. Et avant d’installer une mise à jour, l’App lit aussi la version dans le fichier téléchargé.",
   "whatsnew.more": "Notes de version complètes sur GitHub →",
   "star.ask": "L’AIOS App est gratuite et open source. Si elle vous a été utile, une étoile aide d’autres personnes à la trouver.",
   "star.yes": "Lui donner une étoile sur GitHub",

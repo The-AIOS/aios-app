@@ -1302,7 +1302,7 @@
   "whatsnew.h5": "The Designer says why an agent isn't listed",
   "whatsnew.b5": "The Designer lists an agent only when its file has the agent tag. If some of your files don't have it, Update one of mine now names them and says where the tag goes. Add the tag, press Update one of mine again, and the agent is in the list.",
   "whatsnew.h6": "Also in this release",
-  "whatsnew.b6": "A session the App opens again gets its own name. The first message another session sends to a new one is typed only once. After an account change, the notice about sessions that had stopped on the limit is right for one session, and for none. Closing the list of tasks for agents takes the keyboard back to where you were. And before the App installs an update, it also reads the version inside the downloaded file.",
+  "whatsnew.b6": "A session the App opens again gets its own name. The first message another session sends to a new one is typed only once. After an account change, the notice about sessions that had stopped on the limit also reads right when there is one, or none. Closing the list of tasks for agents takes the keyboard back to where you were. And before the App installs an update, it also reads the version inside the downloaded file.",
   "whatsnew.more": "Full release notes on GitHub →",
   "star.ask": "The AIOS App is free and open source. If it has been useful, a star helps other people find it.",
   "star.yes": "Star it on GitHub",
