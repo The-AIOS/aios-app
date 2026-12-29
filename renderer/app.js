@@ -2922,7 +2922,7 @@ function sessionRow(a) {
     /* A row here is a session that runs. Outside the App it is gone to, never started a second time (#299); without an id
        there is nothing to go by, so it only says where it is. createPane does the looking. */
     if (!a.id) { toast(t('session.heldOutside', { name: a.name, pid: String(a.pid) })); return; }
-    void createPane({ name: a.name, cmd: `${CLAUDE} --resume ${shq(a.id)}`, onStart: () => toast(t('session.resuming', { name: a.name })) });
+    void resumeCmd(a.id).then((cmd) => createPane({ name: a.name, cmd, onStart: () => toast(t('session.resuming', { name: a.name })) }));
   };
   const acts = el('span', 'runacts');
   const actBtn = (ic, title, cls, fn) => {
@@ -6686,6 +6686,13 @@ function createRestoreTab(s) {
   return id;
 }
 
+/** The command that opens a session again. It carries the session's own name, so the Claude app shows it too (#462). The name comes
+    from the session's transcript (main/ownName), never from the tab: a tab's label can be the operator's, or a placeholder. */
+async function resumeCmd(sessionId) {
+  const name = await window.glassShell.sessionOwnName(sessionId).catch(() => '');
+  return `${CLAUDE} --resume ${shq(sessionId)}` + (name ? ` --name ${shq(name)}` : '');
+}
+
 /** Turn a placeholder into the real session, in the same place in the strip.
     Resolves true when the session is running (here or elsewhere), false when it could not start —
     the unattended sequence reads that; every other caller ignores it. */
@@ -6699,7 +6706,7 @@ async function materializeRestore(id) {
      running elsewhere → go there or say so (goToHolder), and drop the placeholder instead of duplicating it. */
   const openHere = [...panes.entries()].find(([pid, q]) => pid !== id && q.kind === 'term' && !q.exited && q.sessionId === ph.sessionId);
   if (openHere) { closePane(id); setActive(openHere[0]); return true; }
-  const cmd = `${CLAUDE} --resume ${shq(ph.sessionId)}`;
+  const cmd = await resumeCmd(ph.sessionId);
   const held = await window.glassShell.sessionHolder(cmd).catch(() => null);
   if (held) { closePane(id); await goToHolder(held, ph.name, { background: ph.behind === true }); return true; }
   const newId = await createPane({ name: ph.name, cmd, cwd: ph.cwd || undefined, background: ph.behind === true });
@@ -13796,6 +13803,9 @@ function chatSkinUpsert(cs, item, animate, before) {
   } else if (item.error) {
     if (rec.text !== text) { chatSkinPaintApiError(rec, text, cs); rec.text = text; }
     rec.node.hidden = !text.trim();
+  } else if (item.note) {   // #489: what Claude noted while it worked; words like a reply's, with no name and no copy button
+    if (rec.text !== text) { rec.node.classList.add('aside', 'chat-md'); chatRender(rec.body, text); rec.text = text; chatLinkPaths(rec.body, cs); }
+    rec.node.hidden = !text.trim();
   } else {
     rec.body.textContent = text.replace(/^\[(Request interrupted by user[^\]]*)\]$/, '$1');   // Claude Code's marker without its brackets (0.14.0 round)
     rec.node.hidden = !text.trim();
@@ -17024,13 +17034,14 @@ async function addMarketplaceFlow() {
    and any other "pick several, then act" flow, so popups read the same everywhere.
    items: [{label, desc?, icon?, value, picked?, dot?}] → resolves an array of values
    (or null on cancel). fullList: for labels that are sentences (tasks, not names): they wrap to two lines, and the picker
-   has "check all / uncheck all" and a Cancel button. */
-function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList } = {}) {
+   has "check all / uncheck all" and a Cancel button. from: what had the focus when the list was asked for, if that was
+   before now; closing the list without a choice gives the focus back to it. */
+function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList, from } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     claimModal(wrap, () => done(null));
-    const opener = document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
+    const opener = from || document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
     /* .mcheck: the picker fits the window, whatever its height — the list scrolls and the title, filter and button stay
        on screen (#144: on a 14-inch Windows laptop the "Resume selected" button sat below the bottom edge). */
     wrap.innerHTML = `<div class="modal mcheck"><div class="mtitle"></div><div class="msub"></div>
@@ -17878,11 +17889,12 @@ async function pickDaily() {
 }
 /** Go with agents: the row in the panel, the rail icon and the shortcut. Every open line, all checked, as in Glass; only what is confirmed starts. */
 async function pickSuggestion() {
+  const from = document.activeElement;   // now, not when the list is up: Setup can move the focus to its own button in between, and Esc has to lead back here
   const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
   const chosen = await checkModal(t('pulse.goWithAgents'), suggestions.map((x) => ({
     label: suggestionLabel(x.task), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), value: x,
-  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true });
+  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true, from });
   if (chosen) await runSuggestions(chosen);
 }
 async function ingestFlow() {

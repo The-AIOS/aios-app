@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # GitHub's own three, and the moment a draft is marked ready: that is when its Mac jobs start.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -50,10 +52,11 @@ jobs:
       - run: npm run check:whatsnew
 
   smoke:
-    # macOS minutes bill 10× on private repos — full smoke runs on PRs + manual,
-    # not every push. The local pre-commit habit covers pushes.
+    # The two Mac jobs (this one and mac-intel) wait for GitHub's few Macs, sometimes for an hour, so they do not run on a
+    # draft: its head still moves. They start when the pull request is marked ready for review, on the head that is meant to
+    # merge. A release's pull request runs them on every push, draft or not. By hand: Actions, CI, Run workflow, any branch.
     name: Six-gate smoke (macOS)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || startsWith(github.head_ref, 'release/'))
     runs-on: macos-15
     timeout-minutes: 30   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
     steps:
@@ -283,7 +286,7 @@ jobs:
     # Unsigned on purpose: PR runners get no signing identity, and signing proves nothing about the
     # CPU. Free on a public repo, gated to PRs + manual like the other dist jobs.
     name: Intel Mac build + packaged verify (x64)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || startsWith(github.head_ref, 'release/'))
     runs-on: macos-15-intel   # GitHub's x64 macOS image; x64 macOS runners end with this image's retirement (fall 2027)
     timeout-minutes: 45   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
     env:

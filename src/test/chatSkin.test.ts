@@ -5193,3 +5193,21 @@ test('#356: Plain draws both sides without a bubble, with a line in the chosen c
   assert.ok(rules.length >= 9 && rules.every((l) => /^\.chatskin\.plain /.test(l)), 'every rule of Plain is under its class, so Bubbles looks as before');
   assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /chatStyle === 'plain' \? 'plain' : 'bubbles'/, 'anything else in the settings file is Bubbles');
 });
+
+/* ── #489: the short notes Claude writes while it works ───── */
+guarded('a note is drawn as text of its own, quieter than a reply, and only a line marked as one',
+  (src) => {
+    const up = fnBody(slice(src), 'chatSkinUpsert'), at = up.indexOf('  } else if (item.note) {');
+    assert.ok(at > up.indexOf('item.error'), 'after the reply, the tool and the error');
+    const branch = up.slice(at, up.indexOf('\n  } else {', at)) + '\n  }';
+    const drawn: string[] = [], classes = new Set<string>();
+    const rec = { text: undefined as string | undefined, node: { hidden: false, classList: { add: (...c: string[]) => c.forEach((x) => classes.add(x)) } }, body: {} };
+    const paint = new Function('rec', 'item', 'text', 'cs', 'chatRender', 'chatLinkPaths', `if (false) {\n${branch}`) as (...a: unknown[]) => void;
+    const show = (text: string): void => paint(rec, { note: true }, text, {}, (_b: unknown, t: string) => drawn.push(t), () => drawn.push('links'));
+    show('a `note`'); show('a `note`');
+    return drawn.join('|') === 'a `note`|links' && classes.has('aside') && classes.has('chat-md') && !rec.node.hidden;
+  },
+  (src) => src.replace("rec.node.classList.add('aside', 'chat-md');", ''));
+test('a note has no frame, stays on the left and is smaller than a reply', () => {
+  assert.match(css, /\.chat-note\.aside \{ align-self: flex-start; padding: 0; border: 0;[^}]*background: none; font-size: \.9em; text-align: left; white-space: normal; \}/);
+});

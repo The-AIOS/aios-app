@@ -115,14 +115,14 @@ const pageFn = (n: string) => { const m = new RegExp(`^(?:async )?function ${n}\
 interface Line { task: string; agent?: string; command?: string; url?: string; raw: string }
 function card(open: Line[], over: { ready?: boolean; starts?: (name: string) => boolean | Error; stamps?: boolean; handoff?: boolean; pick?: (offered: Line[]) => Line[] | null } = {}) {
   const note = [...open], did: string[] = [], toasts: string[] = [], tabs: string[] = [], lists: { title: string; rows: { label: string; desc: string; picked?: boolean; value: Line }[]; opts: Record<string, unknown> }[] = [];
-  const { runSuggestions: run, pickSuggestion: go } = new Function('checkModal', 'window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf',
+  const { runSuggestions: run, pickSuggestion: go } = new Function('checkModal', 'window', 'toast', 't', 'pulse', 'renderAgentsCard', 'agentsStarting', 'ensureRunnable', 'ensurePersonalized', 'untypable', 'openPaneNames', 'createPane', 'CLAUDE', 'shq', 'addDirArgs', 'taskFileOf', 'document',
     ['suggestionLabel', 'safeSessionName', 'startSuggestion', 'runSuggestions', 'pickSuggestion'].map(pageFn).join('') + 'const agentsRepaint = () => renderAgentsCard([]);return { runSuggestions, pickSuggestion };')(
     async (title: string, rows: typeof lists[0]['rows'], opts: Record<string, unknown>) => { lists.push({ title, rows, opts }); return over.pick ? over.pick(rows.map((r) => r.value)) : null; },
     { glassShell: { aiosLists: async () => ({ suggestions: [...note] }), taskHandoff: async (p: string) => (over.handoff === false ? { error: 'no room' } : p), askUnique: async (n: string, live: string[]) => { let k = n; for (let i = 2; live.includes(k); i++) k = `${n}-${i}`; return k; },
       aiosStampSuggestion: async (raw: string) => { if (over.stamps === false) return false; const i = note.findIndex((x) => x.raw === raw); if (i >= 0) note.splice(i, 1); did.push('stamped ' + raw); return i >= 0; } } },
     (x: string) => toasts.push(x), (k: string, v?: { task: string; why?: string }) => (v ? [k, v.task, v.why].filter(Boolean).join(' | ') : k), {}, () => { /* */ }, new Set(), async () => over.ready !== false, async () => true,
     (x: string) => /\x07/.test(x), () => tabs, async (o: { name: string; cmd: string; background: boolean }) => { const ok = over.starts ? over.starts(o.name) : true; if (ok instanceof Error) throw ok; if (!ok) return null; tabs.push(o.name); did.push(`${o.name}${o.background ? ' (behind)' : ''}: ${o.cmd}`); return tabs.length; },
-    'claude', (x: string) => `'${x}'`, () => '', () => '') as { runSuggestions: (l: Line[]) => Promise<void>; pickSuggestion: () => Promise<void> };
+    'claude', (x: string) => `'${x}'`, () => '', () => '', { activeElement: 'the row' }) as { runSuggestions: (l: Line[]) => Promise<void>; pickSuggestion: () => Promise<void> };
   return { run, go, note, did, toasts, lists };
 }
 const DECK: Line = { task: 'Draft the **deck**', agent: 'deck-builder', raw: 'a' }, TALK: Line = { task: 'Ingest the talk', command: '/aios:ingest', url: 'https://example.com/talk', raw: 'b' }, DECK2: Line = { task: 'Fix slide 3', agent: 'deck-builder', raw: 'c' };
@@ -172,6 +172,7 @@ test('Go with agents opens the list of every open line, all checked, and starts 
   assert.deepEqual([c.did, c.note.length], [[], 3], 'cancelled: nothing started, nothing marked');
   assert.deepEqual(c.lists[0].rows.map((r) => [r.label, r.desc, r.picked !== false]), [['Draft the deck', 'suggestion.agentDesc', true], ['Ingest the talk', 'suggestion.commandDesc', true], ['Fix slide 3', 'suggestion.agentDesc', true]]);
   assert.ok(c.lists[0].opts.fullList && !c.lists[0].opts.allowEmpty, 'check all, Cancel, and no start with none checked');
+  assert.equal(c.lists[0].opts.from, 'the row', 'closing it leads back to where it was asked for');
 });
 
 test('only the chosen lines start, each once, however many times it is confirmed', async () => {
