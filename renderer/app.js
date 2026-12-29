@@ -17017,13 +17017,14 @@ async function addMarketplaceFlow() {
    and any other "pick several, then act" flow, so popups read the same everywhere.
    items: [{label, desc?, icon?, value, picked?, dot?}] → resolves an array of values
    (or null on cancel). fullList: for labels that are sentences (tasks, not names): they wrap to two lines, and the picker
-   has "check all / uncheck all" and a Cancel button. */
-function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList } = {}) {
+   has "check all / uncheck all" and a Cancel button. from: what had the focus when the list was asked for, if that was
+   before now; closing the list without a choice gives the focus back to it. */
+function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList, from } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     claimModal(wrap, () => done(null));
-    const opener = document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
+    const opener = from || document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
     /* .mcheck: the picker fits the window, whatever its height — the list scrolls and the title, filter and button stay
        on screen (#144: on a 14-inch Windows laptop the "Resume selected" button sat below the bottom edge). */
     wrap.innerHTML = `<div class="modal mcheck"><div class="mtitle"></div><div class="msub"></div>
@@ -17845,11 +17846,12 @@ async function pickDaily() {
 }
 /** Go with agents: the row in the panel, the rail icon and the shortcut. Every open line, all checked, as in Glass; only what is confirmed starts. */
 async function pickSuggestion() {
+  const from = document.activeElement;   // now, not when the list is up: Setup can move the focus to its own button in between, and Esc has to lead back here
   const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
   const chosen = await checkModal(t('pulse.goWithAgents'), suggestions.map((x) => ({
     label: suggestionLabel(x.task), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), value: x,
-  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true });
+  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true, from });
   if (chosen) await runSuggestions(chosen);
 }
 async function ingestFlow() {
