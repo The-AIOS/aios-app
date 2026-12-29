@@ -104,6 +104,7 @@
       ],
       "extendInfo": {
         "CFBundleDisplayName": "AIOS",
+        "ElectronSquirrelPreventDowngrades": true,
         "NSPhotoLibraryUsageDescription": "Lets tools you run in the App read your Photos library, for example to import screenshots."
       },
       "identity": "Pulsar Labs (DY7C5S7Z56)",
