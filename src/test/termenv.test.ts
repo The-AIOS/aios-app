@@ -3,20 +3,19 @@
  * routes through the single pty:spawn chokepoint, whose env MUST clear the
  * inherited CLAUDE_CODE_CHILD_SESSION marker (left set, it turns OFF transcript
  * saving + the session registry → sessions come up invisible + non-resumable:
- * "Transcript saving is off — inherited CLAUDE_CODE_CHILD_SESSION marker") and
- * force session persistence. Static assertion so a refactor can't silently
+ * "Transcript saving is off — inherited CLAUDE_CODE_CHILD_SESSION marker"). Static assertion so a refactor can't silently
  * regress it (main.ts imports electron, so we assert against the source).
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 
-test('INVARIANT: termEnv clears CLAUDE_CODE_CHILD_SESSION + forces session persistence', () => {
+test('INVARIANT: termEnv clears CLAUDE_CODE_CHILD_SESSION, and sets nothing about saving a session', () => {
   const src = fs.readFileSync('src/main/main.ts', 'utf8');
   assert.match(src, /function termEnv\(/, 'a termEnv() chokepoint must exist');
   const fn = /function termEnv\([\s\S]*?\n\}/.exec(src)?.[0] ?? '';
   assert.match(fn, /withSessionIdentity\(env, cmd, name\);\n\s*return env;/, 'must CLEAR the inherited session variables (sessionEnv.ts), last, on the env it returns');
-  assert.match(src, /CLAUDE_CODE_FORCE_SESSION_PERSIST\s*=\s*'1'/, 'must FORCE session persistence');
+  for (const f of ['src/main/main.ts', 'src/core/protectedSession.ts', 'src/core/sessionEnv.ts']) assert.doesNotMatch(fs.readFileSync(f, 'utf8').replace(/^\s*(?:\/\/|\*).*$/gm, ''), /FORCE_SESSION_PERSIST/, f + ': the operator\'s own value, if any, is left alone (aios-glass#74)');
   assert.match(src, /env:\s*held\?\.env \?\? termEnv\(opts\.cmd,\s*opts\.name\),/, 'pty:spawn must route env through termEnv and pass the name EXPLICITLY — deriving it from the command string is what let resume ship unnamed');
 });
 
