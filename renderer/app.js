@@ -11893,7 +11893,18 @@ function boxFromOutside(at) {
   const b = at.b, y = b.baseY + b.cursorY;
   let last = at.bottom - 1;
   while (last > at.top && !b.getLine(last).translateToString(true).trim()) last--;
-  const end = b.getLine(last).translateToString(true).length;
+  const line = b.getLine(last), cell = b.getNullCell();
+  /* The terminal places its caret by column, not by character (#481): a wide glyph (CJK, emoji) fills two cells, so
+     the end of the line is read from the cells. translateToString(true).length counted code units and missed the caret
+     right behind Japanese and Chinese text, leaving that text to be taken for Claude Code's own. */
+  let end = 0;
+  for (let x = 0; x < line.length; x++) {
+    line.getCell(x, cell);
+    const ch = cell.getChars();
+    if (!ch || !ch.trim()) continue;
+    const width = typeof cell.getWidth === 'function' ? cell.getWidth() : 1;
+    end = x + (width > 0 ? width : 1);
+  }
   return (y === last && (b.cursorX === end || b.cursorX === end + 1)) || (y === last + 1 && b.cursorX <= 2) || /@/.test(boxShows(at));
 }
 /* What is drawn after the ❯: 'text', 'grey' (all of it dim), or '' when there is nothing. */
