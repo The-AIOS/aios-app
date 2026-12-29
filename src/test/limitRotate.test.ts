@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -33,4 +34,18 @@ test('every locale says it', () => {
     for (const k of ['limit.kindFiveHour', 'limit.kindWeekly', 'limit.switchedResumed', 'limit.changedResumed', 'limit.noAccount', 'limit.noAccountNoReset', 'limit.switchFailed']) assert.ok(d[k], `${loc} ${k}`);
     assert.ok(d['limit.switchedResumed'].includes('{n}') && d['limit.noAccount'].includes('{resets}'), loc);
   }
+});
+
+/* The same number is in AIOS Glass (src/test/limitRotate.test.ts): whoever changes one of these texts changes it in both, and then this. */
+test('one session and none have words of their own, the same as in AIOS Glass (#465)', () => {
+  const all: string[] = [];
+  for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const d = JSON.parse(read(path.join('src', 'i18n', 'locales', `${loc}.json`))) as Record<string, string>;
+    for (const say of ['limit.switchedResumed', 'limit.changedResumed']) {
+      for (const form of ['', '1', '0']) all.push(d[say + form]);
+      assert.match(d[say + '1'], /\b1\b/, loc); assert.doesNotMatch(d[say + '1'] + d[say + '0'], /\{n\}/, loc);
+      assert.match(d[say + '0'], /continue/, `${loc}: none, and what to do`);
+    }
+  }
+  assert.equal(createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 16), '7d982887f632998c');
 });
