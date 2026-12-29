@@ -1746,6 +1746,7 @@ body.light .hljs-title, body.light .hljs-type { color: #2f6fd0; }
 .tab.dragging { opacity: .45; }
 .tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
 .tab.drop-after  { box-shadow: inset -2px 0 0 var(--accent); }
+.tgchip.drop-into .tgpill { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ── uncommitted-change bars (source editor) ──
    An overlay column, not a gutter: the highlighted <pre> and the transparent <textarea> must
