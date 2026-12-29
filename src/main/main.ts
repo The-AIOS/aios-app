@@ -263,12 +263,13 @@ function createWindow(): BrowserWindow {
 //  • CLEAR an inherited CLAUDE_AGENT_NAME too, and name the session only from its own launch
 //    (#285): left set, a plain tab's `claude` answers `whoami` with the outer session's name.
 //    Both removals live in withSessionIdentity (src/core/sessionEnv.ts), applied at the end.
-//  • FORCE CLAUDE_CODE_FORCE_SESSION_PERSIST — a persisted, resumable session.
+//    A session is saved because the first one is gone, so nothing else is set for it: Claude Code's
+//    CLAUDE_CODE_FORCE_SESSION_PERSISTENCE is for one started inside another, and set here it would also
+//    save the sessions that Claude starts itself in a pane (aios-glass#74).
 //  • AIOS_GLASS_TERM — mark the terminal so the shell `spawn` wrapper boots a worker IN-PLACE
 //    here (not osascript a detached window) if `spawn` is ever run from inside a pane.
 function termEnv(cmd?: string, name?: string): Record<string, string> {
   const env: Record<string, string> = withDefaultLocale({ ...(process.env as Record<string, string>) }, process.platform);
-  env.CLAUDE_CODE_FORCE_SESSION_PERSIST = '1';
   env.AIOS_GLASS_TERM = '1';
   /* #72 — the folders a login shell adds (Homebrew, ~/.local/bin), so `uv` and friends resolve. */
   if (process.platform !== 'win32') env.PATH = withToolDirs(env.PATH, os.homedir(), process.platform, (d) => fs.existsSync(d));
@@ -1001,7 +1002,7 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
        payload the chat view reads), no remote control, no MCP servers. User settings are otherwise
        left alone, because permission defaults live there and a first-run nag appears without them. */
     const inherited = Object.keys(process.env)
-      .filter((k) => (/^CLAUDE_CODE_/.test(k) && k !== 'CLAUDE_CODE_FORCE_SESSION_PERSIST') || k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT')
+      .filter((k) => /^CLAUDE_CODE_/.test(k) || k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT')
       .map((k) => `-u ${k}`).join(' ');
     /* permissions.ask: the permission step must raise its dialog on ANY machine. An operator's own allow rule (seen on the
        maintainer's Mac: "Bash(touch *)") let the command run unasked and failed the gate before tonight's changes too; an
