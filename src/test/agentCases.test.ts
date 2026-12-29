@@ -1,71 +1,16 @@
 /**
- * The daily note's `## Agents can handle` section, run against the framework's shared cases.
- *
- * `/today` writes the section; this App and Glass parse it. The two parsers were the same text
- * and agreed with each other, and neither was ever run against the line `/today` is told to
- * write: every parser test used a bold label, the template has none. So the template line never
- * matched its own task checked in another section, and a project wikilink in the task text was
- * dispatched as the agent.
- *
- * The fixture is a byte-identical copy of the framework's
- * `tests/fixtures/agents-can-handle.cases.json`, pinned to the hash the framework pins too. The
- * copy and the pin are a stopgap: the cases file moves into the surfaces' shared package when
- * that exists, and both go away then. Until then, a change to the cases lands in the framework
- * first, and this copy and PIN move with it.
- *
- * Set AIOS_FRAMEWORK_SRC to a framework checkout to also compare the copy against the original.
+ * The daily note's `## Agents can handle` section in the App: the list, the stamp on a dispatched line, and the page that hands
+ * the lines out. How a line is read is the shared package's (packages/core, agentTasks), with the framework's cases.
  */
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as aios from '../main/aios';
 
 const REPO = path.join(__dirname, '..', '..');
-const FIX = path.join(REPO, 'src', 'test', 'fixtures', 'agents-can-handle.cases.json');
-const PIN = '1fab9364afa50166a71f4d2eb5d5c98acde903970fcbc8576e55eecbf3b8cbf0';
-
-interface Expected { task: string; agents: string[]; command?: string; arg?: string }
-interface Case { case: string; note: string[]; expect: { count: number; suggestions: Expected[] } }
-
-const raw = fs.readFileSync(FIX, 'utf8').replace(/\r\n/g, '\n');
-const fx = JSON.parse(raw) as { cases: Case[] };
-
-test('the cases file is the framework\'s, unedited', () => {
-  assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), PIN,
-    'src/test/fixtures/agents-can-handle.cases.json differs from the pinned copy: change it in the framework first, then copy it here and move PIN');
-  assert.ok(fx.cases.length >= 30);
-});
-
-test('the copy matches a framework checkout, when one is named', (t) => {
-  const src = process.env.AIOS_FRAMEWORK_SRC;
-  if (!src) { t.skip('AIOS_FRAMEWORK_SRC not set'); return; }
-  const theirs = fs.readFileSync(path.join(src, 'tests', 'fixtures', 'agents-can-handle.cases.json'), 'utf8').replace(/\r\n/g, '\n');
-  assert.equal(raw, theirs, 'the framework\'s cases file moved: copy it here and move PIN');
-});
-
-for (const c of fx.cases) {
-  test(`agents can handle: ${c.case}`, () => {
-    const got = aios.parseAgentSection(c.note.join('\n')).map((s) => {
-      const o: Expected = { task: s.task, agents: s.agents };
-      if (s.command !== undefined) o.command = s.command;
-      if (s.arg !== undefined) o.arg = s.arg;
-      return o;
-    });
-    assert.deepEqual(got, c.expect.suggestions);
-    assert.equal(got.length, c.expect.count);
-  });
-}
-
-// ── dispatching a suggestion stamps its line ────────────────────────────────
-//
-// Glass stamps 🚀 on each line it hands to an agent, so the count drops and the line cannot be
-// handed out twice. The App typed the command into a session and stamped nothing.
-
 const ROCKET = '\u{1F680}';
-const stamp = aios.stampAgentLine;
 
 const NOTE = [
   '## Today I ship',
@@ -78,32 +23,6 @@ const NOTE = [
   '',
   '## Radar',
 ].join('\n');
-
-test('stampAgentLine: stamps the line inside the section and nothing else', () => {
-  const line = '- 🤖 Draft the deck _(→ agent: [[deck-builder]])_';
-  const out = stamp(NOTE, line);
-  assert.ok(out, 'a line in the section is stamped');
-  const lines = out!.split('\n');
-  assert.equal(lines[5], line + ' ' + ROCKET, 'the section line carries the stamp');
-  assert.equal(lines[2], line, 'the same text outside the section is left alone');
-  assert.equal(out!.split(ROCKET).length - 1, 1, 'exactly one stamp');
-  assert.deepEqual(aios.parseAgentSection(out!).map((s) => s.task), ['Ingest the keynote']);
-});
-
-test('stampAgentLine: a line already stamped, or not in the section, changes nothing', () => {
-  const line = '- 🤖 Draft the deck _(→ agent: [[deck-builder]])_';
-  const once = stamp(NOTE, line)!;
-  assert.equal(stamp(once, line), null, 'the line is gone from the open set: no second stamp');
-  assert.equal(stamp(NOTE, '- 🤖 Not there _(→ agent: [[x]])_'), null);
-  assert.equal(stamp(NOTE, '- [ ] Draft the deck'), null, 'a task outside the section is never stamped');
-});
-
-test('stampAgentLine: keeps the note\'s line endings', () => {
-  const crlf = NOTE.replace(/\n/g, '\r\n');
-  const out = stamp(crlf, '- 🤖 Ingest the keynote _(→ command: `/aios:ingest`)_')!;
-  assert.ok(out.includes('`/aios:ingest`)_ ' + ROCKET + '\r\n'));
-  assert.equal(out.replace(' ' + ROCKET, ''), crlf, 'nothing else moved');
-});
 
 let root = '';
 let notePath = '';

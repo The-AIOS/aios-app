@@ -16,6 +16,11 @@
       "from": "skills/aios/orchestration-ladder/inbox-contract-5.conformance.json",
       "to": "inbox-contract-5.conformance.json",
       "sha256": "e5a442365a69992437314d4e3e1a7d9d522ba2a97029b883a1b08ea4eb72a6b3"
+    },
+    {
+      "from": "tests/fixtures/agents-can-handle.cases.json",
+      "to": "agents-can-handle.cases.json",
+      "sha256": "1fab9364afa50166a71f4d2eb5d5c98acde903970fcbc8576e55eecbf3b8cbf0"
     }
   ]
 }
