@@ -101,6 +101,6 @@ test('an agent file left out of the list is named, with what it lacks, whether o
 test('the words name the files and the tag in every language', () => {
   for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
     const w = JSON.parse(fs.readFileSync(`src/i18n/locales/${loc}.json`, 'utf8'))['designer.untagged'];
-    assert.match(w, /\{files\}.*agent.*tags.*---/, loc);
+    assert.match(w, /\{files\}.*agent.*---.*tags: \[agent\]\.$/, loc);
   }
 });
