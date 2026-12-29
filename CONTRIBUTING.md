@@ -28,6 +28,8 @@ tests work, and the words you'll meet, so you can go straight to the code an iss
 - **After you open a PR**, it goes through the review passes and the label lifecycle described in the framework's
   [What happens after you open a PR](https://github.com/The-AIOS/aios/blob/main/CONTRIBUTING.md#what-happens-after-you-open-a-pr):
   `help wanted` means ready to build and nobody's on it, and it comes off when the issue moves to `status: in-progress`.
+- **A draft PR skips the two Mac checks**, because GitHub has few Macs and the wait is long. They start when you mark
+  the PR ready for review. The other checks run on every push.
 - **No internal tracking keys or personal names** in commit messages, PR titles, PR bodies or
   issue comments. Refer to issues and PRs by number.
 
