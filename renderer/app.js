@@ -17794,7 +17794,8 @@ async function runInPrimary(slash) {
     setActive(hit[0]);
   } else {
     const id = await createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash), goToNamed: true });
-    if (id != null && panes.has(id)) tellTmux([id], slash);   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
+    if (id == null) return false;   // no session started, and what stopped it has said why
+    if (panes.has(id) && tellTmux([id], slash)) return false;   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
   }
   return true;
 }

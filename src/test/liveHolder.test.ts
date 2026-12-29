@@ -94,13 +94,14 @@ test('Launch and a command for the primary session go to the tmux it runs in; no
   const again = run(tmux, [[4, { kind: 'term', name: 'demo', attached: 920 }]]); again.page.launchPrimary('demo'); await settle();
   assert.deepEqual(again.did, ['front 4'], 'pressed again: the same tab');
 
-  const ritual = run(tmux); await ritual.page.runInPrimary('/aios:today');
+  const ritual = run(tmux); assert.equal(await ritual.page.runInPrimary('/aios:today'), false, 'the caller is told that nothing went in');
   assert.deepEqual(ritual.did, ['start attach-line', 'session.openedTmux demo', 'front 99', 'session.typeInTmux demo /aios:today'], 'the tab opens, nothing is typed, and it says so');
 
-  const nowhere = run(out); nowhere.page.launchPrimary('demo'); await settle(); await nowhere.page.runInPrimary('/aios:today');
+  const nowhere = run(out); nowhere.page.launchPrimary('demo'); await settle(); assert.equal(await nowhere.page.runInPrimary('/aios:today'), false, 'no session started: the same answer');
   assert.deepEqual(nowhere.did, ['session.heldOutside demo 920', 'session.heldOutside demo 920'], 'no tmux: it says where it runs, as before');
   const free = run(null); free.page.launchPrimary('demo'); await settle();
   assert.deepEqual(free.did, ['start claude --name demo hello'], 'nobody has the name: it starts');
+  assert.equal(await run(null).page.runInPrimary('/aios:today'), true, 'and a command that starts it went in');
 
   const other = run(tmux);
   assert.equal(await other.page.createPane({ name: 'demo', cmd: 'claude --name demo task' }), null, 'any other start means a new session: no tab, so nothing counts as started');
@@ -126,7 +127,7 @@ test('nothing is typed into a tab opened on a tmux: Close and Stop go to the pro
   for (const which of ['runInPrimary', 'runWhere'] as const) {
     const tmux = run(920); const ran = await tmux.page[which]('/aios:today');
     assert.deepEqual(tmux.did, ['front 4', 'session.typeInTmux demo /aios:today'], which);
-    if (which === 'runWhere') assert.equal(ran, false, 'nothing ran, so nothing is marked as sent');
+    assert.equal(ran, false, 'nothing ran, so nothing is marked as sent');
     const own = run(undefined); await own.page[which]('/aios:today');
     assert.deepEqual(own.did, ['typed /aios:today', 'front 4'], `control: the App's own tab, ${which}`);
     const over = run(920, true); await over.page[which]('/aios:today');
