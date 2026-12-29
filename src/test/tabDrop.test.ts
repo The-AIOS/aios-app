@@ -43,3 +43,31 @@ test('a tab dropped on the strip comes to the front and takes the keyboard; a pi
   assert.deepEqual(run({ id: 9, zone: 'main' }, panes, { main: null }), ['front of main'], 'a tab that closed mid-drag is not activated');
   assert.deepEqual(run(null, panes, { main: 1 }), [], 'no drag state, nothing happens');
 });
+
+test("a tab dropped on a group's pill joins the group at its end; a folded group stays folded (#279)", () => {
+  const fn = /function wireTabDropChip\(c, gid, z\) \{[\s\S]*?\n\}/.exec(app);
+  assert.ok(fn, 'wireTabDropChip was not found');
+  assert.match(app, /function tgChip\(gid, z\) \{[\s\S]*?\n {2}wireTabDropChip\(c, gid, z\);[\s\S]*?\n\}/, 'every pill is wired');
+  /** Drag `dragTab` over the pill of group g and drop it: what the pill accepted, and what it did. */
+  const run = (dragTab: unknown, folded = false): { taken: boolean[]; did: unknown[] } => {
+    const on: Record<string, (ev: unknown) => void> = {}, did: unknown[] = [], taken: boolean[] = [];
+    const group: Record<number, string> = { 1: 'g', 2: 'g', 3: '', 4: 'other' };
+    const c = { addEventListener: (k: string, f: (ev: unknown) => void) => { on[k] = f; }, classList: { add: (x: string) => did.push(x), remove: () => undefined } };
+    new Function('c', 'dragTab', 'panes', 'tabOrder', 'tgOf', 'tgFoldedIn', 'clearDropHint', 'moveTab', 'keyboardToFront', 'focusAfterTabDrop', `${fn![0]}; wireTabDropChip(c, 'g', 'main');`)(
+      c, dragTab, new Map([1, 2, 3, 4].map((i) => [i, {}])), { main: [1, 3, 2, 4] }, (id: number) => group[id], () => folded, () => undefined,
+      (...a: unknown[]) => did.push(['move', ...a]), (z: string) => did.push('front of ' + z), (d: { id: number }) => did.push('to the front: ' + d.id));
+    for (const k of ['dragover', 'drop']) {
+      let ok = false;
+      // what a drop from another program could carry: it is never read
+      on[k]({ preventDefault: () => { ok = true; }, stopPropagation: () => undefined, dataTransfer: { types: ['application/x-aios-tab'], getData: () => { throw new Error('read'); } } });
+      taken.push(ok);
+    }
+    return { taken, did };
+  };
+  assert.deepEqual(run({ id: 3, zone: 'main' }), { taken: [true, true], did: ['drop-into', ['move', 'main', 3, 2, true], 'to the front: 3'] }, 'after its last tab');
+  assert.deepEqual(run({ id: 4, zone: 'main' }, true).did, ['drop-into', ['move', 'main', 4, 2, true], 'front of main'], 'from another group; bringing it to the front would unfold this one');
+  for (const [why, d] of [['nothing of this window is dragged', null], ['a pill, which moves its group', { id: null, group: 'other', zone: 'main' }], ['a tab of the group', { id: 1, zone: 'main' }],
+    ['a tab of the other strip', { id: 3, zone: 'term' }], ['a tab that closed meanwhile', { id: 9, zone: 'main' }]] as const) assert.deepEqual(run(d), { taken: [false, false], did: [] }, why);
+  assert.match(app, /'\.tab\.drop-before, \.tab\.drop-after, \.tgchip\.drop-into'/, 'the hint is cleared with the others');
+  assert.match(fs.readFileSync('renderer/theme.css', 'utf8'), /\.tgchip\.drop-into \.tgpill \{/);
+});

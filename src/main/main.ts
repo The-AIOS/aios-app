@@ -78,7 +78,7 @@ import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
 import { teamCheck, teamLaunch } from './teamPlan';
-import { liveHolder } from './liveHolder';
+import { liveHolder, namedHolder } from './liveHolder';
 import { resumedId } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
@@ -2012,13 +2012,13 @@ ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unk
 });
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
-   start a session under, or null. See core/nameHolder.ts. */
-ipcMain.handle('shell:nameHolder', (_e, cmd: unknown) => {
+   start a session under, or null. See core/nameHolder.ts. With how to get to it, like session:holder (#491). */
+ipcMain.handle('shell:nameHolder', async (_e, cmd: unknown) => {
   const name = nameStartedBy(String(cmd ?? ''));
   if (!name) return null;
   const all = aios.listRunningAgents();
   const h = heldElsewhere(name, all, aios.inAppSessionIds(all));
-  return h ? { name, pid: h.pid } : null;
+  return h ? { ...(await namedHolder(h)), name } : null;
 });
 /* #199: a protected session, new or reopened (main/protectedSession). Reopen: null = nothing to protect, run it as it is. */
 ipcMain.handle('protected:open', () => protectedSession.openProtected(app.getPath('userData')));

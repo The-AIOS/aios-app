@@ -361,13 +361,14 @@ export function primaryName(): string {
 
 export interface Agent { name: string; description: string; group: string; icon?: string; keywords?: string; filePath: string; }
 
-function discoverAgentsUncached(): Agent[] {
+/** Every agent, and the files under agents/ left out only because they have no `agent` tag (#488). */
+function scanAgents(): { agents: Agent[]; untagged: string[] } {
   const root = frameworkRoot();
-  if (!root) return [];
+  if (!root) return { agents: [], untagged: [] };
   const base = path.join(root, 'agents');
   let rels: string[] = [];
-  try { rels = fs.readdirSync(base, { recursive: true }) as string[]; } catch { return []; }
-  const out: Agent[] = [];
+  try { rels = fs.readdirSync(base, { recursive: true }) as string[]; } catch { return { agents: [], untagged: [] }; }
+  const out: Agent[] = [], untagged: string[] = [];
   for (const rel of rels) {
     const b = path.basename(rel);
     if (!b.endsWith('.md') || b === '_index.md' || b.startsWith('_')) continue;
@@ -375,13 +376,14 @@ function discoverAgentsUncached(): Agent[] {
     try { if (!fs.statSync(filePath).isFile()) continue; } catch { continue; }
     let fm;
     try { fm = parseFrontmatter(fs.readFileSync(filePath, 'utf8')); } catch { continue; }
-    if (!fm.tags.map((t) => t.toLowerCase()).includes('agent')) continue;
+    if (!fm.tags.map((t) => t.toLowerCase()).includes('agent')) { if (b.toLowerCase() !== 'readme.md') untagged.push(filePath); continue; }
     const dirName = path.basename(path.dirname(rel)) || 'agents';
     out.push({ name: fm.name || b.replace(/\.md$/, ''), description: fm.description ?? '', group: dirName, icon: fm.icon, keywords: fm.keywords, filePath });
   }
-  return out.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+  return { agents: out.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name)), untagged: untagged.sort() };
 }
-export const discoverAgents = ttlMemo(discoverAgentsUncached, 5000);
+const agentScan = ttlMemo(scanAgents, 5000);
+export const discoverAgents = (): Agent[] => agentScan().agents;
 
 /**
  * The agent a hat line names (#109), by the framework's own rule: a file agents/**\/<name>.md exists (README and _-prefixed
@@ -4550,7 +4552,12 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
 
 export interface DesignerEntry { name: string; description: string; group: string; path: string; custom: boolean; }
 /** `found`: there is an AIOS folder. An empty list without it means something else than an empty list with it (#422). */
-export interface DesignerCatalog { found: boolean; list: DesignerEntry[]; }
+export interface DesignerCatalog {
+  found: boolean;
+  list: DesignerEntry[];
+  /** The operator's own agent files that are not in `list` because they have no `agent` tag, as paths inside agents/custom (#488). */
+  untagged?: string[];
+}
 
 /**
  * Read one of the operator's own units back into the Designer's fields, so "update mine"
@@ -4594,14 +4601,16 @@ export function designerRead(relPath: string): { description: string; body: stri
 export function designerCatalog(kind: string): DesignerCatalog {
   const root = frameworkRoot();
   if (!root || !fs.existsSync(path.join(root, 'CLAUDE.md'))) return { found: false, list: [] };   // readiness()'s marker, read fresh
-  return { found: true, list: designerEntries(root, kind) };
+  if (kind !== 'agent') return { found: true, list: designerEntries(root, kind) };
+  /* Both lists from one reading made now, not from the 5-second memory: the operator adds the tag and looks again (#488). */
+  const { agents, untagged } = scanAgents(), mine = 'agents/custom/';
+  const left = untagged.map((f) => catalogPlace(root, f, path.sep).path).filter((p) => p.startsWith(mine)).map((p) => p.slice(mine.length));
+  const list = agents.map((a) => ({ name: a.name, description: a.description, group: a.group, ...catalogPlace(root, a.filePath, path.sep) }));
+  return { found: true, list, ...(left.length ? { untagged: left } : {}) };
 }
 
 function designerEntries(root: string, kind: string): DesignerEntry[] {
   const place = (abs: string) => catalogPlace(root, abs, path.sep);
-  if (kind === 'agent') {
-    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, ...place(a.filePath) }));
-  }
   if (kind === 'skill') {
     return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, ...place(s.filePath) }));
   }

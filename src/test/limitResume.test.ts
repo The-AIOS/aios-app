@@ -37,7 +37,7 @@ const TABLE: [string, object[], boolean][] = [
   ['a-subagents-answer', [said({ isSidechain: true })], true],
 ];
 
-type Aios = { account: string; switches: string[]; step: (n?: number) => Promise<void>; add: (id: string, ...recs: unknown[]) => void; sent: () => string[]; end: () => void };
+type Aios = { account: string; switches: string[]; told: string[]; step: (n?: number) => Promise<void>; add: (id: string, ...recs: unknown[]) => void; sent: () => string[]; end: () => void };
 /** The App's own loop, started fresh over throwaway transcripts and a throwaway inbox; the sessions, the accounts and the clock are stand-ins. */
 function app(ids: string[], rule: { rows: object[]; enabled: boolean; pausedUntil: null } = { rows: [], enabled: false, pausedUntil: null }, asked: () => void = () => undefined): Aios {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-resume-')), inbox = path.join(dir, 'inbox'), file = (id: string) => path.join(dir, `${id}.jsonl`);
@@ -49,14 +49,14 @@ function app(ids: string[], rule: { rows: object[]; enabled: boolean; pausedUnti
   const real = Date.now;
   let now = real();
   const w: Aios = {
-    account: 'a@example.com', switches: [],
+    account: 'a@example.com', switches: [], told: [],
     add: (id, ...recs) => fs.appendFileSync(file(id), recs.map((r) => JSON.stringify(r) + '\n').join('')),
     step: async (n = 1) => { for (let i = 0; i < n; i++) { now += 15_000; await tick(); } },
     sent: () => fs.readdirSync(inbox).map((f) => JSON.parse(fs.readFileSync(path.join(inbox, f), 'utf8')) as { name: string; prompt: string }).map((s) => `${s.name}: ${s.prompt}`).sort(),
     end: () => { Date.now = real; fs.rmSync(dir, { recursive: true, force: true }); },
   };
   stub('aios', {
-    listRunningAgents: () => ids.map((id) => ({ sessionId: id, name: id })), inAppSessionIds: () => new Set(ids), claudeConfig: () => ({ account: w.account }), claudeConfigDir: () => dir,
+    listRunningAgents: () => ids.map((id) => ({ sessionId: id, name: id.startsWith('nameless') ? '(unnamed)' : id })), inAppSessionIds: () => new Set(ids), claudeConfig: () => ({ account: w.account }), claudeConfigDir: () => dir,
     anthropicAccounts: async () => { asked(); return []; }, rotationRuleNow: () => rule,
     swapAccount: async (to: string) => {
       if (!rule.enabled) throw new Error('rotation is off: nothing may switch');
@@ -69,7 +69,10 @@ function app(ids: string[], rule: { rows: object[]; enabled: boolean; pausedUnti
   stub('transcriptSince', { transcriptPath: file });
   delete require.cache[require.resolve(path.join(MAIN, 'limitRotate'))];
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { tick } = require(path.join(MAIN, 'limitRotate')) as { tick: () => Promise<void> };
+  const { tick, start } = require(path.join(MAIN, 'limitRotate')) as { tick: () => Promise<void>; start: (say: (text: string) => void) => void };
+  const every = globalThis.setInterval;
+  globalThis.setInterval = (() => ({ unref: () => undefined })) as unknown as typeof setInterval;   // the looks are taken by step(), not by a clock
+  try { start((text) => { w.told.push(text); }); } finally { globalThis.setInterval = every; }
   Date.now = () => now;
   for (const id of ids) w.add(id, prompt);
   return w;
@@ -119,4 +122,24 @@ test('a stop while the account cannot be read is taken up once it can (#466)', a
     w.account = 'a@example.com'; await w.step(3);
     assert.deepEqual([w.switches, w.sent()], [['b@example.com'], ['one: continue']]);
   } finally { w.end(); }
+});
+
+test('the notice counts who was told to continue: several, one, or none (#465)', async () => {
+  for (const [ids, says] of [
+    [['one', 'two'], 'The account changed; resumed 2 sessions that had stopped on the usage limit.'],
+    [['one', 'nameless'], 'The account changed; resumed 1 session that had stopped on the usage limit.'],
+    [['nameless'], 'The account changed, but no session was resumed. Type “continue” in each one that stopped on the usage limit.'],
+  ] as [string[], string][]) {
+    const w = app(ids);
+    try {
+      await w.step(); for (const id of ids) w.add(id, LIMIT);
+      await w.step(); w.account = 'b@example.com'; await w.step(3);
+      assert.deepEqual(w.told, [says]);
+    } finally { w.end(); }
+  }
+  const rows = ['a', 'b'].map((k) => ({ email: `${k}@example.com`, state: k === 'a' ? 'active' : 'available', rotation: true }));
+  for (const [id, says] of [['one', 'limit; resumed 1 session.'], ['nameless', 'limit, but no session was resumed. Type “continue” in each one that stopped.']]) {
+    const w = app([id], { rows, enabled: true, pausedUntil: null });
+    try { await w.step(); w.add(id, LIMIT); await w.step(4); assert.deepEqual(w.told, [`Switched to the next account after a session hit its 5-hour ${says}`]); } finally { w.end(); }
+  }
 });

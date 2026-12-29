@@ -72,6 +72,46 @@ test('every place that reopens a session goes through that gate', () => {
   assert.match(fn(/function sessionsSnapshot\(\) \{[\s\S]*?\n\}/), /!p\.isSession && !p\.attached\)/, 'a tmux tab is not saved as an empty terminal');
 });
 
+/* aios-app#491: the primary session, found by its name, runs outside the App. */
+test('Launch and a command for the primary session go to the tmux it runs in; nothing is started under its name', async () => {
+  const run = (held: Holder | null, open: Array<[number, Record<string, unknown>]> = []) => {
+    const panes = new Map(open), did: string[] = [];
+    const create = fn(/async function createPane\(\{[\s\S]*?\n\}/), named = create.indexOf('  /* Issue 95: never start');
+    /* createPane's two looks at who runs already, the real ones; the protected reopen between them and the terminal after them are left out. */
+    const gate = create.slice(0, create.indexOf('  /* #199: a session that started protected')) + create.slice(named, create.indexOf("  const el = document.createElement('div');")) + "\n  did.push('start ' + cmd); panes.set(99, { kind: 'term', name }); return 99;\n}";
+    const page = new Function('panes', 'did', 'window', 't', `const ensureRunnable = async () => true, ensurePersonalized = async () => true, persistSessions = () => {}, untypable = () => false, pulseTab = () => {}, markActivity = () => {};
+      const setActive = (id) => did.push('front ' + id), toast = (m) => did.push(m), submitToPty = (id, x) => did.push('typed ' + x), CLAUDE = 'claude', shq = (x) => x, RITUAL_BOOTSTRAP = 'hello';
+      ${[/const byName = \(name, id\) => \{[\s\S]*?\n\};/, /const inTmux = .*\n/, /function tellTmux\([\s\S]*?\n\}/, /async function goToHolder\([\s\S]*?\n\}/, /function launchPrimary\([\s\S]*?\n\}/, /async function runInPrimary\([\s\S]*?\n\}/].map(fn).join('\n')}\n${gate}
+      return { launchPrimary, runInPrimary, createPane };`)(panes, did, { glassShell: { shellConfig: async () => ({ primary: 'demo' }), sessionHolder: async () => null, nameHolder: async (cmd: string) => (/--name demo/.test(cmd) ? held : null) } },
+      (k: string, v: { name: string; pid?: string; cmd?: string }) => [k, v.name, v.pid, v.cmd].filter(Boolean).join(' ')) as { launchPrimary(n: string): void; runInPrimary(s: string): Promise<unknown>; createPane(o: object): Promise<number | null> };
+    return { page, did, panes };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  const out: Holder = { name: 'demo', pid: 920, inApp: false }, tmux = { ...out, attach: 'attach-line' };
+
+  const launch = run(tmux); launch.page.launchPrimary('demo'); await settle();
+  assert.deepEqual([launch.did, launch.panes.get(99)?.attached], [['start attach-line', 'session.openedTmux demo'], 920]);
+  const again = run(tmux, [[4, { kind: 'term', name: 'demo', attached: 920 }]]); again.page.launchPrimary('demo'); await settle();
+  assert.deepEqual(again.did, ['front 4'], 'pressed again: the same tab');
+
+  const ritual = run(tmux); await ritual.page.runInPrimary('/aios:today');
+  assert.deepEqual(ritual.did, ['start attach-line', 'session.openedTmux demo', 'front 99', 'session.typeInTmux demo /aios:today'], 'the tab opens, nothing is typed, and it says so');
+
+  const nowhere = run(out); nowhere.page.launchPrimary('demo'); await settle(); await nowhere.page.runInPrimary('/aios:today');
+  assert.deepEqual(nowhere.did, ['session.heldOutside demo 920', 'session.heldOutside demo 920'], 'no tmux: it says where it runs, as before');
+  const free = run(null); free.page.launchPrimary('demo'); await settle();
+  assert.deepEqual(free.did, ['start claude --name demo hello'], 'nobody has the name: it starts');
+
+  const other = run(tmux);
+  assert.equal(await other.page.createPane({ name: 'demo', cmd: 'claude --name demo task' }), null, 'any other start means a new session: no tab, so nothing counts as started');
+  assert.deepEqual(other.did, ['session.heldOutside demo 920']);
+});
+
+test('who has a name is answered with the way to it, only for that very process', () => {
+  assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /const h = heldElsewhere\(name, all, aios\.inAppSessionIds\(all\)\);\r?\n\s+return h \? \{ \.\.\.\(await namedHolder\(h\)\), name \} : null;/);
+  assert.match(fs.readFileSync('src/main/liveHolder.ts', 'utf8'), /const attach = h\?\.pid === held\.pid \? h\.attach : undefined;/);
+});
+
 /* A tab opened on a tmux shows whatever window the operator switches it to, so nothing meant for the session is typed there. */
 test('nothing is typed into a tab opened on a tmux: Close and Stop go to the process, a command is left to the operator', async () => {
   const run = (attached: number | undefined, exited = false) => {
