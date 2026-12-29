@@ -38,6 +38,24 @@ test('INVARIANT: the secret scan runs trufflehog pinned by commit, with the rele
   assert.ok(seen >= 1, 'the secret scan uses trufflehog');
 });
 
+test('the two Mac jobs run on a pull request that is ready, on a release\'s, and by hand; every other job also runs on a draft', () => {
+  const ci = fs.readFileSync(path.join(DIR, 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(ci, /\n {2}pull_request:\n(?: {4}#.*\n)* {4}types: \[opened, synchronize, reopened, ready_for_review\]\n/, 'marking a draft ready starts a run');
+  const jobs = [...ci.slice(ci.indexOf('\njobs:\n')).matchAll(/^ {2}([a-z-]+):\n([\s\S]*?)(?=^ {2}[a-z-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1], os: /^ {4}runs-on: (\S+)/m.exec(m[2])![1], when: /^ {4}if: (.+)$/m.exec(m[2])?.[1] ?? 'true' }));
+  assert.deepEqual(jobs.filter((j) => /macos/.test(j.os)).map((j) => j.name), ['smoke', 'mac-intel']);
+  assert.ok(jobs.length >= 7);
+  for (const j of jobs) {
+    const runs = (event_name: string, draft?: boolean, head_ref = '') =>
+      new Function('github', 'startsWith', `return !!(${j.when})`)({ event_name, head_ref, event: { pull_request: { draft } } }, (s: string, p: string) => s.startsWith(p)) as boolean;
+    const mac = /macos/.test(j.os);
+    assert.equal(runs('pull_request', true, 'feat/x'), !mac, `${j.name}, on a draft`);
+    assert.equal(runs('pull_request', false, 'feat/x'), true, `${j.name}, on one that is ready`);
+    assert.equal(runs('pull_request', true, 'release/0.23.0'), true, `${j.name}, on a release's draft`);
+    assert.equal(runs('workflow_dispatch'), true, `${j.name}, by hand`);
+    if (mac) assert.equal(runs('push'), false, `${j.name}, on a push to main`);
+  }
+});
+
 test('INVARIANT: CI stops an older run only for the same pull request, and never on main, by hand or for a release branch', () => {
   const ci = fs.readFileSync(path.join(DIR, 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
   const m = /^concurrency:\n {2}group: ci-\$\{\{ (.+) \}\}\n {2}cancel-in-progress: true\n/m.exec(ci);
