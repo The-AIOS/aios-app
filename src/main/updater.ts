@@ -147,7 +147,7 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
      PowerShell, then PowerShell 7, and REFUSED when neither gives a verdict, where electron-updater would install it
      with only its checksum checked. The refusal turns the pill into the release page's download (the 'error' below). */
   const fetching = { version: '' };   // the version being downloaded, for that offer
-  if (installSignatureCheck(autoUpdater, process.platform, (names, file) => verifyUpdateSignature(names, file, { run: nodeRun, env: process.env, log: ulog }))) {
+  if (installSignatureCheck(autoUpdater, process.platform, (names, file) => verifyUpdateSignature(names, file, { run: nodeRun, env: process.env, running: app.getVersion(), log: ulog }))) {
     ulog('info', "updates: the App checks each installer's signature itself (Windows PowerShell, then PowerShell 7; refused when neither answers)");
   }
 

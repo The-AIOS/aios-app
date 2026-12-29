@@ -168,8 +168,8 @@ listed digest). Record the pin with the hand check.
 
 **Rehearse an update on Windows** (#437), while the release is still a draft: **Actions → Rehearse an update (Windows) →
 Run workflow** from `main`, with the tag and the number of its *Release (Windows)* run. On a new GitHub computer it
-installs that run's signed installer, offers it the same file as the next version, and looks at what Windows has
-afterwards. It needs no approval, because it signs and publishes nothing. The release run keeps its installer for 7
+installs that run's signed installer, offers it four files it must refuse, then the same file as the next version, and
+looks at what Windows has afterwards. It needs no approval, because it signs and publishes nothing. The release run keeps its installer for 7
 days, so run it within that time. Compare the `sha256` it prints with `AIOS-x64.exe` on the draft.
 
 If it doesn't end with `PASS`, don't publish yet: find out why first. The maintainer decides what it means for the
