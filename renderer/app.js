@@ -13753,6 +13753,9 @@ function chatSkinUpsert(cs, item, animate, before) {
   } else if (item.error) {
     if (rec.text !== text) { chatSkinPaintApiError(rec, text, cs); rec.text = text; }
     rec.node.hidden = !text.trim();
+  } else if (item.note) {   // #489: what Claude noted while it worked; words like a reply's, with no name and no copy button
+    if (rec.text !== text) { rec.node.classList.add('aside', 'chat-md'); chatRender(rec.body, text); rec.text = text; chatLinkPaths(rec.body, cs); }
+    rec.node.hidden = !text.trim();
   } else {
     rec.body.textContent = text.replace(/^\[(Request interrupted by user[^\]]*)\]$/, '$1');   // Claude Code's marker without its brackets (0.14.0 round)
     rec.node.hidden = !text.trim();

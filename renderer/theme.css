@@ -2294,6 +2294,10 @@ body.light .zsplit .pane.termcard.panefocus { border-color: var(--accent); box-s
 /* A system note inside the conversation (an interruption, an API error, a local command's output): a small centred pill. */
 .chat-note { align-self: center; margin: var(--cs-m) 0; padding: 3px 12px; max-width: 100%; border-radius: 999px; background: var(--chat-out-bg); border: 1px solid var(--chat-claude-line);
              color: var(--subtle); font-size: .82em; text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A note Claude wrote while it worked (#489): a line of the column, quieter than a reply, with no frame. */
+.chat-note.aside { align-self: flex-start; padding: 0; border: 0; border-radius: 0; background: none; font-size: .9em; text-align: left; white-space: normal; }
+.chat-note.aside > :first-child { margin-top: 0; }
+.chat-note.aside > :last-child { margin-bottom: 0; }
 /* An API error (0.15.1): a card in the column, left-aligned, never the pill. Red for a failure, amber for a safeguards refusal. */
 .chat-note.err { --ce: var(--st-error); --ce-ink: var(--st-error-ink); align-self: stretch; text-align: left; white-space: normal; border-radius: 12px; padding: 10px 14px 11px;
                  font-size: .9em; color: var(--ink); background: color-mix(in srgb, var(--ce) 7%, var(--chat-out-bg)); border-color: color-mix(in srgb, var(--ce) 38%, transparent); }
