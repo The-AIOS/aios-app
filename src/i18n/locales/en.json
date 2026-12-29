@@ -1022,7 +1022,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Lives at {path}",
   "designer.noneOfYours": "You don't have a custom {kind} yet — create one first.",
-  "designer.untagged": "Not listed: {files}. An agent's file needs “agent” in its tags, between the --- lines at the top.",
+  "designer.untagged": "Not listed: {files}. An agent's file needs the “agent” tag between the two --- lines at its top, for example tags: [agent].",
   "designer.noFolder": "The AIOS folder wasn't found, so there is nothing to list. Choose it in Settings → Vault.",
   "designer.updatingNote": "Updating {path} — only this file will be edited.",
   "designer.createWithBuilder": "Create this {kind} with AIOS Builder",
