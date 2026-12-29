@@ -95,13 +95,14 @@ test('Launch and a command for the primary session go to the tmux it runs in; no
   const again = run(tmux, [[4, { kind: 'term', name: 'demo', attached: 920 }]]); again.page.launchPrimary('demo'); await settle();
   assert.deepEqual(again.did, ['front 4'], 'pressed again: the same tab');
 
-  const ritual = run(tmux); await ritual.page.runInPrimary('/aios:today');
+  const ritual = run(tmux); assert.equal(await ritual.page.runInPrimary('/aios:today'), false, 'the caller is told that nothing went in');
   assert.deepEqual(ritual.did, ['start attach-line', 'session.openedTmux demo', 'front 99', 'session.typeInTmux demo /aios:today'], 'the tab opens, nothing is typed, and it says so');
 
-  const nowhere = run(out); nowhere.page.launchPrimary('demo'); await settle(); await nowhere.page.runInPrimary('/aios:today');
+  const nowhere = run(out); nowhere.page.launchPrimary('demo'); await settle(); assert.equal(await nowhere.page.runInPrimary('/aios:today'), false, 'no session started: the same answer');
   assert.deepEqual(nowhere.did, ['session.heldOutside demo 920', 'session.heldOutside demo 920'], 'no tmux: it says where it runs, as before');
   const free = run(null); free.page.launchPrimary('demo'); await settle();
   assert.deepEqual(free.did, ['start claude --name demo hello'], 'nobody has the name: it starts');
+  assert.equal(await run(null).page.runInPrimary('/aios:today'), true, 'and a command that starts it went in');
 
   const other = run(tmux);
   assert.equal(await other.page.createPane({ name: 'demo', cmd: 'claude --name demo task' }), null, 'any other start means a new session: no tab, so nothing counts as started');
@@ -120,14 +121,14 @@ test('nothing is typed into a tab opened on a tmux: Close and Stop go to the pro
     const panes = new Map([[4, pane]]);
     const page = new Function('panes', 'did', 'window', 't', `const setActive = (id) => did.push('front ' + id), toast = (m) => did.push(m), submitToPty = (id, x) => did.push('typed ' + x), untypable = () => false;
       const createPane = (o) => did.push('start ' + o.cmd), CLAUDE = 'claude', shq = (x) => x, pulse = { lastRunning: { running: [{ name: 'demo' }] } }, listModal = async () => 'demo', statusInfo = () => ({ label: '' });
-      ${fn(/const byName = \(name, id\) => \{[\s\S]*?\n\};/)}\n${fn(/const inTmux = .*\n/)}\n${fn(/function tellTmux\([\s\S]*?\n\}/)}\n${fn(/async function runInPrimary\([\s\S]*?\n\}/)}\n${fn(/async function runWhere\([\s\S]*?\n\}/)}
+      ${fn(/const byName = \(name, id\) => \{[\s\S]*?\n\};/)}\n${fn(/const inTmux = .*\n/)}\n${fn(/function tellTmux\([\s\S]*?\n\}/)}\nconst heldByDraft = () => false;\n${fn(/async function runInPrimary\([\s\S]*?\n\}/)}\n${fn(/async function runWhere\([\s\S]*?\n\}/)}
       return { runInPrimary, runWhere };`)(panes, did, { glassShell: { shellConfig: async () => ({ primary: 'demo', terminalMode: 'ask' }) } }, (k: string, v?: { name: string; cmd: string }) => (v ? `${k} ${v.name} ${v.cmd}` : k)) as { runInPrimary(s: string): Promise<void>; runWhere(s: string): Promise<boolean> };
     return { did, page };
   };
   for (const which of ['runInPrimary', 'runWhere'] as const) {
     const tmux = run(920); const ran = await tmux.page[which]('/aios:today');
     assert.deepEqual(tmux.did, ['front 4', 'session.typeInTmux demo /aios:today'], which);
-    if (which === 'runWhere') assert.equal(ran, false, 'nothing ran, so nothing is marked as sent');
+    assert.equal(ran, false, 'nothing ran, so nothing is marked as sent');
     const own = run(undefined); await own.page[which]('/aios:today');
     assert.deepEqual(own.did, ['typed /aios:today', 'front 4'], `control: the App's own tab, ${which}`);
     const over = run(920, true); await over.page[which]('/aios:today');
@@ -146,7 +147,7 @@ test('Rename types nothing into a tab opened on a tmux, and a title that tmux pa
   assert.ok(from > 0);
   const rename = async (attached?: number) => {
     const did: string[] = [], pane = { kind: 'term', name: 'demo', isSession: true, exited: false, attached };
-    await new Function('pane', 'did', `const pick = 'rename', id = 4, t = (k) => k, inputModal = async () => 'new', submitToPty = (_i, x) => did.push('typed ' + x), toast = (m) => did.push(m), renamePane = (_i, n) => did.push('label ' + n);
+    await new Function('pane', 'did', `const pick = 'rename', id = 4, t = (k) => k, inputModal = async () => 'new', submitToPty = (_i, x) => did.push('typed ' + x), toast = (m) => did.push(m), renamePane = (_i, n) => did.push('label ' + n), heldByDraft = () => false;
       return (async () => { ${body} })();`)(pane, did);
     return did;
   };

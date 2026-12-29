@@ -27,19 +27,19 @@ class N {
   querySelector() { return new N(); } focus() { this.focused = true; }
 }
 type Unit = { name: string; description: string; path: string; custom: boolean };
-async function page(catalog: () => { found: boolean; list: Unit[] }) {
+async function page(catalog: () => { found: boolean; list: Unit[]; untagged?: string[] }) {
   assert.ok(src, 'openDesignerTab moved?');
   const all: N[] = []; const roots: Array<() => void> = []; const went: string[] = [];
   const el = (_t: string, cls = '', text = ''): N => { const n = new N(); n.className = cls; n.textContent = text; all.push(n); return n; };
   const t = (k: string, v?: Record<string, string>): string => k + (v ? ' ' + Object.values(v).join() : '');
-  new Function('el', 't', 'document', 'window', 'openToolTab', 'fieldRow', 'openVaultSetting', 'listModal', 'toast', `${src} openDesignerTab();`)(
+  new Function('el', 't', 'document', 'window', 'openToolTab', 'fieldRow', 'openVaultSetting', 'listModal', 'toast', `const UNTAGGED_SHOWN = 5; ${src} openDesignerTab();`)(
     el, t, { createElement: () => el('x') }, { glassShell: { designerCatalog: async () => catalog() }, addEventListener: (_e: string, f: () => void) => roots.push(f), removeEventListener: () => { /* stub */ } },
     (_k: string, _n: string, build: (b: N) => void) => build(new N()), () => new N(), () => { went.push('vault'); }, async () => { went.push('picker'); return null; }, (m: string) => { went.push('toast ' + m); });
   const settle = () => new Promise((r) => setTimeout(r, 5));
   const by = (cls: string): N => { const n = all.find((x) => x.className === cls); assert.ok(n, cls); return n; };
   const click = async (n: N) => { await n.on.click(); await settle(); };
   const mode = (m: string) => { const n = all.find((x) => x.dataset.mode === m); assert.ok(n); return n; };
-  return { none: by('dznone'), pick: by('vbtn dzpick'), hint: by('dzgohint'), home: by('dzhome'), went, click, mode, roots, settle };
+  return { untagged: by('dzabout dzuntagged'), none: by('dznone'), pick: by('vbtn dzpick'), hint: by('dzgohint'), home: by('dzhome'), went, click, mode, roots, settle };
 }
 const MINE: Unit = { name: 'mine', description: '', path: 'agents/custom/mine.md', custom: true };
 const BUNDLED: Unit = { name: 'scout', description: '', path: 'agents/aios/sales/scout.md', custom: false };
@@ -76,4 +76,31 @@ test('with a custom unit the list opens as before', async () => {
   assert.deepEqual([p.none.style.display, p.pick.style.display], ['none', '']);
   await p.click(p.pick);
   assert.deepEqual(p.went, ['picker']);
+});
+
+/* aios-app#488: an agent file with no `agent` tag. */
+test('an agent file left out of the list is named, with what it lacks, whether or not there are others', async () => {
+  let now: { found: boolean; list: Unit[]; untagged?: string[] } = { found: true, list: [BUNDLED], untagged: ['taster.md'] };
+  const p = await page(() => now);
+  assert.equal(p.untagged.style.display, 'none', 'creating: nothing to say');
+  await p.click(p.mode('update'));
+  const [why, go] = p.none.children;
+  assert.deepEqual([p.untagged.style.display, p.untagged.textContent], ['', 'designer.untagged taster.md']);
+  assert.deepEqual([why.style.display, p.none.style.display, go.textContent.split(' ')[0]], ['none', '', 'designer.create'], 'it does not also say there is none; creating one is still offered');
+
+  now = { found: true, list: [BUNDLED, MINE], untagged: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md', 'f.md', 'g.md'] };
+  await p.click(p.mode('update'));
+  assert.deepEqual([p.untagged.style.display, p.pick.style.display, p.none.style.display], ['', '', 'none'], 'beside the button that opens the list');
+  assert.equal(p.untagged.textContent, 'designer.untagged a.md, b.md, c.md, d.md, e.md (+2)');
+
+  now = { found: true, list: [BUNDLED] };   // the file is gone: the words of before
+  await p.click(p.mode('update'));
+  assert.deepEqual([p.untagged.style.display, why.style.display, why.textContent.split(' ')[0]], ['none', '', 'designer.noneOfYours']);
+});
+
+test('the words name the files and the tag in every language', () => {
+  for (const loc of ['en', 'es', 'pt-br', 'fr', 'el']) {
+    const w = JSON.parse(fs.readFileSync(`src/i18n/locales/${loc}.json`, 'utf8'))['designer.untagged'];
+    assert.match(w, /\{files\}.*agent.*---.*tags: \[agent\]\.$/, loc);
+  }
 });

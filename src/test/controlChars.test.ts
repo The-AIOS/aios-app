@@ -78,7 +78,7 @@ test('nothing the App types into a pane carries a control character (pty:run, ru
   assert.ok(m);
   assert.equal(m![1], String(CONTROL_CHAR), 'the renderer uses the same rule as core/busPayload');
   assert.match(app, /async function runWhere\(slash, name\) \{\n  if \(untypable\(slash, name\)\) return false;/);
-  assert.match(app, /async function runInPrimary\(slash\) \{[\s\S]{0,160}const primary = cfg\.primary \|\| 'aios';\n  if \(untypable\(slash, primary\)\) return;/);
+  assert.match(app, /async function runInPrimary\(slash\) \{[\s\S]{0,160}const primary = cfg\.primary \|\| 'aios';\n  if \(untypable\(slash, primary\)\) return false;/);
   assert.match(app, /cmd: CLAUDE \+ ' plugin update ' \+ shq\(p\.id\) \}/, 'a plugin id from a third-party marketplace is quoted');
   for (const l of ['en', 'es', 'pt-br', 'el', 'fr']) {
     assert.ok(JSON.parse(fs.readFileSync(`src/i18n/locales/${l}.json`, 'utf8'))['run.refusedControl'], l);
