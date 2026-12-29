@@ -17,21 +17,16 @@ import * as aios from './aios';
 import { inboxDir } from './commandBus';
 import { transcriptPath } from './transcriptSince';
 import { t } from '../i18n';
-import { RESUME_LINE, lastSwapAt, limitDecision, limitHitOf, scanAppended, toResume, type LimitHit, type Stopped } from '@the-aios/surface-core/limitRotate';
+import { RESUME_LINE, afterAppended, lastSwapAt, limitDecision, seeAccount, toResume, type AccountSeen, type LimitHit, type Stopped } from '@the-aios/surface-core/limitRotate';
 
 const TICK_MS = 15_000;
 /** A stop the rule kept (cooldown, pause, no account yet) is asked again this often while the session stays stopped. */
 const ASK_AGAIN_MS = 5 * 60_000;
 const MAX_READ = 8 * 1024 * 1024;
-/** A stop read earlier, put in front of what the session appends: the shared scan calls a prompt "moved on" only after a limit. */
-const A_STOP = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: { content: "You've hit your 5-hour limit" } });
-/** User records that start no turn: a local command (/login, /usage), its output, and Esc. The session is still stopped after them. */
-const NO_TURN = /^\s*(<command-name>|<local-command-|\[Request interrupted)/;
 
 const offsets = new Map<string, number>();
 const stopped = new Map<string, Stopped & { name: string; askedAt: number; told: boolean }>();
-let lastAccount = '';
-let changedAt = 0;
+let account: AccountSeen = { last: '', changedAt: 0 };
 let appSwitchedAt = 0;
 let deciding = false;
 let notify: (text: string) => void = () => undefined;
@@ -55,22 +50,6 @@ function appended(id: string): string {
     const text = buf.toString('utf8');
     return size - from > MAX_READ ? text.slice(text.indexOf('\n') + 1) : text;   // a cut first line is not a record
   } catch { return ''; }
-}
-
-/** Where a session stands after what it appended: stopped on a limit in it, moved on (a prompt, or an answer, came after its
- *  limit), or null for no change. `was`: it had stopped before. The rule is the shared scan's; what it does not know is above. */
-export function afterAppended(text: string, was: boolean): LimitHit | 'movedOn' | null {
-  let limit = false, answered = false;
-  const kept = text.split('\n').filter((line) => {
-    let r: { type?: string; isSidechain?: boolean; isApiErrorMessage?: boolean; message?: { model?: string; content?: unknown } } | null;
-    try { r = JSON.parse(line); } catch { return false; }
-    if (limitHitOf(r)) { limit = true; answered = false; } else if (r?.type === 'assistant' && !r.isApiErrorMessage && !r.isSidechain && r.message?.model !== '<synthetic>') answered = true;
-    const c = r?.message?.content, said = Array.isArray(c) ? (c.find((p) => p?.type === 'text') as { text?: unknown } | undefined)?.text : c;
-    return !(r?.type === 'user' && typeof said === 'string' && NO_TURN.test(said));
-  });
-  if (!limit && !was) return null;
-  const s = scanAppended([...(was ? [A_STOP] : []), ...kept].join('\n'));
-  return answered || s.movedOn ? 'movedOn' : limit ? s.stopped : null;
 }
 
 const kindWord = (h: LimitHit) => t(h.kind === 'weekly' ? 'limit.kindWeekly' : 'limit.kindFiveHour');
@@ -119,29 +98,26 @@ export async function tick(): Promise<void> {
   const ids = aios.inAppSessionIds(all);
   const names = new Map(all.map((a) => [a.sessionId, a.name]));
   const current = aios.claudeConfig().account || '';
-  /* No account to be read just now: leave everything for the next look, or a stop read here would belong to none. */
-  if (!current) return;
-  /* Sessions stop seconds apart. A stop first read together with a new account happened before the change, so it counts under
-     the old one and is told to continue. If it did come after, that `continue` meets the limit again and is then read right. */
-  const under = lastAccount || current;
-  if (current !== lastAccount) { if (lastAccount) changedAt = now; lastAccount = current; }
+  const look = seeAccount(account, current, now);
+  if (!look) return;   // no account to be read just now: everything is left for the next look
+  account = look.seen;
   for (const id of ids) {
     const text = appended(id);
     if (!text) continue;
     const s = afterAppended(text, stopped.has(id));
     if (s === 'movedOn') stopped.delete(id);
-    else if (s) stopped.set(id, { hit: s, account: under, at: now, name: names.get(id) || '', askedAt: 0, told: false });
+    else if (s) stopped.set(id, { hit: s, account: look.stopsUnder, at: now, name: names.get(id) || '', askedAt: 0, told: false });
   }
   for (const id of [...stopped.keys()]) if (!ids.has(id)) stopped.delete(id);   // the session ended
   for (const id of [...offsets.keys()]) if (!ids.has(id)) offsets.delete(id);
 
   /* Resume what stopped, once the account has changed (by the App or by the watcher) and settled. */
-  const ready = toResume(stopped, current, changedAt, now);
+  const ready = toResume(stopped, current, account.changedAt, now);
   if (ready.length) {
     let n = 0;
     const first = stopped.get(ready[0]);
     for (const id of ready) { const s = stopped.get(id); if (s && sendResume(s.name)) n++; stopped.delete(id); }
-    const byApp = appSwitchedAt > 0 && changedAt >= appSwitchedAt - 1000;
+    const byApp = appSwitchedAt > 0 && account.changedAt >= appSwitchedAt - 1000;
     if (first) notify(resumedText(byApp, first.hit, n));
     appSwitchedAt = 0;
   }
