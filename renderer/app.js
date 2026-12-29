@@ -17531,6 +17531,7 @@ function fieldRow(parent, label, hint, control) {
   return f;
 }
 
+const UNTAGGED_SHOWN = 5;
 function openDesignerTab() {
   openToolTab('::designer', t('designer.title'), (body) => {
     const wrap = el('div', 'tool');
@@ -17591,6 +17592,8 @@ function openDesignerTab() {
       st.mode = 'create'; st.targetPath = ''; paintAll(); nameIn.focus();
     });
     none.append(noneWhy, noneDo);
+    /* Agent files of the operator's that aren't in the list, by name, and what they lack (#488). Said with a list or without one. */
+    const untagged = el('div', 'dzabout dzuntagged');
     let mineSeq = 0;
     async function loadMine() {
       const n = ++mineSeq;
@@ -17598,6 +17601,7 @@ function openDesignerTab() {
       if (n !== mineSeq) return null;   // another kind was chosen meanwhile
       const list = r ? r.list.filter((x) => x.custom) : null;
       st.none = !r || list.length ? '' : r.found ? 'mine' : 'folder';
+      st.untagged = (r && r.untagged) || [];
       paintMine(); paintGo();
       return list;
     }
@@ -17606,12 +17610,16 @@ function openDesignerTab() {
       const kind = t('designer.kind.' + st.kind);
       pickMine.style.display = upd && !st.none ? '' : 'none';
       none.style.display = upd && st.none ? '' : 'none';
+      const left = st.untagged || [], more = left.length - UNTAGGED_SHOWN;
+      untagged.style.display = upd && left.length ? '' : 'none';
+      untagged.textContent = left.length ? t('designer.untagged', { files: left.slice(0, UNTAGGED_SHOWN).join(', ') + (more > 0 ? ` (+${more})` : '') }) : '';
+      noneWhy.style.display = left.length ? 'none' : '';   // "you don't have one" is not true with the file right there
       noneWhy.textContent = st.none === 'folder' ? t('designer.noFolder') : t('designer.noneOfYours', { kind });
       noneDo.textContent = st.none === 'folder' ? t('nextSteps.phoneGo') : t('designer.create', { kind });
     }
     const onRoots = () => { if (!wrap.isConnected) window.removeEventListener('aios-roots', onRoots); else if (st.mode === 'update') void loadMine(); };
     window.addEventListener('aios-roots', onRoots);   // the folder was chosen: the page says so without being reopened
-    wrap.append(kindTitle, kinds, about, home, pickMine, none);
+    wrap.append(kindTitle, kinds, about, home, untagged, pickMine, none);
 
     // ── 3. the brief: who · what · how ──
     // "Tell the builder" heading carries the Clear action on its right — it only appears

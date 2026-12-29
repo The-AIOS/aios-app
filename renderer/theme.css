@@ -238,6 +238,7 @@ button.tpick:hover { border-color: var(--accent); }
 textarea.dzbody { width: 100%; box-sizing: border-box; font-family: var(--font); line-height: 1.55; resize: vertical; }
 .dzpick { display: block; margin-top: 10px; color: var(--ink); }   /* readable, not subtle-grey */
 .dznone { margin-top: 10px; }
+.dzuntagged { margin-top: 10px; overflow-wrap: anywhere; }
 .dznone .vbtn { margin-top: 10px; }
 .dzgo { margin-top: 20px; }
 .dzgohint { font-size: 11.5px; color: var(--subtle); margin-top: 8px; line-height: 1.5; }

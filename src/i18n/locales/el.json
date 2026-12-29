@@ -1022,6 +1022,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Βρίσκεται στο {path}",
   "designer.noneOfYours": "Δεν έχεις ακόμα δικό σου {kind} — δημιούργησε ένα πρώτα.",
+  "designer.untagged": "Εκτός λίστας: {files}. Το αρχείο ενός agent χρειάζεται το «agent» στα tags του, ανάμεσα στις γραμμές --- στην αρχή.",
   "designer.noFolder": "Ο φάκελος AIOS δεν βρέθηκε, οπότε δεν υπάρχει κάτι να εμφανιστεί. Διάλεξέ τον στις Ρυθμίσεις → Vault.",
   "designer.updatingNote": "Ενημέρωση του {path} — θα τροποποιηθεί μόνο αυτό το αρχείο.",
   "designer.createWithBuilder": "Δημιουργία {kind} με AIOS Builder",

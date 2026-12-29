@@ -148,6 +148,28 @@ test('discoverAgents reads only agent-tagged frontmatter', () => {
   assert.equal(a[0].name, 'email-drafter');
 });
 
+test('the Designer lists an agent with the tag and names one without it, read fresh each time (#488)', () => {
+  const root = String(aios.frameworkRoot());
+  assert.ok(root.startsWith(fs.realpathSync(os.tmpdir())) || root.startsWith(os.tmpdir()), 'only ever in the scratch folder: ' + root);
+  const dir = path.join(root, 'agents', 'custom'), had = fs.existsSync(dir);
+  fs.mkdirSync(path.join(dir, 'kitchen'), { recursive: true });
+  const put = (f: string, s: string): void => fs.writeFileSync(path.join(dir, f), s);
+  try {
+    put('taster.md', '---\nname: taster\n---\nTastes.\n'); put(path.join('kitchen', 'plain.md'), 'No lines at the top.\n');
+    put('README.md', 'About this folder.\n'); put('_index.md', '# Index\n');
+    const before = aios.designerCatalog('agent');
+    assert.deepEqual([...(before.untagged ?? [])].sort(), ['kitchen/plain.md', 'taster.md'], 'neither the README nor the index is an agent');
+    assert.ok(!before.list.some((a) => a.name === 'taster'));
+    put('taster.md', '---\nname: taster\ntags: [agent]\n---\nTastes.\n');
+    const after = aios.designerCatalog('agent');
+    assert.deepEqual([after.untagged, after.list.find((a) => a.name === 'taster')?.custom], [['kitchen/plain.md'], true], 'at once, with no wait');
+    assert.equal(aios.designerCatalog('skill').untagged, undefined, 'only agents need the tag');
+  } finally {
+    for (const f of ['taster.md', path.join('kitchen', 'plain.md'), 'README.md', '_index.md']) fs.rmSync(path.join(dir, f), { force: true });
+    fs.rmdirSync(path.join(dir, 'kitchen')); if (!had) fs.rmdirSync(dir);
+  }
+});
+
 test('pluginCatalog: the AIOS anchor is real + installable, partners are guarded', () => {
   const cat = aios.pluginCatalog();
   const aiosPlugin = cat.find((p) => p.id === 'aios@the-aios');

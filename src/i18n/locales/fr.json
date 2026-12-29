@@ -1022,6 +1022,7 @@
   "designer.home.skill": "skills/custom/{slug}/SKILL.md",
   "designer.livesAt": "Se trouve dans {path}",
   "designer.noneOfYours": "Vous n’avez pas encore de {kind} personnalisé : créez-en un d’abord.",
+  "designer.untagged": "Hors de la liste : {files}. Le fichier d’un agent doit avoir « agent » dans ses tags, entre les lignes --- du début.",
   "designer.noFolder": "Le dossier AIOS est introuvable, il n’y a donc rien à afficher. Choisissez-le dans Réglages → Vault.",
   "designer.updatingNote": "Mise à jour de {path} : seul ce fichier sera modifié.",
   "designer.createWithBuilder": "Créer ce {kind} avec AIOS Builder",
