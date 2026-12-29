@@ -7,7 +7,9 @@
  * matches an entry of the list key for key (every key of the listed DN has the same value in the subject), read with
  * electron-updater's DN parser. The release lane checks every build with the same rule (scripts/verify-publisher.cjs).
  *
- * What is the App's: who answers, and what happens when nobody can.
+ * What is the App's: the version, who answers, and what happens when nobody can.
+ *   - The version inside the file (its ProductVersion, which the signature covers) must not be lower than the running App's.
+ *     The same version passes. A version that can't be read is refused.
  *   - Windows PowerShell is asked first, with PSModulePath removed, as electron-updater does (electron-builder#7127):
  *     started with PowerShell 7's module path it cannot load its own Get-AuthenticodeSignature.
  *   - If it cannot run or gives no verdict, PowerShell 7 (`pwsh`) is asked.
@@ -32,7 +34,7 @@ export const UNCHECKED_REFUSAL = 'the signature could not be checked';
 export interface RunResult { ok: boolean; stdout: string; stderr: string; error?: string }
 export type Run = (exe: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<RunResult>;
 
-export interface Verdict { status: string; subject: string; path: string }
+export interface Verdict { status: string; subject: string; path: string; version: string }
 
 export interface Asked { label: string; exe: string }
 
@@ -59,12 +61,13 @@ export function withoutModulePath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return e;
 }
 
-/** The PowerShell command: one JSON line with the status name, the signer's subject and the path Windows read. */
+/** The PowerShell command: one JSON line with the status name, the signer's subject, the path Windows read and the file's version. */
 export function verdictCommand(file: string): string {
   const lit = quoteFor(String(file), 'powershell');
   return '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
     `$s = Get-AuthenticodeSignature -LiteralPath ${lit}; ` +
-    'ConvertTo-Json -Compress @{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject; path = [string]$s.Path }';
+    'ConvertTo-Json -Compress @{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject; path = [string]$s.Path; ' +
+    `version = [string](Get-Item -LiteralPath ${lit}).VersionInfo.ProductVersion }`;
 }
 
 export function verdictArgs(file: string): string[] {
@@ -77,7 +80,8 @@ export function parseVerdict(stdout: string): Verdict | null {
   try {
     const o = JSON.parse(line) as Record<string, unknown>;
     if (!o || typeof o.status !== 'string' || !o.status) return null;
-    return { status: o.status, subject: typeof o.subject === 'string' ? o.subject : '', path: typeof o.path === 'string' ? o.path : '' };
+    return { status: o.status, subject: typeof o.subject === 'string' ? o.subject : '', path: typeof o.path === 'string' ? o.path : '',
+      version: typeof o.version === 'string' ? o.version : '' };
   } catch { return null; }
 }
 
@@ -90,20 +94,38 @@ export function subjectMatches(subject: string, publisherNames: readonly string[
   });
 }
 
-/** A verdict on `file` against the list: null accepts, a string says why not. */
-export function judge(v: Verdict, file: string, publisherNames: readonly string[]): string | null {
+/** A version as numbers, or null when it is not two to four numbers with dots between them. */
+export function versionParts(v: string): number[] | null {
+  const s = String(v || '').trim();
+  return /^\d{1,9}(\.\d{1,9}){1,3}$/.test(s) ? s.split('.').map(Number) : null;
+}
+
+/** Why the version inside the file stops the update, or null: it must be readable, and not lower than the running one. */
+export function versionRefusal(inFile: string, running: string): string | null {
+  const a = versionParts(inFile), b = versionParts(running);
+  if (!a) return `the version inside the file can't be read (${JSON.stringify(inFile)})`;
+  if (!b) return `the running App's version can't be read (${JSON.stringify(running)})`;
+  for (let i = 0; i < 4; i++) {   // a missing number is 0: a file may say 0.22.0.0
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d) return d < 0 ? `the version inside the file is ${inFile.trim()}, lower than the running ${running}` : null;
+  }
+  return null;
+}
+
+/** A verdict on `file` against the list and the running version: null accepts, a string says why not. */
+export function judge(v: Verdict, file: string, publisherNames: readonly string[], running: string): string | null {
   if (v.status !== 'Valid') return `Authenticode status is ${v.status}, not Valid`;
   if (v.path && path.win32.normalize(v.path).toLowerCase() !== path.win32.normalize(file).toLowerCase()) {
     return `Windows read ${v.path}, not the downloaded ${file}`;
   }
   if (!subjectMatches(v.subject, publisherNames)) return `signed by ${JSON.stringify(v.subject)}, which is not a listed publisher (${publisherNames.join(' | ')})`;
-  return null;
+  return versionRefusal(v.version, running);
 }
 
 /** The check electron-updater calls. Never throws: a failure to ask is a refusal, never an acceptance. */
 export async function verifyUpdateSignature(
   publisherNames: readonly string[], file: string,
-  deps: { run: Run; env: NodeJS.ProcessEnv; log: (level: 'info' | 'warn', m: string) => void; asked?: Asked[] },
+  deps: { run: Run; env: NodeJS.ProcessEnv; running: string; log: (level: 'info' | 'warn', m: string) => void; asked?: Asked[] },
 ): Promise<string | null> {
   if (!publisherNames.length) return `${UNCHECKED_REFUSAL}: the App lists no publisher to check it against`;
   const env = withoutModulePath(deps.env);
@@ -119,7 +141,7 @@ export async function verifyUpdateSignature(
       deps.log('warn', `update signature: ${label} gave no verdict: ${reason}`);
       continue;
     }
-    const refusal = judge(v, file, publisherNames);
+    const refusal = judge(v, file, publisherNames, deps.running);
     deps.log(refusal ? 'warn' : 'info', `update signature (${label}): ${refusal ? `refused: ${refusal}` : `accepted: ${v.status}, ${v.subject}`}`);
     return refusal;
   }

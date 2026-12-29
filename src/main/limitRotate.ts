@@ -54,6 +54,12 @@ function appended(id: string): string {
 
 const kindWord = (h: LimitHit) => t(h.kind === 'weekly' ? 'limit.kindWeekly' : 'limit.kindFiveHour');
 
+/** What the operator is told once the account has changed: `n` sessions were sent the line, which can be one, or none (#465). */
+export function resumedText(byApp: boolean, hit: LimitHit, n: number): string {
+  const form = n > 1 ? '' : n === 1 ? '1' : '0';
+  return byApp ? t(`limit.switchedResumed${form}`, { kind: kindWord(hit), n }) : t(`limit.changedResumed${form}`, { n });
+}
+
 /** One resume line to a session, through the spawn inbox: the bus delivers it when the session is idle and nobody is typing. */
 function sendResume(name: string): boolean {
   if (!name || name === '(unnamed)') return false;
@@ -112,7 +118,7 @@ export async function tick(): Promise<void> {
     const first = stopped.get(ready[0]);
     for (const id of ready) { const s = stopped.get(id); if (s && sendResume(s.name)) n++; stopped.delete(id); }
     const byApp = appSwitchedAt > 0 && account.changedAt >= appSwitchedAt - 1000;
-    if (first) notify(byApp ? t('limit.switchedResumed', { kind: kindWord(first.hit), n }) : t('limit.changedResumed', { n }));
+    if (first) notify(resumedText(byApp, first.hit, n));
     appSwitchedAt = 0;
   }
 
