@@ -2605,17 +2605,21 @@ async function closeAllSessions(sessions) {
   const doCloseDay = chosen.some((c) => c.kind === 'closeday');
   const doKill = chosen.some((c) => c.kind === 'kill');
   // 1. broadcast the non-interactive capture — each session wraps ITSELF up (race-safe)
+  const held = [];   // #490: with text not sent, a session is left as it is: nothing typed, nothing closed
   for (const a of picked) {
     const hit = byName(a.name, a.id);
+    if (hit && !panes.get(hit[0]).exited && !inTmux(hit) && boxHasDraft(panes.get(hit[0]))) { held.push(a); continue; }
     if (hit && !panes.get(hit[0]).exited && !inTmux(hit)) submitToPty(hit[0], '/aios:close-session --auto');
     else if (a.pid) void window.glassShell.sessionSignal(a.pid, 'SIGTERM');
   }
-  toast(t('pulse.closeAllSent', { n: picked.length, primary }));
+  const sent = picked.filter((a) => !held.includes(a));
+  if (sent.length) toast(t('pulse.closeAllSent', { n: sent.length, primary }));
+  if (held.length) toast(t('pulse.closeAllHeld', { names: held.map((a) => a.name).join(', ') }));
   // 2. optional kill — ONLY after a session finishes capturing, and never the primary
   if (doKill) {
     /* Sessions, not names: two picked sessions can share one, and a name alone would let the
        wait watch one of them and close the other. */
-    void watchThenKill(picked.filter((a) => a.name !== primary).map((a) => ({ name: a.name, id: a.id })));
+    void watchThenKill(sent.filter((a) => a.name !== primary).map((a) => ({ name: a.name, id: a.id })));
   }
   // 3. optional consolidation — one writer, in the primary session
   if (doCloseDay) setTimeout(() => void runInPrimary('/aios:close-day'), 1500);
@@ -2795,7 +2799,7 @@ function buildQuotaRow(q) {
    this path simply lacked it. Reused rather than reimplemented — one mechanism, both entry
    points, which is the same reason both callers route through `endSession` at all.
 
-   Returns 'kill' | 'capture' — or null when the operator dismissed the picker, which is the
+   Returns 'kill' | 'capture' — or null when the session holds text not sent (#490) or the operator dismissed the picker, which is the
    caller's cue that nothing happened and focus has to go back where it was. */
 async function endSession({ name, pid = null, paneId = null, sessionId = null }) {
   /* Resolved AFTER the await, never before: the session can end, or be closed from elsewhere,
@@ -2817,6 +2821,7 @@ async function endSession({ name, pid = null, paneId = null, sessionId = null })
   const capture = () => {
     const id = pane();
     if (id !== null && !panes.get(id).attached) {
+      if (heldByDraft(id)) return null;   // nothing was typed, so nothing is closed
       /* --auto, not the interactive form: this caller has nobody to answer a label prompt. */
       submitToPty(id, '/aios:close-session --auto');
       setActive(id);
@@ -2940,6 +2945,7 @@ function sessionRow(a) {
   // Close session: type /close-session if in-window, else graceful SIGTERM
   actBtn('logout', t('session.close'), '', () => {
     const hit = byName(a.name, a.id);
+    if (hit && !inTmux(hit) && heldByDraft(hit[0])) return;
     if (hit && !inTmux(hit)) { submitToPty(hit[0], '/aios:close-session'); setActive(hit[0]); }
     else if (a.pid) { void window.glassShell.sessionSignal(a.pid, 'SIGTERM'); toast(t('session.closing', { name: a.name })); }
   });
@@ -4891,6 +4897,7 @@ function makeTab(id, name, iconName) {
            `manualName` is therefore set ONLY here, never for a session: setting it on a session
            would block the forward dance and re-create the mismatch from the other side. */
         if (pane.isSession && !pane.exited && !pane.attached) {
+          if (heldByDraft(id)) return;
           pane.manualName = false;   // #278 (review): the operator renamed the SESSION, so the tab follows the name it announces
           submitToPty(id, '/rename ' + next);
           toast(t('tab.renameSession', { name: next }));
@@ -17567,6 +17574,7 @@ function fieldRow(parent, label, hint, control) {
   return f;
 }
 
+const UNTAGGED_SHOWN = 5;
 function openDesignerTab() {
   openToolTab('::designer', t('designer.title'), (body) => {
     const wrap = el('div', 'tool');
@@ -17627,6 +17635,8 @@ function openDesignerTab() {
       st.mode = 'create'; st.targetPath = ''; paintAll(); nameIn.focus();
     });
     none.append(noneWhy, noneDo);
+    /* Agent files of the operator's that aren't in the list, by name, and what they lack (#488). Said with a list or without one. */
+    const untagged = el('div', 'dzabout dzuntagged');
     let mineSeq = 0;
     async function loadMine() {
       const n = ++mineSeq;
@@ -17634,6 +17644,7 @@ function openDesignerTab() {
       if (n !== mineSeq) return null;   // another kind was chosen meanwhile
       const list = r ? r.list.filter((x) => x.custom) : null;
       st.none = !r || list.length ? '' : r.found ? 'mine' : 'folder';
+      st.untagged = (r && r.untagged) || [];
       paintMine(); paintGo();
       return list;
     }
@@ -17642,12 +17653,16 @@ function openDesignerTab() {
       const kind = t('designer.kind.' + st.kind);
       pickMine.style.display = upd && !st.none ? '' : 'none';
       none.style.display = upd && st.none ? '' : 'none';
+      const left = st.untagged || [], more = left.length - UNTAGGED_SHOWN;
+      untagged.style.display = upd && left.length ? '' : 'none';
+      untagged.textContent = left.length ? t('designer.untagged', { files: left.slice(0, UNTAGGED_SHOWN).join(', ') + (more > 0 ? ` (+${more})` : '') }) : '';
+      noneWhy.style.display = left.length ? 'none' : '';   // "you don't have one" is not true with the file right there
       noneWhy.textContent = st.none === 'folder' ? t('designer.noFolder') : t('designer.noneOfYours', { kind });
       noneDo.textContent = st.none === 'folder' ? t('nextSteps.phoneGo') : t('designer.create', { kind });
     }
     const onRoots = () => { if (!wrap.isConnected) window.removeEventListener('aios-roots', onRoots); else if (st.mode === 'update') void loadMine(); };
     window.addEventListener('aios-roots', onRoots);   // the folder was chosen: the page says so without being reopened
-    wrap.append(kindTitle, kinds, about, home, pickMine, none);
+    wrap.append(kindTitle, kinds, about, home, untagged, pickMine, none);
 
     // ── 3. the brief: who · what · how ──
     // "Tell the builder" heading carries the Clear action on its right — it only appears
@@ -17750,21 +17765,39 @@ function launchPrimary(primary) {
   void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP), goToNamed: true });   // USER.md's name: quoted
 }
 
+/* #490: a button types a command into a session only when nothing the operator typed there waits unsent: the command would join it,
+   and its Enter would send both. The same reading a message goes by (busMustWait), without its wait for the last key: whoever
+   presses a button has stopped typing. */
+function boxHasDraft(p) {
+  const box = promptBoxState(p);
+  return box === 'text' || (box === 'unknown' && !!p.composing);
+}
+/** True when that is so: the session comes to the front, a line says why, and the caller types nothing. */
+function heldByDraft(id) {
+  const p = panes.get(id);
+  if (!p || !boxHasDraft(p)) return false;
+  setActive(id);
+  toast(t('run.boxHasText', { name: p.name }));
+  return true;
+}
+
 /* Rituals + nudges run in the PRIMARY session (Glass parity) — reuse it when it
-   exists, create it named when it doesn't. */
+   exists, create it named when it doesn't. Answers whether the command went in. */
 async function runInPrimary(slash) {
   const cfg = await window.glassShell.shellConfig();
   const primary = cfg.primary || 'aios';
-  if (untypable(slash, primary)) return;
+  if (untypable(slash, primary)) return false;
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) {
-    if (tellTmux(hit, slash)) return;
+    if (tellTmux(hit, slash) || heldByDraft(hit[0])) return false;
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
     const id = await createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash), goToNamed: true });
-    if (id != null && panes.has(id)) tellTmux([id], slash);   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
+    if (id == null) return false;   // no session started, and what stopped it has said why
+    if (panes.has(id) && tellTmux([id], slash)) return false;   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
   }
+  return true;
 }
 
 // #6 "run where?" — when terminalMode is 'ask' AND there are live sessions to
@@ -17785,7 +17818,7 @@ async function runWhere(slash, name) {
   if (untypable(slash, name)) return false;
   const cfg = await window.glassShell.shellConfig();
   const live = (pulse.lastRunning && pulse.lastRunning.running) || [];
-  if ((cfg.terminalMode || 'ask') !== 'ask' || !live.length) { await runInPrimary(slash); return true; }
+  if ((cfg.terminalMode || 'ask') !== 'ask' || !live.length) return runInPrimary(slash);
   // same searchable/selectable picker as every other popup (#28)
   const choices = [
     { label: t('run.newTerminal'), desc: t('run.newTerminalHint'), icon: 'term', value: '__new' },
@@ -17797,7 +17830,7 @@ async function runWhere(slash, name) {
      name, and a session can rename itself to anything. */
   if (choice === '__new') { void createPane({ name: name || 'run', cmd: CLAUDE + ' --name ' + shq(name || 'run') + ' ' + shq(slash) }); return true; }
   const hit = byName(choice);
-  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash)) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
+  if (hit && !panes.get(hit[0]).exited) { if (tellTmux(hit, slash) || heldByDraft(hit[0])) return false; submitToPty(hit[0], slash); setActive(hit[0]); }
   else void createPane({ name: name || choice, cmd: CLAUDE + ' --name ' + shq(name || choice) + ' ' + shq(slash) });
   return true;
 }

@@ -72,38 +72,39 @@ test('the stamp is wired end to end: one channel name, and the badge is re-poste
 
 // runWhere tells its caller whether anything was handed over. EXECUTED, path by path: a regex
 // over its source cannot tell `return true` from a path that falls off the end.
-function runWhereHarness(mode: string, live: string[], choice: string | null, openPane: string | null) {
+function runWhereHarness(mode: string, live: string[], choice: string | null, openPane: string | null, box = 'empty') {
   const m = /async function runWhere\(slash, name\) \{[\s\S]*?\n\}/.exec(app);
   if (!m) assert.fail('runWhere must be findable in renderer/app.js');
-  const tmux = /const inTmux = .*\n/.exec(app)![0] + /function tellTmux\([\s\S]*?\n\}/.exec(app)![0] + '\n';
+  const tmux = /const inTmux = .*\n/.exec(app)![0] + /function tellTmux\([\s\S]*?\n\}/.exec(app)![0] + '\n' + /function boxHasDraft\([\s\S]*?\n\}/.exec(app)![0] + '\n' + /function heldByDraft\([\s\S]*?\n\}/.exec(app)![0] + '\n';
   const did: string[] = [];
   const panes = new Map<string, { exited: boolean }>();
   if (openPane) panes.set('p1', { exited: false });
   const run = new Function(
-    'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable',
+    'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable', 'promptBoxState', 'toast',
     tmux + m[0] + '\nreturn runWhere;',
   )(
     { glassShell: { shellConfig: async () => ({ terminalMode: mode }) } },
     { lastRunning: { running: live.map((name) => ({ name, status: 'idle' })) } },
-    async () => { did.push('primary'); },
+    async () => { did.push('primary'); return true; },
     (k: string) => k, () => ({ label: '' }), async () => choice,
     () => { did.push('pane'); }, 'claude', (x: string) => x,
     (n: string) => (openPane === n ? ['p1'] : null), panes,
-    () => { did.push('typed'); }, () => undefined, () => false,
+    () => { did.push('typed'); }, () => undefined, () => false, () => box, (k: string) => { did.push(k); },
   ) as (slash: string, name: string) => Promise<unknown>;
   return { run, did };
 }
 
-for (const [what, mode, live, choice, open, want, did] of [
+for (const [what, mode, live, choice, open, want, did, box] of [
   ['no live session: runs in the primary', 'ask', [], null, null, true, ['primary']],
   ['terminal mode is not "ask": runs in the primary', 'primary', ['a'], null, null, true, ['primary']],
   ['picker dismissed', 'ask', ['a'], null, null, false, []],
   ['"new terminal" picked', 'ask', ['a'], '__new', null, true, ['pane']],
   ['a live session picked', 'ask', ['a'], 'a', 'a', true, ['typed']],
   ['a session picked that has no open pane', 'ask', ['a'], 'a', null, true, ['pane']],
-] as [string, string, string[], string | null, string | null, boolean, string[]][]) {
+  ['a live session picked, with text not sent in its box', 'ask', ['a'], 'a', 'a', false, ['run.boxHasText'], 'text'],
+] as [string, string, string[], string | null, string | null, boolean, string[], string?][]) {
   test(`runWhere reports a dispatch — ${what}`, async () => {
-    const h = runWhereHarness(mode, live, choice, open);
+    const h = runWhereHarness(mode, live, choice, open, box);
     assert.equal(await h.run('/aios:today', 'today'), want);
     assert.deepEqual(h.did, did);
   });
