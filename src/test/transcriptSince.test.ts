@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { countDeliveries, verifyVerdict } from '@the-aios/surface-core/sendQueue';
 
 function fakeHome(): { dir: string; file: (sid: string) => string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsince-'));
@@ -32,6 +33,17 @@ test('no transcript yet is "" (nothing to count), not "unreadable"', async () =>
   fakeHome();
   const { TranscriptSince } = await import('../main/transcriptSince');
   assert.equal(new TranscriptSince().read('nope'), '');
+});
+
+test('a message to a session with no prompt yet is found once its transcript appears, and is not typed again', async () => {
+  const { file } = fakeHome();
+  const { TranscriptSince } = await import('../main/transcriptSince');
+  const words = 'please read the notes and answer in one line', since = new TranscriptSince();
+  const found = (): number => countDeliveries(since.read('s5') ?? '', words, words, 0);
+  const before = found();
+  assert.equal(before, 0, 'no file before the first prompt');
+  fs.writeFileSync(file('s5'), JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: words } }) + '\n');
+  assert.equal(verifyVerdict(before, found()), 'verified', 'the message is the first line of the new file');
 });
 
 test('a transcript that cannot be read is null — "cannot verify" — never ""', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {

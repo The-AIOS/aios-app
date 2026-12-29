@@ -42,6 +42,8 @@ export function readTranscript(sessionId: string): string {
  *  · the first read records the file's size, and every later read returns only the bytes after it
  *    (deliveries counted are the ones since this send began, which is what the old `sinceMs` filter
  *    reduced the whole file to anyway);
+ *  · a session with no transcript yet is read from its first byte once it has one: Claude Code creates the file with the first
+ *    prompt, so the message is in it the first time it is seen (aios-glass#107);
  *  · a read that FAILS (anything but "no file yet") is null — "cannot verify" — and the caller must
  *    never re-type on it: the message was typed once, and a second copy is the bug.
  */
@@ -50,7 +52,7 @@ export class TranscriptSince {
   /** Text appended since this send first looked; '' when there is no file yet; null when unreadable. */
   read(sessionId: string): string | null {
     const f = transcriptPath(sessionId);
-    if (!f) return '';
+    if (!f) { if (!this.offsets.has(sessionId)) this.offsets.set(sessionId, 0); return ''; }
     try {
       const size = fs.statSync(f).size;
       if (!this.offsets.has(sessionId)) this.offsets.set(sessionId, size);
