@@ -14,7 +14,7 @@
  *
  * Usage, in .github/workflows/rehearse-windows.yml:
  *   node scripts/rehearse-update-windows.mjs --which-run <run.json> <tag>   is this the release run that built the tag?
- *   node scripts/rehearse-update-windows.mjs <AIOS-x64.exe> <X.Y.Z>
+ *   node scripts/rehearse-update-windows.mjs <AIOS-x64.exe> <X.Y.Z> <the public installer of a lower version>
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -88,6 +88,7 @@ export function feedFile(version, name, bytes, date = new Date()) {
 export const LINES = [
   'the installer is signed by us', 'nothing here reaches the count', 'installed', 'only the address changed',
   'refused: signed by someone else', 'refused: not signed', 'refused: ours, with one byte changed',
+  'refused: ours, but a lower version',
   'offered and downloaded', 'its signature was accepted', 'the App closed', 'the files were replaced', 'the new files are signed by us', 'no count is on',
 ];
 /** `reopened`: 'yes', 'no' or 'not seen'. Only 'yes' passes. */
@@ -131,9 +132,10 @@ async function pageValue(expression) {
 }
 const pill = () => pageValue(`(() => { const p = document.getElementById('updPill'); return p && !p.hidden ? { state: p.dataset.state, version: p.dataset.version } : null; })()`).catch(() => undefined);
 
-async function rehearse(installer, version) {
+async function rehearse(installer, version, lower) {
   const why = mayNotRun({ platform: process.platform, env: process.env, found: process.platform === 'win32' ? tracesOfAios() : [] });
   if (why) { console.error(`rehearse: stopped before doing anything: ${why}`); return 2; }
+  if (!lower || !fs.existsSync(lower)) { console.error('rehearse: stopped before doing anything: the public installer of a lower version is missing'); return 2; }
 
   const steps = [];
   let reopened = 'not seen', server;
@@ -181,7 +183,8 @@ async function rehearse(installer, version) {
     const start = () => { const c = spawn(exe, ['--remote-debugging-port=9333'], { env: { ...plainEnv(), DO_NOT_TRACK: '1' }, stdio: 'ignore', detached: true }); c.unref(); return c; };
     const offer = (name, body) => { feed.name = name; feed.bytes = body; feed.served = []; return logged().length; };
 
-    /* Three installers the App must refuse. Each has its right checksum in the feed, so the signature is what refuses. */
+    /* Four installers the App must refuse. Each has its right checksum in the feed, so the App's own check is what refuses. The
+       last one is ours and signed; only the version inside it is lower. */
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rehearsal-'));
     const theirs = path.join(tmp, 'theirs.exe'), unsigned = path.join(tmp, 'unsigned.exe'), changed = path.join(tmp, 'changed.exe');
     fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'notepad.exe'), theirs);
@@ -191,6 +194,7 @@ async function rehearse(installer, version) {
       [LINES[4], theirs, 'Valid', /refused: signed by .*Microsoft.*not a listed publisher/],
       [LINES[5], unsigned, 'NotSigned', /refused: Authenticode status is NotSigned/],
       [LINES[6], changed, 'HashMismatch', /refused: Authenticode status is HashMismatch/],
+      [LINES[7], lower, 'Valid', /refused: the version inside the file is [\d.]+, lower than the running [\d.]+/],
     ]) {
       const is = signature(file).status, before = onDisk(), from = offer(`${path.basename(file, '.exe')}-setup.exe`, fs.readFileSync(file));
       start();
@@ -205,18 +209,18 @@ async function rehearse(installer, version) {
     /* The candidate, offered to itself as the next version, and accepted with the button a person uses. */
     const before = JSON.parse(onDisk()), from = offer('AIOS-x64.exe', bytes), first = start();
     const ready = await until(180, async () => { const p = await pill(); return p?.state === 'ready' ? p : null; });
-    step(LINES[7], ready?.version === next && feed.served.includes('AIOS-x64.exe 200'), { button: ready, served: feed.served });
+    step(LINES[8], ready?.version === next && feed.served.includes('AIOS-x64.exe 200'), { button: ready, served: feed.served });
     const accepted = /accepted: (\w+), (.*)/.exec(logged(from));
-    step(LINES[8], accepted && isOurs({ status: accepted[1], signer: accepted[2].trim() }), accepted?.[0]);
+    step(LINES[9], accepted && isOurs({ status: accepted[1], signer: accepted[2].trim() }), accepted?.[0]);
     await pageValue(`window.confirm = () => true; document.getElementById('updPill').click(); 1`).catch(() => undefined);   // the page goes away
     const alive = () => { try { process.kill(first.pid, 0); return true; } catch { return false; } };
-    step(LINES[9], await until(60, () => !alive()));
+    step(LINES[10], await until(60, () => !alive()));
     const replaced = await until(180, () => {
       try { return fs.readFileSync(yml, 'utf8') === shipped && !fs.existsSync(marker) && String(fs.statSync(exe, { bigint: true }).ino) !== before.id && entries().length === 1; } catch { return false; }
     });
     const after = JSON.parse(onDisk());
-    step(LINES[10], replaced, { 'app-update.yml as shipped': after.settings === sha256(Buffer.from(shipped)), 'the marker is gone': !after.marker, 'AIOS.exe is another file': after.id !== before.id, 'Windows lists': after.entry });
-    step(LINES[11], isOurs(after) && isVersion(after.version), { status: after.status, signer: after.signer, version: after.version });
+    step(LINES[11], replaced, { 'app-update.yml as shipped': after.settings === sha256(Buffer.from(shipped)), 'the marker is gone': !after.marker, 'AIOS.exe is another file': after.id !== before.id, 'Windows lists': after.entry });
+    step(LINES[12], isOurs(after) && isVersion(after.version), { status: after.status, signer: after.signer, version: after.version });
 
     const started = () => (logged(from).match(/ started \(win32 /g) ?? []).length > 1;
     if (await until(90, () => started() && running().length > 0)) { await sleep(8000); reopened = running().length ? 'yes' : 'no'; } else if (started()) reopened = 'no';
@@ -224,7 +228,7 @@ async function rehearse(installer, version) {
 
     const count = path.join(data, 'install-count.json');   // never printed: with a yes, it holds a secret
     const on = fs.existsSync(count) && (() => { try { const c = JSON.parse(fs.readFileSync(count, 'utf8')); return !!c.secret || c.noticeAck === true; } catch { return true; } })();
-    step(LINES[12], !on);
+    step(LINES[13], !on);
   } catch (e) { console.log(`     stopped at: ${e.message}`); }
   finally {
     try { await closeApp(); } catch { /* the computer is thrown away */ }
@@ -254,6 +258,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(why ? `::error::${why}` : `the Windows release run of ${c}`);
     process.exit(why ? 1 : 0);
   }
-  if (!a || !TAG.test(`v${b}`)) { console.error('usage: rehearse-update-windows.mjs <AIOS-x64.exe> <X.Y.Z>'); process.exit(2); }
-  process.exit(await rehearse(path.resolve(a), b));
+  if (!a || !TAG.test(`v${b}`)) { console.error('usage: rehearse-update-windows.mjs <AIOS-x64.exe> <X.Y.Z> <the public installer of a lower version>'); process.exit(2); }
+  process.exit(await rehearse(path.resolve(a), b, c ? path.resolve(c) : ''));
 }

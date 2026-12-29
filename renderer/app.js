@@ -2289,7 +2289,10 @@ function followRotatedId(id, pane) {
    shown twice; no new model. The ↑/↓ arrows and ⌥↑↓ stay as the keyboard path, and they still never regroup.
    Rules: only a row with a live tab here can be dragged (the arrows' rule), a drop stays in the row's own strip and its own
    section (a session row onto a session row, a terminal row onto a terminal row), and the 2 s poll does not rebuild the card
-   mid-drag: it would destroy the row being dragged, so the repaint is held and done on dragend. */
+   mid-drag: it would destroy the row being dragged, so the repaint is held and done on dragend.
+   The keyboard: a row can take it, so the press that starts a drag takes it out of the terminal, and a drag ends in no click.
+   However the drag ends, it goes back to the tab in front of the row's strip (#475). A row is moved to sort the list, so its
+   session does not come to the front, unlike a dropped tab. */
 let dragRow = null;           // { id, zone, kind } while a Running-card row is being dragged
 let runRepaintHeld = false;   // a repaint that arrived mid-drag, done when the drag ends
 function clearRowDropHint() {
@@ -2299,10 +2302,12 @@ function clearRowDropHint() {
    from the window and on the first button-less mouse move. */
 function endRowDrag() {
   if (!dragRow && !runRepaintHeld) return;
+  const letGo = dragRow;   // still set: no drop was taken
   dragRow = null;
   for (const x of document.querySelectorAll('#pRun .rowdragging')) x.classList.remove('rowdragging');
   clearRowDropHint();
   if (runRepaintHeld) { runRepaintHeld = false; try { renderPulseRunning(); } catch { /* panel not ready */ } }
+  if (letGo) keyboardToFront(letGo.zone);
 }
 window.addEventListener('dragend', endRowDrag, true);
 window.addEventListener('drop', () => setTimeout(endRowDrag, 0), true);   // after the row's own drop handler has used dragRow
@@ -2344,6 +2349,7 @@ function attachRowDrag(r, paneId, kind) {
     dragRow = null; runRepaintHeld = false;   // moveTab repaints the card itself
     clearRowDropHint();
     moveTab(zone, id, paneId, ev.clientY - b.top > b.height / 2);   // no keepGroup: the drop decides the group, as on the strip
+    keyboardToFront(zone);
   });
 }
 /** A group heading in the Running card takes a row: it joins the group, at the end of its tabs in that strip. A folded group stays folded. */
@@ -2368,6 +2374,7 @@ function wireRowDropHead(head, gid, hz) {
     dragRow = null; runRepaintHeld = false;
     clearRowDropHint();
     moveTab(zone, id, last, true);   // dropped on a tab of the group: it takes that tab's group
+    keyboardToFront(zone);
   });
 }
 
@@ -3848,8 +3855,34 @@ function tgChip(gid, z) {
     c.classList.add('dragging');
   });
   c.addEventListener('dragend', () => endTabDrag(c));
+  wireTabDropChip(c, gid, z);
   c.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void tgChipMenu(gid, z); });
   return c;
+}
+
+/** The pill takes a tab, as its heading in the Running card takes a row (#279): it joins the group, at the end of its tabs in this
+    strip. Only a tab being dragged in this window counts, never what a drop from elsewhere says. A folded group stays folded, so
+    there the tab in front stays in front; on an open one the dropped tab comes to the front, like on any tab. */
+function wireTabDropChip(c, gid, z) {
+  const ok = () => !!dragTab && !dragTab.group && dragTab.zone === z && panes.has(dragTab.id) && tgOf(dragTab.id) !== gid;
+  c.addEventListener('dragover', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    clearDropHint();
+    c.classList.add('drop-into');
+  });
+  c.addEventListener('dragleave', () => c.classList.remove('drop-into'));
+  c.addEventListener('drop', (ev) => {
+    if (!ok()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const moved = dragTab, last = tabOrder[z].filter((x) => tgOf(x) === gid).pop();
+    dragTab = null;
+    clearDropHint();
+    moveTab(z, moved.id, last, true);   // after a member of the group, so it takes its group
+    if (tgFoldedIn(gid, z)) keyboardToFront(z); else focusAfterTabDrop(moved);
+  });
 }
 
 function tgRepaint() {
@@ -5052,8 +5085,8 @@ document.addEventListener('dragend', clearAllDropHighlights, true);
 document.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) clearAllDropHighlights(); }, true);
 
 function clearDropHint() {
-  for (const el of document.querySelectorAll('.tab.drop-before, .tab.drop-after')) {
-    el.classList.remove('drop-before', 'drop-after');
+  for (const el of document.querySelectorAll('.tab.drop-before, .tab.drop-after, .tgchip.drop-into')) {
+    el.classList.remove('drop-before', 'drop-after', 'drop-into');
   }
 }
 
@@ -5127,7 +5160,7 @@ async function goToHolder(h, name, { background = false, bus = false } = {}) {
   return id;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null } = {}) {
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false, onStart = null, goToNamed = false } = {}) {
   /* #299: one transcript, one process. Whatever asks to reopen a session that runs already is taken to it, before
      the two setup gates: nothing new starts. */
   if (cmd) {
@@ -5146,9 +5179,12 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   /* Issue 95: never start a second session under a name a live process outside the App
      already holds. Two sessions with one name make the bus refuse both, and the copy reruns the
-     startup routine. A holder inside the App is each caller's to reveal (byName). */
+     startup routine. A holder inside the App is each caller's to reveal (byName).
+     `goToNamed` (#491): the caller means that very session, so it is taken there when there is a way, as a row of the Running list
+     is. The others mean a new one: for them a tab that opens says that it started. */
   if (cmd) {
     const held = await window.glassShell.nameHolder(cmd).catch(() => null);
+    if (held && goToNamed) return goToHolder(held, name, { background, bus });
     if (held) { toast(t('session.heldOutside', { name: held.name, pid: String(held.pid) })); return null; }
   }
   const el = document.createElement('div');
@@ -17719,7 +17755,7 @@ function pulseTab(id) {
 function launchPrimary(primary) {
   const hit = byName(primary);
   if (hit && !panes.get(hit[0]).exited) { setActive(hit[0]); pulseTab(hit[0]); return; }
-  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP) });   // USER.md's name: quoted
+  void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(RITUAL_BOOTSTRAP), goToNamed: true });   // USER.md's name: quoted
 }
 
 /* Rituals + nudges run in the PRIMARY session (Glass parity) — reuse it when it
@@ -17734,7 +17770,8 @@ async function runInPrimary(slash) {
     submitToPty(hit[0], slash);
     setActive(hit[0]);
   } else {
-    void createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash) });
+    const id = await createPane({ name: primary, cmd: CLAUDE + ' --name ' + shq(primary) + ' ' + shq(slash), goToNamed: true });
+    if (id != null && panes.has(id)) tellTmux([id], slash);   // it ran in a tmux already, and its tab is open now: nothing was typed there (#491)
   }
 }
 

@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { versionRefusal } from '../core/updateSignature';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -93,6 +94,15 @@ test('#437: it passes only with every line reached, and with the App seen openin
   }
 });
 
+test('#437: each line is checked once in the script, and the lower version is refused by the words the App logs', async () => {
+  const { LINES } = await parts(), src = fs.readFileSync('scripts/rehearse-update-windows.mjs', 'utf8');
+  const used = [...src.matchAll(/(?:step\(|^\s+\[)LINES\[(\d+)\]/gm)].map((m) => Number(m[1])).sort((a, b) => a - b);
+  assert.deepEqual(used, LINES.map((_, i) => i));
+  const said = new RegExp(/\[LINES\[(\d+)\], lower, 'Valid', \/(.*)\/\]/.exec(src)![2]), at = Number(/\[LINES\[(\d+)\], lower/.exec(src)![1]);
+  assert.equal(LINES[at], 'refused: ours, but a lower version');
+  assert.match(`refused: ${versionRefusal('0.22.0', '0.23.0')}`, said);
+});
+
 test('#437: the workflow starts by hand only, reads only, stays out of the release environment, and the App never gets a token', () => {
   const yml = fs.readFileSync('.github/workflows/rehearse-windows.yml', 'utf8').replace(/\r\n/g, '\n');
   const block = (key: string) => new RegExp(`^${key}:\\n((?: .*\\n|\\n)+)`, 'm').exec(yml)?.[1] ?? '';
@@ -102,7 +112,8 @@ test('#437: the workflow starts by hand only, reads only, stays out of the relea
   assert.doesNotMatch(yml, /^\s*environment:|secrets\./m);
   assert.match(yml, /persist-credentials: false/);
   assert.equal((yml.match(/github\.token/g) ?? []).length, 1);
+  assert.match(yml, /curl [^\n]*\/releases\/download\/v0\.22\.0\/AIOS-x64\.exe\n\s+echo '[0-9a-f]{64} \*lower\.exe' \| sha256sum -c -\n/, 'the lower version is the public file, checked');
   const last = yml.slice(yml.lastIndexOf('- name:'));
-  assert.match(last, /rehearse-update-windows\.mjs candidate\/AIOS-x64\.exe/); assert.doesNotMatch(last, /token/i);
+  assert.match(last, /rehearse-update-windows\.mjs candidate\/AIOS-x64\.exe "\$\{TAG#v\}" lower\.exe\n?$/); assert.doesNotMatch(last, /token/i);
   for (const line of yml.slice(yml.indexOf('steps:')).split('\n')) assert.doesNotMatch(line, /\$\{\{ inputs/, 'an answer reaches a command only as a variable');
 });

@@ -1,6 +1,7 @@
 /**
  * #473: after a tab is dragged, the keyboard is on a session: the dropped tab's, or, when the drag names no tab that can come
  * to the front or ends without a drop, the one that was in front.
+ * A tab dropped on a group's pill joins that group (#279), and a row of the Running list gives the keyboard back too (#475).
  * Measured on a real App (appHarness.ts): the page's own drag, started by a press and a move of the mouse and carried on over
  * the DevTools protocol, then keys pressed, and the text looked for in every terminal.
  *
@@ -45,7 +46,7 @@ async function drag(page: Cdp, from: string, to: string | Point): Promise<void> 
   const at = typeof to === 'string' ? await on(page, to, 0.8) : to;
   for (const type of ['dragEnter', 'dragOver', typeof to === 'string' ? 'drop' : 'dragCancel']) await page.send('Input.dispatchDragEvent', { type, ...at, data });
   await mouse('mouseReleased', at.x, at.y);
-  await waitFor('the drag to end', () => page.eval<boolean>(`dragTab === null && !document.querySelector('.dragging')`), 5_000);
+  await waitFor('the drag to end', () => page.eval<boolean>(`dragTab === null && dragRow === null && !document.querySelector('.dragging, .rowdragging')`), 5_000);
 }
 
 /** Press the keys of `text`, wherever the keyboard is; the terminals that show it. */
@@ -120,6 +121,31 @@ test('after a tab is dragged, typing reaches a session: the dropped tab, or the 
     assert.deepEqual(await reaches(page, ids, 'pastilla'), [tres], 'a pill let go outside the strip');
     assert.equal(await front(), tres);
     assert.deepEqual(await order(), before, 'nothing moved');
+
+    // a tab dropped on the pill: a folded group takes it and stays folded, an open one brings it to the front
+    const groups = (): Promise<string[]> => page.eval(`${JSON.stringify(ids)}.map((id) => tgOf(id) || '')`);
+    assert.equal(await folded(), true);
+    await drag(page, tabOf(uno), PILL);
+    assert.deepEqual(await order(), [later, tres, dos, uno], 'at the end of the group');
+    assert.deepEqual(await groups(), ['g', 'g', ''], 'it joined');
+    assert.equal(await folded(), true, 'and the group is still folded');
+    assert.deepEqual(await reaches(page, ids, 'plegado'), [tres]);
+    await page.eval(`tgToggle('g', zoneOf(panes.get(${dos}))); 0`);
+    await drag(page, tabOf(tres), PILL);
+    assert.deepEqual(await order(), [later, dos, uno, tres]);
+    assert.deepEqual(await groups(), ['g', 'g', 'g']);
+    assert.deepEqual(await reaches(page, ids, 'abierto'), [tres], 'the dropped tab is in front');
+
+    // a row of the Running list: dropped on another row, and let go outside
+    const rowOf = (name: string): string => `[...document.querySelectorAll('#pRun .prow2')].find((r) => r.textContent.includes('${name}'))`;
+    await waitFor('the rows of the three terminals', () => page.eval<boolean>(`['uno', 'dos', 'tres'].every((n) => { const r = ${rowOf('').replace("''", 'n')}; return !!r && r.draggable; })`), 15_000);
+    await inFront(uno);
+    await drag(page, rowOf('tres'), rowOf('dos'));
+    assert.equal((await order()).pop(), uno, 'the row moved, so uno is last now');
+    assert.equal(await front(), uno, 'the dragged one does not come to the front');
+    assert.deepEqual(await reaches(page, ids, 'fila'), [uno], 'after a drop on a row');
+    await drag(page, rowOf('dos'), OUTSIDE);
+    assert.deepEqual(await reaches(page, ids, 'suelta'), [uno], 'after a row let go outside');
 
     assert.deepEqual(await page.eval('resumed'), [], 'no session was resumed');
     page.close();
