@@ -292,6 +292,25 @@ test('the avatar placeholder in the panel: the avatar\'s own card id, /avatar in
   assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /avatarInvite\(aios\.primaryNameRaw\(\)/, 'the name as declared, never the fallback');
 });
 
+test('the avatar\'s card says it is the avatar; any other kind is ignored, and is never an error', () => {
+  assert.equal(parseBoardJson('{"kind": "avatar"}').avatar, true);
+  for (const other of ['"Avatar"', '"first"', 'true', '1', 'null', '["avatar"]', '{"avatar": true}']) assert.deepEqual(parseBoardJson(`{"kind": ${other}}`), {}, other);
+  const rows = boardRows([{ name: 'nova', indexMtimeMs: 1, boardJson: '{"kind":"avatar"}' }, { name: 'plain', indexMtimeMs: 1, boardJson: '{"avatar": true}' }], 2);
+  assert.equal(rows[0].avatar, true);
+  assert.equal('avatar' in rows[1], false);
+});
+
+test('the avatar goes first until the operator\'s own order names it', () => {
+  const app = fs.readFileSync('renderer/app.js', 'utf8'), i = app.indexOf('function pulseOrderOf(');
+  assert.ok(i > 0);
+  const order = new Function(app.slice(i, app.indexOf('\n}\n', i) + 3) + 'return pulseOrderOf;')() as (dom: string[], saved: string[], first: string[]) => string[];
+  const dom = ['face', 'a', 'b', 'board'];
+  assert.deepEqual(order(dom, ['b', 'a'], ['face']), ['face', 'b', 'a', 'board'], 'an order that does not name it');
+  assert.deepEqual(order(['a', 'b', 'board', 'face'], ['b', 'a'], ['face']), ['face', 'b', 'a', 'board'], 'wherever it was in the page');
+  assert.deepEqual(order(dom, ['b', 'face', 'a'], ['face']), ['b', 'face', 'a', 'board'], 'the operator\'s place wins');
+  assert.deepEqual(order(dom, ['b', 'a', 'gone'], []), ['b', 'a', 'face', 'board'], 'control: with none first, the unnamed go last, as before');
+});
+
 /* ── #424: "Add your own card" ───── */
 
 test('Add your own card: only with the framework\'s command; it brings the live session back, or starts one', async () => {

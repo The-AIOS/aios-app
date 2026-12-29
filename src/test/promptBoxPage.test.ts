@@ -10,7 +10,7 @@ const fn = (name: string): string => { const i = app.indexOf(`function ${name}(`
 const line = (head: string): string => app.slice(app.indexOf(head), app.indexOf('\n', app.indexOf(head)) + 1);
 const NOW = 1_800_000_000_000;
 const page = new Function('Date', 'const BUS_COMPOSE_STALE_MS = 180000;' + line('const chatSkinLookBack')
-  + ['chatSkinCaretAtStart', 'promptBoxAt', 'promptBoxState', 'chatSkinPromptDraft', 'busTextWaiting'].map(fn).join('')
+  + ['chatSkinCaretAtStart', 'promptBoxAt', 'boxInk', 'promptBoxState', 'chatSkinPromptDraft', 'busTextWaiting'].map(fn).join('')
   + 'return { state: promptBoxState, draft: chatSkinPromptDraft, waiting: busTextWaiting };')({ now: () => NOW }) as {
     state: (p: object) => string; draft: (p: object, part?: boolean) => string; waiting: (p: object) => boolean };
 

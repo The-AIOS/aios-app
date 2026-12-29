@@ -7,6 +7,7 @@ import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards, avatarInvite, canAddCard } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
 import { markQuitting, isQuitting, closeShouldHide } from './quitState';
+import { trackShell, endShellsOnQuit } from './shellsOnQuit';
 import { installViewRecovery } from './viewRecovery';
 import { ModeTracker } from './ptyModes';
 import { installWebPermissionPolicy, installBrowserPermissionPolicy, hardenWebviewAttach, BROWSER_PARTITION } from './webPermissions';
@@ -54,7 +55,7 @@ import { initCommandBus, appLog, inboxDir, reportTrustBlocked, clearTrustBlocked
 import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSessionStarted, trustRunLine } from '../core/trustPrompt';
 import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
-import { transcriptPath } from './transcriptSince';
+import { transcriptPath, turnEndedAfter } from './transcriptSince';
 import { ownName } from './ownName';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
@@ -433,6 +434,7 @@ ipcMain.handle('pty:spawn', (e, opts: { cols: number; rows: number; cmd?: string
     cwd,
     env: held?.env ?? termEnv(opts.cmd, opts.name),
   });
+  trackShell(p);
   const id = nextId++;
   ptys.set(id, p);
   ptyOwners.claim(id, e.sender.id);
@@ -2005,6 +2007,15 @@ ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(Stri
 ipcMain.handle('session:ownName', (_e, id: unknown) => {
   const file = typeof id === 'string' && /^[0-9a-f][0-9a-f-]{7,63}$/i.test(id) ? transcriptPath(id) : undefined;
   return file ? ownName(file) : '';
+});
+/* #382: did this pane's session finish its last turn by itself since then? Only for a session that runs once, and under this very
+   pane: one that also runs in another terminal, or inside a tmux, has an input box this window does not see in full. */
+ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unknown; since?: unknown }) => {
+  const id = Number(q?.id), sid = String(q?.sessionId ?? '');
+  if (!/^[\w-]{8,64}$/.test(sid) || !ownsPty(e, id, 'read')) return false;
+  if (aios.listRunningAgents().filter((a) => a.sessionId === sid).length !== 1) return false;
+  const under = await aios.sessionsUnderPanes([id]);
+  return under[id]?.id === sid && turnEndedAfter(sid, Number(q?.since));
 });
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
@@ -3694,6 +3705,8 @@ app.whenReady().then(() => {
 app.on('before-quit', markQuitting);
 /* The chat sessions are child processes of this app; closing them here keeps a quit from orphaning them. */
 app.on('before-quit', () => { tail.unwatchAll(); for (const id of [...skins.keys()]) void endSkin(id, false); });
+/* Windows: the shells go once the windows have, or node-pty can hold the quit for good (shellsOnQuit.ts). */
+app.on('will-quit', () => endShellsOnQuit());
 /* The Dock icon brings the hidden window back. */
 app.on('activate', () => {
   if (!(SMOKE || CHAT_SHOT) && mainWin && !mainWin.isDestroyed()) { mainWin.show(); mainWin.focus(); }   // a QA run has no Dock icon to click, but never relies on that

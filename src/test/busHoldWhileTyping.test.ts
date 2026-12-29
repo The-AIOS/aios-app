@@ -131,7 +131,7 @@ function send(p: Pane, m: Record<string, unknown> = {}) {
   const look = app.slice(app.indexOf('const chatSkinLookBack'), app.indexOf('\n', app.indexOf('const chatSkinLookBack')) + 1);
   const src = ["const BUS_COMPOSE_STALE_MS = 180000; const BUS_DEFERRED_TYPING = 'deferred'; const BUS_FOCUS = 'background';",
     'const ambiguous = () => false, byName = () => [7, panes.get(7)], setActive = () => {}, markActivity = () => {};', look,
-    ...['chatSkinCaretAtStart', 'promptBoxAt', 'promptBoxState', 'chatSkinPromptDraft', 'busMustWait', 'busTextWaiting', 'submitToPty'].map(grabFn),
+    ...['chatSkinCaretAtStart', 'promptBoxAt', 'boxInk', 'promptBoxState', 'chatSkinPromptDraft', 'busMustWait', 'busTextWaiting', 'submitToPty'].map(grabFn),
     'return async (m) => { switch (m.type) {', body, '} };'].join('\n');
   const go = new Function('panes', 'window', 'Date', 'setTimeout', src)(new Map([[7, p]]), { glassShell }, { now: () => NOW }, (f: () => void) => { timers.push(f); }) as (m: object) => Promise<void>;
   return go({ type: 'sendByName', name: 'worker', text: 'run the brief', ...m }).then(() => ({ wrote, said, timers }));

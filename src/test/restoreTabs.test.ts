@@ -225,3 +225,15 @@ test('#363: a session that comes back starts behind the tab that was in front of
   }
   assert.equal((await launch({ unattended: false, split: true, others: [T], click: 's1' })).term, 'run-s1', 'opened by hand while it starts: it comes to the front');
 });
+
+test('#363: a tab that opened behind hands the view back, and never starts a tab not yet reopened', () => {
+  const run = (kind: string) => {
+    const log: string[] = []; const active: Record<string, string | null> = { main: 'home', term: 'new' };
+    const panes = new Map([['home', { kind: 'view' }], ['old', { kind }], ['new', { kind: 'term' }]]);
+    new Function('panes', 'active', 'setActive', 'setVisible', 'document', `${fn(/function restoreFocus\(snap, exceptId\) \{[\s\S]*?\n\}/, 'restoreFocus')} restoreFocus({ main: 'home', term: 'old', el: null }, 'new');`)(
+      panes, active, (id: string) => { log.push('open ' + id); }, (z: string) => { log.push('show ' + z + ' ' + active[z]); }, {});
+    return log;
+  };
+  assert.deepEqual(run('restore'), ['show term old'], 'shown again as it was, not started');
+  assert.deepEqual(run('term'), ['open old'], 'a running tab goes through setActive, as every switch does');
+});

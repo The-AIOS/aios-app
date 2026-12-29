@@ -444,6 +444,9 @@ async function stepAppScale(delta) {
    content survive a re-enable. */
 let avatarInviteHidden = false;   // #220: 'pAvatar' in the hidden list is the placeholder only, never the avatar's own card
 let addCardHidden = false;   // #424: 'pAddCard', the button after the last card
+/** Show a card after a refresh, or hide it when it has nothing to show. One switched off in Settings stays off (#469): every
+ *  refresh goes through here, and none sets a card's display itself. */
+function showPanelCard(card, on) { card.style.display = on && !card.dataset.off ? '' : 'none'; }
 function applyHiddenCards(list) {
   const hidden = new Set(Array.isArray(list) ? list : []);
   avatarInviteHidden = hidden.has('pAvatar');
@@ -919,13 +922,25 @@ function moveCard(card, dir) {
   persistPulseOrder();
   const t = card.querySelector('.ptitle'); if (t) t.focus();
 }
+/** The cards' order: the operator's own, then the cards it does not name, as they are. A card marked `first` (the avatar, or the
+ *  offer to make it: #220) goes before all of them while the operator's order does not name it. Pure. */
+function pulseOrderOf(domIds, saved, first) {
+  const top = domIds.filter((k) => first.includes(k) && !saved.includes(k));
+  return [...top, ...saved.filter((k) => domIds.includes(k)), ...domIds.filter((k) => !saved.includes(k) && !top.includes(k))];
+}
+/** A board's card enters the panel: last, or before every other card when it goes first. It is put there once, so it never shows
+ *  at the bottom and jumps up. */
+function placeBoardCard(panel, card, first) {
+  if (first) card.dataset.first = '1';
+  panel.insertBefore(card, (first && movablePulseCards().find((c) => !c.dataset.first)) || null);
+}
 function applyPulseOrder() {
   let saved;
   try { saved = JSON.parse(localStorage.getItem('pulseOrder') || 'null'); } catch { saved = null; }
   if (!Array.isArray(saved) || !saved.length) return;
   const cards = movablePulseCards();
   const domIds = cards.map((c) => c.id);
-  const target = saved.filter((k) => domIds.includes(k)).concat(domIds.filter((k) => !saved.includes(k)));
+  const target = pulseOrderOf(domIds, saved, cards.filter((c) => c.dataset.first).map((c) => c.id));
   for (let i = 0; i < target.length; i++) {
     const cur = movablePulseCards();
     if (cur[i] && cur[i].id !== target[i]) {
@@ -1034,7 +1049,7 @@ function renderPulseState(m) {
     const r = pbtn(L, { emoji: 'skill', label: it.title, key: it.source, val: it.date, onClick: () => pulse.cmd('aios.openLearning', it.file, it.line) });
     feedMark(r, 'learn', (it.file || '') + '#' + (it.line || '') + '#' + it.title);
   }
-  L.style.display = (m.learnings || []).length && !L.dataset.off ? '' : 'none'; // empty OR switched off in Settings
+  showPanelCard(L, (m.learnings || []).length > 0);
   // outputs
   const O = document.getElementById('pOut');
   O.replaceChildren();
@@ -1044,7 +1059,7 @@ function renderPulseState(m) {
     const r = pbtn(O, { emoji: fileIconName(o.name), label: o.name, key: o.group, val: ext && ext !== o.name.toLowerCase() ? ext : '', onClick: () => pulse.cmd('aios.openOutput', o.path) });
     feedMark(r, 'out', o.path);
   }
-  O.style.display = (m.outputs || []).length && !O.dataset.off ? '' : 'none';
+  showPanelCard(O, (m.outputs || []).length > 0);
   // the action cards (the extension's Quick / Daily / Workspaces / Context / Reports)
   pulse.lastState = m;
   pulse.goAgents = m.goAgents || 0;
@@ -1055,9 +1070,10 @@ function renderPulseState(m) {
   if (pulse.lastRunning) renderPulseRunning(pulse.lastRunning);
 }
 
-/* AGENTS CAN HANDLE (#221): today's open lines, each with Run it, and Go with agents for all of them. The rows are the badge's
-   own list. A line is stamped 🚀 only once its session has started; until then it is in `starting`, so a second click finds it
-   taken. A line that could not be stamped stays there: its session runs, and it must not start again. */
+/* AGENTS CAN HANDLE (#221): one row with the number of today's open lines, the badge's own number. It opens the list the rail
+   icon and the shortcut open, and only what is checked there starts. A line is stamped 🚀 only once its session has started;
+   until then it is in `agentsStarting`, so nothing can start it twice. A line that could not be stamped stays there: its
+   session runs, and it must not start again. */
 const agentsStarting = new Set();
 /** A task as a person reads it: the note's markdown taken off. Pure. */
 function suggestionLabel(task) {
@@ -1070,25 +1086,10 @@ function renderAgentsCard(rows) {
   if (A.dataset.now !== now) {   // unchanged: left alone, keyboard focus included
     A.dataset.now = now;
     A.replaceChildren(pulseTitle(A, 'pAgents', t('pulse.agents')));
-    for (const s of rows) {
-      const row = el('div', 'pagrow'), words = el('div', 'pagwords'), run = el('button', 'phfix', t('suggestion.run'));
-      const what = el('div', 'pagtask', suggestionLabel(s.task));
-      what.title = suggestionLabel(s.task);
-      words.append(what, el('div', 'pagwho', s.agent ? t('suggestion.agentDesc', { agent: s.agent }) : t('suggestion.commandDesc', { command: s.command || '' })));
-      run.type = 'button'; run.disabled = agentsStarting.has(s.raw);
-      run.setAttribute('aria-label', t('suggestion.run') + ': ' + suggestionLabel(s.task));
-      run.addEventListener('click', () => void runSuggestions([s]));
-      row.append(words, run);
-      A.append(row);
-    }
-    if (rows.length > 1) {
-      const all = el('button', 'vbtn pagall', t('shortcuts.goAgents'));
-      all.type = 'button'; all.disabled = rows.every((s) => agentsStarting.has(s.raw));
-      all.addEventListener('click', () => void runSuggestions(rows));
-      A.append(all);
-    }
+    const row = pbtn(A, { emoji: 'robot', label: t('pulse.goWithAgents'), val: rows.length, onClick: () => void pickSuggestion(), accent: true });
+    row.disabled = rows.every((s) => agentsStarting.has(s.raw));
   }
-  A.style.display = rows.length && !A.dataset.off ? '' : 'none';
+  showPanelCard(A, rows.length > 0);
 }
 const agentsRepaint = () => renderAgentsCard(((pulse.lastState || {}).suggestions) || []);
 /** Start one session per line, one after the other, and stamp each line whose session started. */
@@ -1102,7 +1103,7 @@ async function runSuggestions(list) {
     if (!(await ensureRunnable(CLAUDE)) || !(await ensurePersonalized(CLAUDE))) return;   // asked once: it says what is missing, and nothing starts
     for (const s of todo) {
       const { suggestions } = await window.glassShell.aiosLists();
-      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the card was drawn
+      if (!suggestions.some((x) => x.raw === s.raw)) continue;   // finished, changed or started elsewhere since the list was drawn
       if (!(await startSuggestion(s, todo.length > 1))) continue;
       if (await window.glassShell.aiosStampSuggestion(s.raw).catch(() => false)) continue;
       started.add(s.raw);
@@ -1433,7 +1434,7 @@ async function refreshHealth() {
     help.addEventListener('click', () => void openHealthHelp(notGreen, badJobs));
     H.appendChild(help);
   }
-  H.style.display = rows.length || jobs.length ? '' : 'none';
+  showPanelCard(H, rows.length > 0 || jobs.length > 0);
   feedPrime('health');
 }
 
@@ -1502,7 +1503,7 @@ function paintAvatarInvite(panel, name) {
     b = { card: el('div', 'pcard'), icon: 'robot', invite: true };
     b.card.id = boardCardId(name);
     boardCards.set(name, b);
-    panel.appendChild(b.card);
+    placeBoardCard(panel, b.card, true);
   }
   const loc = window.i18n.getLocale();
   if (b.sig === loc) return false;
@@ -1573,7 +1574,7 @@ async function refreshBoards() {
       const wrap = el('div', 'boardwrap');           // resizable by its corner; the page cannot size itself (no scripts)
       wrap.appendChild(frame);
       card.appendChild(wrap);
-      if (placeholder) placeholder.replaceWith(card); else panel.appendChild(card);
+      if (placeholder) { if (r.avatar) card.dataset.first = '1'; placeholder.replaceWith(card); } else placeBoardCard(panel, card, r.avatar);
       b = { card, frame, wrap, url: '' };
       boardCards.set(r.name, b);
       added = true;
@@ -1715,7 +1716,7 @@ async function refreshConnectors() {
     C.appendChild(e);
   }
 
-  C.style.display = '';
+  showPanelCard(C, true);
 }
 
 /* Mirrors runSection — same caret, same count chip, same persistence shape, so the Connectors card
@@ -3237,7 +3238,10 @@ function restoreFocus(snap, exceptId) {
   // through setActive, the one chokepoint for tab switches (split-zone visibility, persistence)
   for (const z of ['main', 'term']) {
     const id = snap[z];
-    if (id !== null && id !== exceptId && panes.has(id) && active[z] !== id) setActive(id);
+    if (id === null || id === exceptId || !panes.has(id) || active[z] === id) continue;
+    /* A tab not yet reopened is handed the view back as it was. setActive would START it, and it would then come to the front
+       over the session the operator was in: a plain terminal reopening behind did that to the first tab (#363). */
+    if (panes.get(id).kind === 'restore') { active[z] = id; setVisible(z); } else setActive(id);
   }
   if (snap.el && document.contains(snap.el) && typeof snap.el.focus === 'function') snap.el.focus();
 }
@@ -3843,7 +3847,7 @@ function tgChip(gid, z) {
     try { ev.dataTransfer.setData('application/x-aios-tab', 'group:' + gid); } catch { /* older engines */ }
     c.classList.add('dragging');
   });
-  c.addEventListener('dragend', () => { dragTab = null; c.classList.remove('dragging'); clearDropHint(); });
+  c.addEventListener('dragend', () => endTabDrag(c));
   c.addEventListener('contextmenu', (ev) => { ev.preventDefault(); void tgChipMenu(gid, z); });
   return c;
 }
@@ -4391,6 +4395,17 @@ function unsplitZone(z) {
   saveLayout();
 }
 
+/** Give a terminal tab the keyboard. In chat view the caret belongs in the composer; the xterm is only focused when a dialog
+    has brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
+function focusTerm(p) {
+  if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+}
+/** The keyboard, back to the tab in front of strip `z`, and nothing else: no tab changes, no group unfolds, nothing scrolls. */
+function keyboardToFront(z) {
+  const p = panes.get(active[z]);
+  if (p && p.kind === 'term') focusTerm(p);
+}
+
 function setActive(id) {
   const p = panes.get(id);
   if (!p) return;
@@ -4436,9 +4451,7 @@ function setActive(id) {
   try { p.tab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch { /* older engines */ }
   if (p.kind === 'term') {
     p.fit.fit();
-    /* In chat view the caret belongs in the composer; the xterm is only focused when a dialog has
-       brought it forward (chatSkinPrompt). A hidden xterm cannot take focus anyway. */
-    if (p.view === 'chat' && !(p.chatSkin && p.chatSkin.promptKind)) chatSkinFocus(p); else p.term.focus();
+    focusTerm(p);
   }
   // auto-reveal: the explorer follows the active file tab (skips synthetic ::tabs)
   if (p.kind === 'view' && p.path && EXPLORER.autoReveal && !String(p.path).startsWith('::')) void revealPath(p.path);
@@ -4876,7 +4889,7 @@ function makeTab(id, name, iconName) {
     try { ev.dataTransfer.setData('application/x-aios-tab', String(id)); } catch { /* older engines */ }
     tab.classList.add('dragging');
   });
-  tab.addEventListener('dragend', () => { dragTab = null; tab.classList.remove('dragging'); clearDropHint(); });
+  tab.addEventListener('dragend', () => endTabDrag(tab));
   tab.addEventListener('dragover', (ev) => {
     if (!dragTab) return;
     const p = panes.get(id);
@@ -4899,9 +4912,32 @@ function makeTab(id, name, iconName) {
     if (dragTab.group) tgMoveGroup(dragTab.zone, dragTab.group, id, (ev.clientX - r.left) > r.width / 2);   // a pill was dragged: the whole group moves
     else moveTab(dragTab.zone, dragTab.id, id, (ev.clientX - r.left) > r.width / 2);
     clearDropHint();
+    const moved = dragTab;
     dragTab = null;
+    focusAfterTabDrop(moved);
   });
   return tab;
+}
+
+/* A DROPPED TAB COMES TO THE FRONT, as in a browser. A tab is a button, so pressing it to drag takes the
+   keyboard out of the terminal; a drag never ends in a click, and the click is the only thing that
+   activates a tab and puts the caret back. Without this the keyboard stayed on the dragged button, or on
+   nothing once the strip was repainted, and typing reached no session.
+   Two cases keep what was in front and only get the keyboard back: a group pill (it names no single tab),
+   and a restored placeholder, which resumes its session when activated — moving it must not do that. */
+function focusAfterTabDrop(d) {
+  if (!d) return;
+  const dp = d.group ? null : panes.get(d.id);
+  if (dp && dp.kind !== 'restore') setActive(d.id); else keyboardToFront(d.zone);
+}
+/* A tab or a pill let go WITHOUT a drop (on itself, outside the strip, Escape): the press took the keyboard all the same, so
+   it goes back to the tab in front. Every drop that was taken has cleared dragTab by now. */
+function endTabDrag(el) {
+  const letGo = dragTab;
+  dragTab = null;
+  el.classList.remove('dragging');
+  clearDropHint();
+  if (letGo) keyboardToFront(letGo.zone);
 }
 
 let dragTab = null;
@@ -5297,10 +5333,10 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
     if (e.type === 'keydown' && handleChord(e)) return false; // ⌘⌥G chords win everywhere
     if ((e.metaKey || e.ctrlKey) && ['k', 'p', 'j'].includes(e.key.toLowerCase())) return false; // app shortcuts win
     /* Option types the character your keyboard makes, when it makes a plain one. */
-    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
+    if (e.type === 'keydown') { const ch = optionComposedChar(e); if (ch) { e.preventDefault(); noteKeys(id, ch); window.glassShell.ptyWrite(id, ch); return false; } }   // preventDefault: no second copy via keypress
     /* Shift+Enter is a newline, not a send (see shiftEnterSeq) — in a Claude session only. A plain shell has no use for ESC CR:
        bash rings the bell and the command does not run (0.15.1 review). */
-    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
+    if (e.type === 'keydown') { const nl = (panes.get(id) || {}).isSession ? shiftEnterSeq(e) : null; if (nl) { e.preventDefault(); noteKeys(id, nl); window.glassShell.ptyWrite(id, nl); return false; } }   // preventDefault: no second \r via keypress
     const clip = termClipboardKey(e, IS_MAC, term.hasSelection(), IS_LINUX);
     if (clip === 'copy') {
       // preventDefault so the keystroke stays handled: no ^C for the pty, and on Ctrl+Shift+C
@@ -5335,11 +5371,11 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
        Claude Code were being read as a series of submissions instead of one block. The
        hand-rolled path was not just redundant, it was the wrong one. ⌘C still needs help
        (xterm has no native copy for a terminal selection), which is why it stays. */
-    if (k === 'ArrowLeft') { window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
-    if (k === 'ArrowRight') { window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
+    if (k === 'ArrowLeft') { noteKeys(id, '\x01'); window.glassShell.ptyWrite(id, '\x01'); return false; }   // line start
+    if (k === 'ArrowRight') { noteKeys(id, '\x05'); window.glassShell.ptyWrite(id, '\x05'); return false; }  // line end
     if (k === 'ArrowUp') { term.scrollToTop(); return false; }
     if (k === 'ArrowDown') { term.scrollToBottom(); return false; }
-    if (k === 'Backspace') { window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
+    if (k === 'Backspace') { noteKeys(id, '\x15'); window.glassShell.ptyWrite(id, '\x15'); return false; }   // clear the line
     return true;
   });
   // the container can change size without a window resize (splitter drag, zone expand,
@@ -5364,6 +5400,8 @@ function wireTermPane(id, p, { el, twrap, cwd }) {
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
   term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
+  /* #382: an input method holds text the terminal has not been given yet. */
+  if (term.textarea) term.textarea.addEventListener('compositionstart', () => { const inp = window.glassShell.ptyInput(id); if (inp) p.imeAt = inp.n; });
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5487,6 +5525,12 @@ function busTextWaiting(p) {
   let at = head.length;
   for (const piece of shown) { const i = p.busTyped.indexOf(piece, at + 1); if (i < 0) return false; at = i + piece.length; }
   return p.busTyped.length - last.length > at && p.busTyped.endsWith(last);
+}
+/* Every key counts the same, whichever way it goes in: the ones attachCustomKeyEventHandler writes itself (⌘← ⌘→ ⌘⌫, Shift+Enter,
+   a character made with Option) are noted here as term.onData notes the rest. */
+function noteKeys(id, d) {
+  const p = panes.get(id);
+  if (p) { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); }
 }
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
@@ -5715,8 +5759,11 @@ function fitTerms() {
 window.glassShell.onPtyData((m) => {
   const p = panes.get(m.id);
   if (!p || p.kind !== 'term') return;
+  const drawn = m.data.lastIndexOf('\x1b[?25h'), hid = m.data.lastIndexOf('\x1b[?25l');
+  if (drawn !== hid) p.frameOpen = hid > drawn;   // Claude Code hides the cursor while it paints a frame (chatSkinFrameState)
   p.lastPtyAt = Date.now();   // the chat view's "working" indicator and stalled-transcript check read this
   p.term.write(m.data, p.chatSkin && p.view === 'chat' ? () => { chatSkinFrameState(p.chatSkin, m.data); chatSkinScreenSoon(m.id, p); } : undefined);   // the callback fires once xterm has PARSED the bytes
+  boxLookSoon(m.id, p);   // #382
   if (UNATTENDED !== 'off' && p.isSession && !p.uaDone && RESUME_CMD.test(p.cmd || '')) unattendedScan(m.id, p, m.data);
   if (p.scheduleAtlasClear) p.scheduleAtlasClear((m.data || '').length);   // volume-gated; see its definition
   // pty-grade theater: tail the latest meaningful output line into the ticker
@@ -6860,6 +6907,7 @@ function mountLivePane(m, s, o, u) {
   const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
               isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
   if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  p.caretMoved = true;   // what was typed here before is not known (a reloaded window), so the caret's place proves nothing until the next Enter
   if (s && s.manual) p.manualName = true;
   const group = (s && s.group) || (o && o.group) || '';
   if (group && tabGroups.has(group)) p.group = group;
@@ -7734,7 +7782,7 @@ function openTerminalHere(p, isDir) {
 }
 function sendPathToTerminal(p) {
   const id = active.term != null ? active.term : (active.main != null && panes.get(active.main)?.kind === 'term' ? active.main : null);
-  if (id != null) { if (untypable(p)) return; window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
+  if (id != null) { if (untypable(p)) return; noteKeys(id, 'path'); window.glassShell.ptyWrite(id, xQuote(p) + ' '); setActive(id); }
   else toast(t('ctx.openTerminalFirst'));
 }
 
@@ -9454,7 +9502,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, Edit defenses)
+    for (const [n, glyph] of [[1, 'users'], [2, 'robot'], [3, 'sparkles'], [4, 'inbox'], [5, 'chat'], [6, 'layout'], [7, 'wrench']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.22.0: teams that report, tasks agents can handle, a face and a card of your own, a message waits for unsent text, Chat view with one-tap answers and a plain style, back where you were, repairs)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9547,7 +9595,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0', '0.22.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -11835,21 +11883,116 @@ function promptBoxAt(p) {
    dim cells, or any text with the caret still in front of it, chatSkinCaretAtStart), or 'unknown' (no box on screen).
    Only the LIVE box counts: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last ❯
    anywhere could be a stale row above a dialog, read as an empty prompt), or with ! (its shell mode, never an empty box). */
+/* #382: is the text in the box known to be Claude Code's own, whatever its colour and wherever the cursor is? Only on proof, for
+   the last Enter this window sent to that terminal:
+    · nothing was put there after it (preload ptyInput: no key, paste, drop or text the App types; and no input method open);
+    · the box was then seen blank, between frames, while the turn ran. The Enter alone proves nothing: it can add a line, close
+      an editor, bring an old message back or be lost, and the text is then still there or there again;
+    · that turn ended by itself, in a session that runs here only (main session:turnEnded);
+    · it is still the text that was there when all of that was checked;
+    · and the cursor is not right behind it, and it names no file with @: that is how text looks that came in without a key (a
+      connected IDE's mention, a message stopped from the phone).
+   Anything else keeps the answer the rest of promptBoxState gives. */
+const BOX_LOOK_MS = 150, BOX_SETTLE_MS = 1000, BOX_ASK_AGAIN_MS = 1500, BOX_ASKS = 8, BOX_FRAME_MS = 300, BOX_FRAME_WAITS = 10, BOX_START_MS = 5000, BOX_TWICE_MS = 300, BOX_LATE_MS = 100, BOX_AGAIN_MS = 50;
+const boxShows = (at) => { let s = ''; for (let y = at.top; y < at.bottom; y++) s += at.b.getLine(y).translateToString(true); return s.replace(/\s+/g, ''); };
+/* Could this text have come in without a key? */
+function boxFromOutside(at) {
+  const b = at.b, y = b.baseY + b.cursorY;
+  let last = at.bottom - 1;
+  while (last > at.top && !b.getLine(last).translateToString(true).trim()) last--;
+  const end = b.getLine(last).translateToString(true).length;
+  return (y === last && (b.cursorX === end || b.cursorX === end + 1)) || (y === last + 1 && b.cursorX <= 2) || /@/.test(boxShows(at));
+}
+/* What is drawn after the ❯: 'text', 'grey' (all of it dim), or '' when there is nothing. */
+function boxInk(at) {
+  const { b, top, bottom } = at;
+  const c = b.getNullCell();
+  let grey = false;
+  for (let y = top; y < bottom; y++) {
+    const line = b.getLine(y);
+    for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
+  }
+  return grey ? 'grey' : '';
+}
+/* Output that comes in while a look is waiting gets a look of its own after it: that one may run before the output is on screen, and
+   Claude Code may draw nothing more until its turn ends. */
+function boxLookSoon(id, p) {
+  if (!p.isSession) return;
+  if (p.boxLook) { p.boxLookMore = true; return; }
+  const due = Date.now() + BOX_LOOK_MS;
+  p.boxLook = setTimeout(() => {
+    const more = p.boxLookMore;
+    p.boxLook = 0; p.boxLookMore = false;
+    try { boxLook(id, p, Date.now() - due > BOX_LATE_MS); } catch { p.boxSeen = null; }
+    if (more) boxLookSoon(id, p);
+  }, BOX_LOOK_MS);
+}
+/* The input this look is about, or null when there is nothing to follow. */
+function boxInput(id, p) {
+  const inp = window.glassShell.ptyInput(id);
+  return inp && inp.enterAt && p.imeAt !== inp.n && !p.attached && !p.exited && p.sessionId ? inp : null;
+}
+function boxLook(id, p, late = false) {
+  const inp = boxInput(id, p);
+  if (!inp) { p.boxSeen = null; return; }
+  let s = p.boxSeen;
+  if (!s || s.n !== inp.n || s.sid !== p.sessionId) s = p.boxSeen = { id, n: inp.n, sid: p.sessionId, since: inp.enterAt, blank: false, text: null, own: false, asks: 0, quietAt: 0, ranAt: 0, not: false };
+  if (s.not) return;
+  /* Between frames only. A cursor that stays hidden is no frame: after a while it is looked at all the same. */
+  if (p.frameOpen && Date.now() - (p.lastPtyAt || 0) < BOX_FRAME_MS && (p.frameWaits = (p.frameWaits || 0) + 1) < BOX_FRAME_WAITS) { boxLookSoon(id, p); return; }
+  p.frameWaits = 0;
+  const at = promptBoxAt(p);
+  if (chatSkinSpinnerLine(p)) {
+    /* Working again after it had stopped: another turn, which this Enter did not start. Its own end is what counts now. A frame
+       drawn without the spinner is no stop.
+       Before this Enter's first spinner nothing has stopped yet: the box may have been looked at before Claude Code drew anything,
+       and the page then held up. So its turn gets BOX_START_MS to show, from the first look without one. A turn from elsewhere that
+       starts in that time is taken for this Enter's. That is safe: turnEnded then checks everything since the Enter. */
+    if (s.own || (s.quietAt && Date.now() - s.quietAt > (s.ranAt ? BOX_SETTLE_MS : BOX_START_MS))) Object.assign(s, { since: Date.now(), blank: false, own: false });
+    s.text = null; s.quietAt = 0;
+    if (!s.ranAt) s.ranAt = Date.now();
+    const known = s.blank;
+    if (at && (at.cut || !/^❯/.test(at.first) || boxInk(at) === 'text')) s.not = true;   // no suggestion shows during a turn: this was put there
+    /* Seen twice: a draft set aside comes back a moment after the turn has begun, and that can be long after the Enter. */
+    else s.blank = !!at && Date.now() - s.since > BOX_SETTLE_MS && Date.now() - s.ranAt >= BOX_TWICE_MS;
+    if (s.not) return;
+    /* A look that comes late was held up with the page, and so was the output behind it: the screen may be an old one, and blank is
+       believed only when it still is a moment later. Once: in the background every timer is late. */
+    if (s.blank && late && !known) { s.blank = false; setTimeout(() => { if (p.boxSeen === s) try { boxLook(id, p); } catch { p.boxSeen = null; } }, BOX_AGAIN_MS); return; }
+    /* In the background Claude Code draws a working turn once and then nothing until it ends: look again without waiting for it. */
+    if (!s.blank) setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, Math.max(BOX_TWICE_MS, BOX_SETTLE_MS - (Date.now() - s.since)));
+    return;
+  }
+  if (!s.quietAt) s.quietAt = Date.now();
+  if (!s.blank || !at || at.cut || !/^❯/.test(at.first)) return;
+  const text = boxShows(at);
+  if (s.text !== text) Object.assign(s, { text, own: false, asks: 0 });
+  if (s.own || s.asking || s.asks >= BOX_ASKS) return;
+  s.asks++; s.asking = true;
+  window.glassShell.turnEnded(id, s.sid, s.since).then((ok) => {
+    s.asking = false;
+    if (p.boxSeen !== s) return;
+    if (ok && s.text === text && s.blank) s.own = true;
+    else setTimeout(() => { if (p.boxSeen === s) boxLookSoon(id, p); }, BOX_ASK_AGAIN_MS);   // the end of a turn is written a moment after it shows
+  }, () => { s.asking = false; });
+}
+function boxIsClaudes(p, at) {
+  const s = p.boxSeen;
+  if (!s || !s.own || s.not || at.cut || boxFromOutside(at)) return false;
+  const inp = boxInput(s.id, p);
+  const alive = (pulse.lastRunning && pulse.lastRunning.alive) || [];
+  return !!inp && inp.n === s.n && p.sessionId === s.sid && alive.filter((a) => a.id === s.sid).length === 1 && boxShows(at) === s.text;
+}
 function promptBoxState(p) {
   try {
     const at = promptBoxAt(p);
     if (!at) return 'unknown';
-    const { b, top, bottom } = at;
-    const c = b.getNullCell();
     if (!at.above && /^!/.test(at.first)) return 'text';
     if (!at.above && !/^❯/.test(at.first)) return 'unknown';
-    if (!at.cut && chatSkinCaretAtStart(p, b, top)) return 'empty';   // #382: a suggestion, however it is coloured
-    let grey = false;
-    for (let y = top; y < bottom; y++) {
-      const line = b.getLine(y);
-      for (let x = y === top && !at.above ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (!ch || !ch.trim()) continue; if (!c.isDim()) return 'text'; grey = true; }
-    }
-    return !at.cut ? 'empty' : grey ? 'unknown' : 'text';
+    if (!at.cut && chatSkinCaretAtStart(p, at.b, at.top)) return 'empty';   // #382: a suggestion, however it is coloured
+    if (p.boxSeen && boxIsClaudes(p, at)) return 'empty';
+    const ink = boxInk(at);
+    return ink === 'text' ? 'text' : !at.cut ? 'empty' : ink ? 'unknown' : 'text';
   } catch { return 'unknown'; }
 }
 /* Whether the prompt box is known to hold nothing typed. No box on screen, or unreadable → not empty. */
@@ -11864,6 +12007,7 @@ function chatSkinPromptDraft(p, part = false) {
     const { b, top, bottom } = at;
     const c = b.getNullCell();
     if (!at.cut && chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
+    if (p.boxSeen && boxIsClaudes(p, at)) return '';
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
@@ -14659,8 +14803,8 @@ async function planMyDay() {
    Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
    install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
    "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
-   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
-   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more, at least 7 days
+   later. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
    DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
 const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
 function countSentLink(parent) {
@@ -14725,7 +14869,7 @@ function watchCountSeen(parent) {
     for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
   }, 250);
 }
-/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+/** After updating into 0.21.0 (or, once more, at least 7 days after the question was closed): an install that already
  *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
  *  if that question was never in view, it is asked here at the next launch. */
 async function maybeShowCountNotice() {
@@ -16843,17 +16987,21 @@ async function addMarketplaceFlow() {
    ↑↓ to move, Space toggles, Enter confirms, Esc cancels. Used by close-all (#16)
    and any other "pick several, then act" flow, so popups read the same everywhere.
    items: [{label, desc?, icon?, value, picked?, dot?}] → resolves an array of values
-   (or null on cancel). */
-function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted } = {}) {
+   (or null on cancel). fullList: for labels that are sentences (tasks, not names): they wrap to two lines, and the picker
+   has "check all / uncheck all" and a Cancel button. */
+function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty, altAction, altInFoot, enterPicksHighlighted, fullList } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-wrap';
     claimModal(wrap, () => done(null));
+    const opener = document.activeElement;   // after the claim: a list this one replaces has given the focus back by now
     /* .mcheck: the picker fits the window, whatever its height — the list scrolls and the title, filter and button stay
        on screen (#144: on a 14-inch Windows laptop the "Resume selected" button sat below the bottom edge). */
     wrap.innerHTML = `<div class="modal mcheck"><div class="mtitle"></div><div class="msub"></div>
       <input id="checkInput" /><div class="plist"></div>
       <div class="mfoot"><span class="mhint"></span><span class="mbtns"><button class="vbtn primary mgo"></button></span></div></div>`;
+    const box = wrap.querySelector('.modal');
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', title);
     wrap.querySelector('.mtitle').textContent = title;
     wrap.querySelector('.msub').textContent = hint || '';
     /* An ALTERNATIVE ROUTE, not an item in the list. "Use Claude's own picker instead" was a row
@@ -16877,6 +17025,10 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
     const input = wrap.querySelector('#checkInput');
     input.placeholder = placeholder || t('modal.filterPlaceholder');
     const list = wrap.querySelector('.plist');
+    /* The focus stays in the filter box while the arrows move, so a screen reader is told which row they are on. */
+    list.id = 'checkList'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-multiselectable', 'true'); list.setAttribute('aria-label', title);
+    for (const [k, v] of [['role', 'combobox'], ['aria-expanded', 'true'], ['aria-controls', 'checkList']]) input.setAttribute(k, v);
+    go.setAttribute('aria-live', 'polite');   // the number on the button, said as rows are checked
     /* After a click in the list the focus goes back to the filter box: Enter and the arrows are read there, and a row is
        not focusable, so the click left the focus on <body> and the next Enter went nowhere (#144). Given back on click
        rather than kept by cancelling mousedown, which would also stop the list's scrollbar being dragged. */
@@ -16900,11 +17052,23 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       list.scrollTop = keep;
       return true;
     };
-    const done = (val) => { wrap.remove(); resolve(val); };
+    const done = (val) => { wrap.remove(); if (val === null && opener && opener.isConnected) opener.focus({ preventScroll: true }); resolve(val); };
     const chosen = () => state.filter((s) => s.on && !s.act).map((s) => s.value);
+    /* Check all and uncheck all act on the rows the filter shows, as Glass's picker does. */
+    const allOn = () => filtered.every((s) => s.on);
+    let all = null;
+    if (fullList) {
+      box.classList.add('mfull');
+      all = el('button', 'malt'); all.type = 'button';
+      all.addEventListener('click', (e) => { const on = !allOn(); for (const s of filtered) s.on = on; paint(); paintGo(); if (e.detail) input.focus({ preventScroll: true }); });   // clicked, not pressed: the arrows and space are for the list again
+      box.insertBefore(all, list);
+      const cancel = el('button', 'vbtn', t('modal.cancel')); cancel.type = 'button';
+      cancel.addEventListener('click', () => done(null));
+      go.before(cancel);
+    }
     // allowEmpty: for a "which of these do you want?" list, zero is a real answer
     // (hide every card); for close-all it isn't, so confirm stays disabled there.
-    const paintGo = () => { const n = state.filter((s) => s.on && !s.act).length; go.textContent = (confirmLabel || t('modal.confirm')) + (n ? ` (${n})` : ''); go.disabled = !n && !allowEmpty; };
+    const paintGo = () => { const n = state.filter((s) => s.on && !s.act).length; go.textContent = (confirmLabel || t('modal.confirm')) + (n ? ` (${n})` : ''); go.disabled = !n && !allowEmpty; if (all) all.textContent = t(allOn() ? 'modal.uncheckAll' : 'modal.checkAll'); };
     /* The remainder must be VISIBLE, not merely reachable. A list that silently stops looks
        complete — the operator has no way to know 149 more exist below. */
     const paintTail = () => {
@@ -16939,11 +17103,13 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
           return;
         }
         r.className = 'prow check' + (idx === sel ? ' on' : '');
+        r.id = 'checkRow' + idx; r.setAttribute('role', 'option'); r.setAttribute('aria-selected', String(it.on));
         const bx = document.createElement('span'); bx.className = 'pcheck' + (it.on ? ' ticked' : '');
         bx.innerHTML = it.on ? icon('check', 11) : '';
         r.appendChild(bx);
         if (it.dot) { const d = document.createElement('span'); d.className = 'pindot ' + it.dot; r.appendChild(d); }
         const lb = document.createElement('span'); lb.className = 'plabel'; lb.textContent = it.label;
+        if (fullList) lb.title = it.label;
         r.appendChild(lb);
         if (it.desc) { const d = document.createElement('span'); d.className = 'pdesc'; d.textContent = it.desc; r.appendChild(d); }
         r.addEventListener('click', () => { it.on = !it.on; sel = idx; paint(); paintGo(); });   // the clicked row is also the highlighted one, so Enter acts on what the hand just touched
@@ -16953,11 +17119,12 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       paintTail();
       const on = list.querySelector('.prow.on');
       if (on && !HOVER_PAINT) on.scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', on ? on.id : '');
     }
     input.addEventListener('input', () => {
       const q = input.value.trim().toLowerCase();
       filtered = q ? state.filter((it) => (it.label + ' ' + (it.desc || '') + ' ' + (it.hay || '')).toLowerCase().includes(q)) : state;
-      shown = ROWS_PAGE; sel = 0; paint();
+      shown = ROWS_PAGE; sel = 0; paint(); paintGo();
     });
     list.addEventListener('scroll', () => {
       if (list.scrollTop + list.clientHeight >= list.scrollHeight - 40) grow();
@@ -16971,6 +17138,7 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
       else if (e.key === ' ') { e.preventDefault(); const it = filtered[sel]; if (it && !it.act) { it.on = !it.on; paint(); paintGo(); } }
       else if (e.key === 'Enter') {
         e.preventDefault();
+        if (e.repeat) return;   // an Enter still held down from opening the picker never confirms it
         /* Enter on an action row runs THAT row. Without this, keyboard users confirmed the whole
            selection while looking straight at "Show 10 more" — the mouse and the keyboard would
            have done two different things from the same highlighted row. */
@@ -16982,10 +17150,20 @@ function checkModal(title, items, { placeholder, hint, confirmLabel, allowEmpty,
         if (enterPicksHighlighted && it && !state.some((s) => s.on)) { done([it.value]); return; }
         if (state.some((s) => s.on) || allowEmpty) done(chosen());
       }
-      else if (e.key === 'Escape') { e.preventDefault(); done(null); }
+    });
+    /* Esc cancels from the buttons too, and Tab stays inside the picker. */
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(null); return; }
+      if (e.key !== 'Tab') return;
+      const stops = [...wrap.querySelectorAll('input, button:not(:disabled)')], to = stops.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
+      if (to < 0 || to >= stops.length) { e.preventDefault(); stops[to < 0 ? stops.length - 1 : 0].focus(); }
     });
     go.addEventListener('click', () => { if (state.some((s) => s.on) || allowEmpty) done(chosen()); });
-    wrap.addEventListener('click', (e) => { if (e.target === wrap) done(null); });
+    /* A click outside cancels; the second half of the double click that opened the picker is not one. */
+    wrap.addEventListener('click', (e) => { if (e.target === wrap && e.detail < 2) done(null); });
+    /* A click on the title, between the rows or on a disabled button takes the focus nowhere: back to the filter box, where Esc,
+       the arrows and space are read. */
+    wrap.addEventListener('focusout', () => setTimeout(() => { if (wrap.isConnected && !wrap.contains(document.activeElement)) input.focus({ preventScroll: true }); }));
     document.body.appendChild(wrap);
     paint(); paintGo(); input.focus();
   });
@@ -17635,25 +17813,14 @@ async function pickDaily() {
   ], '');
   if (v) void runWhere('/aios:' + v, v);
 }
+/** Go with agents: the row in the panel, the rail icon and the shortcut. Every open line, all checked, as in Glass; only what is confirmed starts. */
 async function pickSuggestion() {
   const suggestions = (await window.glassShell.aiosLists()).suggestions.filter((x) => !agentsStarting.has(x.raw));   // not one that is starting, or that started and could not be marked
   if (!suggestions.length) { toast(t('suggestion.none')); return; }
-  const v = await listModal(t('suggestion.title'), suggestions.map((x) => ({ label: suggestionLabel(x.task).slice(0, 120), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), icon: 'md', value: x })), t('suggestion.placeholder'));
-  if (!v || agentsStarting.has(v.raw)) return;   // the card may have started it while the list was open
-  agentsStarting.add(v.raw);   // held as the card holds one, until it is marked
-  agentsRepaint();
-  let sent = false, marked = false;
-  try {
-    if (v.agent) sent = await runWhere('/aios:agent ' + v.agent + ' — ' + v.task, v.agent);
-    else if (v.command) sent = await runWhere(v.command + (v.url ? ' ' + v.url : ''), v.command.replace(/^\/(aios:)?/, '').split(/\s/)[0]);
-    /* An agent has it now: stamp the line (🚀), as Glass does, so the count drops and the same
-       line is not handed out twice. Backing out of "run where?" hands nothing over. */
-    if (sent) marked = await window.glassShell.aiosStampSuggestion(v.raw).catch(() => false);
-  } finally {
-    if (!sent || marked) agentsStarting.delete(v.raw);
-    else toast(t('suggestion.notMarked', { task: suggestionLabel(v.task).slice(0, 60) }));
-    agentsRepaint();
-  }
+  const chosen = await checkModal(t('pulse.goWithAgents'), suggestions.map((x) => ({
+    label: suggestionLabel(x.task), desc: x.agent ? t('suggestion.agentDesc', { agent: x.agent }) : t('suggestion.commandDesc', { command: x.command || '' }), value: x,
+  })), { hint: t('suggestion.hint'), confirmLabel: t('suggestion.start'), fullList: true });
+  if (chosen) await runSuggestions(chosen);
 }
 async function ingestFlow() {
   const src = await inputModal(t('ingest.title'), t('ingest.placeholder'));

@@ -38,16 +38,18 @@ test('Every App terminal goes through the locale default', () => {
 });
 
 test('pbcopy really needs it (macOS only) — with the default, a UTF-8 arrow round-trips', { skip: process.platform !== 'darwin' ? 'macOS pasteboard' : false }, () => {
-  /* The measured mechanism, kept as a live check: pbcopy decodes stdin by the process locale. */
+  /* The measured mechanism, kept as a live check: pbcopy decodes stdin by the process locale.
+     On the font board, never the general one: that is the clipboard of whoever is using this computer. */
+  const BOARD = ['-pboard', 'font'];
   const cp = require('child_process') as typeof import('child_process');
   let saved = '';
-  try { saved = cp.execFileSync('/usr/bin/pbpaste', { encoding: 'utf8' }); } catch { return; }   // no pasteboard (CI, ssh)
+  try { saved = cp.execFileSync('/usr/bin/pbpaste', BOARD, { encoding: 'utf8' }); } catch { return; }   // no pasteboard (CI, ssh)
   const text = 'a→b — á';
   try {
-    cp.execFileSync('/usr/bin/pbcopy', { input: text, env: withDefaultLocale({ PATH: '/usr/bin:/bin' }, 'darwin') });
-    assert.equal(cp.execFileSync('/usr/bin/pbpaste', { encoding: 'utf8', env: { LANG: 'C.UTF-8' } }), text);
+    cp.execFileSync('/usr/bin/pbcopy', BOARD, { input: text, env: withDefaultLocale({ PATH: '/usr/bin:/bin' }, 'darwin') });
+    assert.equal(cp.execFileSync('/usr/bin/pbpaste', BOARD, { encoding: 'utf8', env: { LANG: 'C.UTF-8' } }), text);
   } finally {
-    cp.execFileSync('/usr/bin/pbcopy', { input: saved, env: { LANG: 'C.UTF-8' } });
+    cp.execFileSync('/usr/bin/pbcopy', BOARD, { input: saved, env: { LANG: 'C.UTF-8' } });
   }
 });
 
