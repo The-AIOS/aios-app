@@ -295,7 +295,7 @@ export function needsTaskFile(task: string | undefined): boolean {
 }
 
 /** Does a prompt the App types itself (task:handoff) go by file? What needsTaskFile sends, and on Windows a text with quotes
- *  in it, so that it arrives whole. The bus sends every task by file there. */
+ *  or a percent sign in it, so that it arrives whole. The bus sends every task by file there. */
 export function promptByFile(prompt: string, platform: NodeJS.Platform): boolean {
   return needsTaskFile(prompt) || splitsAsNativeArg(prompt, typedShellFor(platform), platform);
 }

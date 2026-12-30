@@ -9466,10 +9466,10 @@ function addDirArgs(...files) {
   for (const f of files) { const s = String(f || ''); const i = xSepIdx(s); if (i > 0) dirs.add(s.slice(0, i)); }
   return [...dirs].map((d) => ' --add-dir ' + shq(d)).join('');
 }
-/* A line with quotes in it arrives whole on Windows: PowerShell hands a program such a text in pieces, so there the session
-   is told to read it from a file (task:handoff). Mirrors core's splitsAsNativeArg (quotedLine.test.ts pins the two together).
+/* A line with quotes in it arrives whole on Windows: PowerShell hands a program such a text in pieces, and a percent sign or
+   an address can change on the way, so there the session is told to read it from a file (task:handoff). Mirrors core's splitsAsNativeArg (quotedLine.test.ts pins the two together).
    Text the App writes itself uses “ ” instead: a first install's setup brief is typed, never a file in a folder to trust. */
-const splitsTyped = (text) => IS_WIN && /"|\\$/.test(String(text || ''));
+const splitsTyped = (text) => { const s = String(text || ''); return IS_WIN && (/["%]|\\$/.test(s) || (!s.includes(' ') && /[&|<>^]/.test(s))); };
 /** What to type for `prompt` in a session about to start: itself, as before, or the line that names its file. Null when the
     file could not be written: that is said, and nothing starts. */
 async function typedWhole(prompt, name) {
