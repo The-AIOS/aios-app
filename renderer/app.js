@@ -11965,7 +11965,7 @@ function boxFromOutside(at) {
   for (let x = 0; x < line.length; x++) {
     line.getCell(x, cell);
     const ch = cell.getChars();
-    if (!ch || !ch.trim()) continue;
+    if (!ch) continue;   // a cell nobody wrote; a space that was typed is part of the text
     const width = typeof cell.getWidth === 'function' ? cell.getWidth() : 1;
     end = x + (width > 0 ? width : 1);
   }
