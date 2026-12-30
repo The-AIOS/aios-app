@@ -32,7 +32,7 @@ type Pane = { kind: string; name: string; sessionId: string | null; exited?: boo
 type Entry = { name: string; id: string; pid: number; status: string };
 
 /** Two panes named `update`, two live sessions behind them — the case the operator hit. */
-function harness(opts: { killBehavior: string; running: Entry[]; panes: Array<[number, Pane]>; ticks?: Array<(r: Entry[]) => Entry[]> }) {
+function harness(opts: { killBehavior: string; running: Entry[]; panes: Array<[number, Pane]>; ticks?: Array<(r: Entry[]) => Entry[]>; box?: string }) {
   const panes = new Map<number, Pane>(opts.panes);
   const pulse = { lastRunning: { running: opts.running.slice() } };
   const closed: number[] = [];
@@ -58,12 +58,14 @@ function harness(opts: { killBehavior: string; running: Entry[]; panes: Array<[n
     grab(/const paneOf = \(name, id\) => \{[\s\S]*?\n\};/, 'paneOf', true),
     grab(/async function watchThenKill\([\s\S]*?\n\}/, 'watchThenKill'),
     grab(/async function endSession\([\s\S]*?\n\}/, 'endSession'),
+    grab(/function boxHasDraft\([\s\S]*?\n\}/, 'boxHasDraft'),
+    grab(/function heldByDraft\([\s\S]*?\n\}/, 'heldByDraft'),
   ].join('\n');
 
   const window = { glassShell: { sessionSignal: async (pid: number, sig: string) => { signals.push([pid, sig]); return true; } } };
   const fns = new Function(
     'panes', 'pulse', 'window', 'statusInfo', 'closePane', 'toast', 't', 'submitToPty', 'setActive',
-    'KILLBEHAVIOR', 'listModal', 'setTimeout', 'Date',
+    'KILLBEHAVIOR', 'listModal', 'setTimeout', 'Date', 'promptBoxState',
     `${src}\nreturn { endSession, watchThenKill };`,
   )(
     panes, pulse, window,
@@ -77,6 +79,7 @@ function harness(opts: { killBehavior: string; running: Entry[]; panes: Array<[n
     async () => null,
     fakeSetTimeout,
     fakeDate,
+    () => opts.box || 'empty',
   ) as { endSession: (a: Record<string, unknown>) => Promise<unknown>; watchThenKill: (t: unknown[]) => Promise<void> };
 
   return { ...fns, closed, signals, typed, toasts };
@@ -120,14 +123,22 @@ test('Capture & close on one of two same-named tabs closes that tab once the cap
   assert.deepEqual(h.signals, [], 'the other session receives nothing');
 });
 
+test('Capture & close on a session with text not sent types nothing and closes nothing (#490)', async () => {
+  const h = harness({ killBehavior: 'capture', running: bothLive(), panes: twoUpdates(), box: 'text', ticks: [(r) => r.filter((e) => e.id !== 'sB')] });
+  assert.equal(await h.endSession({ name: 'update', paneId: 2 }), null);
+  await settle();
+  assert.deepEqual([h.typed, h.closed, h.signals], [[], [], []]);
+  assert.deepEqual(h.toasts, ['run.boxHasText|{"name":"update"}'], 'and says why');
+});
+
 test('Close all with kill closes the picked session even when its name is shared', async () => {
   const h = harness({
     killBehavior: 'kill', running: bothLive(), panes: twoUpdates(),
     ticks: [(r) => r, (r) => r.map((e) => (e.id === 'sA' ? { ...e, status: 'busy' } : e)), (r) => r.filter((e) => e.id !== 'sA')],
   });
-  const call = /void watchThenKill\((picked\.filter[^;]*)\);/.exec(app);
-  assert.ok(call, 'closeAllSessions must hand watchThenKill the picked sessions');
-  const targets = new Function('picked', 'primary', `return ${call![1]};`)([{ name: 'update', id: 'sA', pid: 101 }], 'aios') as unknown[];
+  const call = /void watchThenKill\((sent\.filter[^;]*)\);/.exec(app);
+  assert.ok(call, 'closeAllSessions must hand watchThenKill the picked sessions it typed into');
+  const targets = new Function('sent', 'primary', `return ${call![1]};`)([{ name: 'update', id: 'sA', pid: 101 }], 'aios') as unknown[];
   await h.watchThenKill(targets);
   assert.deepEqual(h.closed, [1]);
   assert.deepEqual(h.signals, []);

@@ -54,6 +54,26 @@ test('a plain turn: what the operator typed, the answer, the close of the turn',
   assert.equal(t2.snapshot().turnOpen, true);
 });
 
+test('a note Claude wrote while it worked is shown, once, in its place; no other thinking is (#489)', () => {
+  const thought = (thinking: string, thinkingDisplay?: string): string => asst({ type: 'thinking', thinking }, 'tool_use', thinkingDisplay ? { thinkingDisplay } : {});
+  const lines = [
+    userStr('fix the list, and what is in the picture?'),
+    toolUse('t1', 'Read', { file_path: '/p/a.txt' }), toolResult('t1', 'x'),
+    thought('The picture shows a `red` bicycle.', 'updates'),
+    thought('', 'updates'), thought('  \n ', 'updates'), thought('', 'omitted'), thought('words, but omitted', 'omitted'), thought('private reasoning'),
+    toolUse('t2', 'Bash', { command: 'ls' }), toolResult('t2', 'y'),
+  ];
+  const t = createTranscriptTracker(), items = t.feedAll(lines).items;
+  assert.deepEqual(items.map((i) => i.role), ['user', 'tool', 'system', 'tool'], 'between the same two steps');
+  const note = items[2];
+  assert.deepEqual([note.text, note.note, note.ts], ['The picture shows a `red` bicycle.', true, ts], 'as written: the page renders it');
+  assert.equal(t.snapshot().turnOpen, true, 'a note does not end the turn');
+  assert.equal(createTranscriptTracker().feedAll(lines).items[2].uuid, note.uuid, 'read again after a restart it is the same row, not a second one');
+  assert.equal(byRole(items, 'assistant').length, 0, 'it is not a reply');
+  const last = createTranscriptTracker(); last.feed(userStr('q'));
+  assert.equal(last.feed(asst({ type: 'thinking', thinking: 'a note' }, 'end_turn', { thinkingDisplay: 'updates' })).turnOpen, undefined);
+});
+
 test('turn_duration closes the turn even when no end_turn text was seen', () => {
   const t = createTranscriptTracker();
   t.feed(userStr('go'));

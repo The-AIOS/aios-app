@@ -60,6 +60,22 @@ test('the panel-card reorder is untouched: it only acts on a card drag', () => {
   assert.match(app, /return c && dragCardId && c\.id !== dragCardId \? c : null;/, 'a row drag sets no dragCardId, so the card drop ignores it');
 });
 
+test('however a row drag ends, the keyboard goes back to the tab in front, and the session does not come forward (#475)', () => {
+  const run = (dragRow: unknown, held = false): unknown[] => {
+    const did: unknown[] = [];
+    new Function('did', `let dragRow = ${JSON.stringify(dragRow)}, runRepaintHeld = ${held}; const document = { querySelectorAll: () => [] }, clearRowDropHint = () => {};
+      const renderPulseRunning = () => did.push('repaint'), keyboardToFront = (z) => did.push('front of ' + z); ${body('endRowDrag')}\n}\nendRowDrag(); endRowDrag();`)(did);
+    return did;
+  };
+  assert.deepEqual(run({ id: 1, zone: 'term', kind: 'sess' }), ['front of term'], 'let go without a drop: once, though the end of a drag is heard twice');
+  assert.deepEqual(run({ id: 1, zone: 'main', kind: 'term' }, true), ['repaint', 'front of main'], 'after the held repaint, which rebuilds the rows');
+  assert.deepEqual(run(null), [], 'no row was dragged');
+  for (const f of ['attachRowDrag', 'wireRowDropHead']) {
+    assert.match(body(f), /dragRow = null;[^\n]*\n[\s\S]*?moveTab\([^\n]*\n {4}keyboardToFront\(zone\);/, f + ': after the drop too');
+    assert.doesNotMatch(body(f), /setActive|focusAfterTabDrop/, f);
+  }
+});
+
 test('the arrows stay as the keyboard path, and still never regroup', () => {
   assert.match(body('moveSessionTab'), /moveTab\(z, paneId, order\[j\], dir > 0, true\);/);
 });

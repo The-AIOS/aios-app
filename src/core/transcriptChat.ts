@@ -46,6 +46,9 @@ export interface ChatItem {
    * refusing). Drawn as an error card, not the one-line pill (0.15.1: a multi-paragraph refusal became a giant pill).
    */
   error?: true;
+  /** A short note Claude wrote while it worked (#489). Raw markdown, like a reply, and drawn quieter than one. It is not a reply:
+   *  nothing that looks for Claude's answer (read aloud, copy, the hat and team lines, the live text) takes it for one. */
+  note?: true;
   tool?: {
     id: string; name: string; summary: string; status: 'running' | 'ok' | 'error';
     /**
@@ -341,7 +344,12 @@ export function createTranscriptTracker(): TranscriptTracker {
         running.set(toolId, item);
         u.items.push(item);
       }
-      // `thinking` blocks are deliberately not shown
+      /* A `thinking` block is shown only when Claude Code means it to be read: the line says `updates` and the block has words
+         (#489). Most are empty, and one with words but without that mark is Claude's own thinking, which stays out. */
+      else if (b.type === 'thinking' && d.thinkingDisplay === 'updates') {
+        const text = str(b.thinking);
+        if (text && id) u.items.push({ uuid: id, role: 'system', text, note: true, ...(ts ? { ts } : {}) });
+      }
     });
 
     // usage: the last real message's input side is what the context currently holds

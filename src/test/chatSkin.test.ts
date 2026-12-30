@@ -3869,6 +3869,60 @@ test('#382: Claude Code\'s suggestion never blocks a send, dimmed or not, on a W
   }
 });
 
+/* #481: the caret behind the text is counted in terminal columns, not letters. The terminal places its caret by column
+   and a wide glyph (Japanese, Chinese) fills two cells, so a check reading translateToString(true).length missed the
+   caret right behind CJK text and took a typed draft for Claude Code's own. */
+guarded('#481: the caret check behind the prompt text counts terminal columns, in Japanese and Chinese',
+  (src) => {
+    const s = slice(src);
+    const fn = (name: string): string => s.slice(s.indexOf('function ' + name + '('), s.indexOf('\n}\n', s.indexOf('function ' + name + '(')) + 2);
+    const grab = (head: string): string => s.slice(s.indexOf(head), s.indexOf('\n', s.indexOf(head)) + 1);
+    const api = new Function(grab('const chatSkinLookBack') + grab('const boxShows =') + fn('promptBoxAt') + fn('boxFromOutside') + 'return { at: promptBoxAt, outside: boxFromOutside };')() as {
+      at: (p: unknown) => unknown; outside: (at: unknown) => boolean;
+    };
+    const cols = 80;
+    /* A pane the way xterm holds it: each wide glyph takes two cells (its cell reports width 2, the next is the empty
+       second half at width 0), and cursorX is a column. The prompt glyph and its no-break space take columns 0 and 1. */
+    const isWide = (ch: string): boolean => /[\u2e80-\ua4cf\uff00-\uff60\uffe0-\uffe6]|[\u{20000}-\u{3fffd}]/u.test(ch);
+    const promptLine = (text: string) => {
+      const cells: Array<{ ch: string; width: number }> = [];
+      for (const ch of '❯\u00a0') cells.push({ ch, width: 1 });
+      for (const ch of text) {
+        const width = isWide(ch) ? 2 : 1;
+        cells.push({ ch, width });
+        for (let i = 1; i < width; i++) cells.push({ ch: '', width: 0 });
+      }
+      const columns = cells.length;
+      while (cells.length < cols) cells.push({ ch: '', width: 0 });
+      /* As xterm prints it: the second half of a wide glyph adds no character, so the string is shorter than the columns. */
+      const shown = cells.slice(0, columns).map((c) => (c.width === 0 && !c.ch ? '' : c.ch)).join('');
+      return {
+        length: cols,
+        columns,
+        translateToString: (trim?: boolean) => (trim ? shown : shown + ' '.repeat(cols - columns)),
+        getCell: (x: number, c: { ch: string; width: number; getChars: () => string; getWidth: () => number }) => {
+          const cell = cells[x] || { ch: '', width: 0 };
+          c.ch = cell.ch; c.width = cell.width;
+        },
+      };
+    };
+    const paneOf = (text: string, caret: 'start' | 'end') => {
+      const prompt = promptLine(text);
+      const plain = (row: string) => ({ length: row.length, translateToString: (trim?: boolean) => (trim ? row.replace(/\s+$/, '') : row), getCell: () => { /* */ } });
+      const rows = [plain('⏺ done'), plain(''), plain('─'.repeat(cols)), prompt, plain('─'.repeat(cols)), plain('  ⏵⏵ auto mode on')];
+      return { term: { rows: 30, buffer: { active: {
+        length: rows.length, baseY: 0, cursorY: 3, cursorX: caret === 'start' ? 2 : prompt.columns,
+        getLine: (y: number) => rows[y],
+        getNullCell: () => ({ ch: '', width: 0, getChars() { return this.ch; }, getWidth() { return this.width; } }),
+      } } } };
+    };
+    const rightBehind = (text: string): boolean => api.outside(api.at(paneOf(text, 'end')));
+    const atStart = (text: string): boolean => api.outside(api.at(paneOf(text, 'start')));
+    return rightBehind('テスト') && rightBehind('修复登录问题') && rightBehind('run the tests')
+      && !atStart('テスト') && !atStart('修复登录问题') && !atStart('run the tests');
+  },
+  (src) => src.replace(/function boxFromOutside\(at\) \{[\s\S]*?\n\}/, 'function boxFromOutside(at) {\n  const b = at.b, y = b.baseY + b.cursorY;\n  let last = at.bottom - 1;\n  while (last > at.top && !b.getLine(last).translateToString(true).trim()) last--;\n  const end = b.getLine(last).translateToString(true).length;\n  return (y === last && (b.cursorX === end || b.cursorX === end + 1)) || (y === last + 1 && b.cursorX <= 2) || /@/.test(boxShows(at));\n}'));
+
 test('#386: a caret-moving key in the terminal is noted until the next Enter or Ctrl-C, a click too; nothing else sets it', () => {
   const grabLine = (head: string): string => app.slice(app.indexOf(head), app.indexOf('\n', app.indexOf(head)) + 1);
   const at = app.indexOf('function noteOperatorKeys(');
@@ -5192,4 +5246,22 @@ test('#356: Plain draws both sides without a bubble, with a line in the chosen c
   const rules = css.split('\n').filter((l) => l.includes('.chatskin.plain') && l.includes('{'));
   assert.ok(rules.length >= 9 && rules.every((l) => /^\.chatskin\.plain /.test(l)), 'every rule of Plain is under its class, so Bubbles looks as before');
   assert.match(fs.readFileSync('src/main/aios.ts', 'utf8'), /chatStyle === 'plain' \? 'plain' : 'bubbles'/, 'anything else in the settings file is Bubbles');
+});
+
+/* ── #489: the short notes Claude writes while it works ───── */
+guarded('a note is drawn as text of its own, quieter than a reply, and only a line marked as one',
+  (src) => {
+    const up = fnBody(slice(src), 'chatSkinUpsert'), at = up.indexOf('  } else if (item.note) {');
+    assert.ok(at > up.indexOf('item.error'), 'after the reply, the tool and the error');
+    const branch = up.slice(at, up.indexOf('\n  } else {', at)) + '\n  }';
+    const drawn: string[] = [], classes = new Set<string>();
+    const rec = { text: undefined as string | undefined, node: { hidden: false, classList: { add: (...c: string[]) => c.forEach((x) => classes.add(x)) } }, body: {} };
+    const paint = new Function('rec', 'item', 'text', 'cs', 'chatRender', 'chatLinkPaths', `if (false) {\n${branch}`) as (...a: unknown[]) => void;
+    const show = (text: string): void => paint(rec, { note: true }, text, {}, (_b: unknown, t: string) => drawn.push(t), () => drawn.push('links'));
+    show('a `note`'); show('a `note`');
+    return drawn.join('|') === 'a `note`|links' && classes.has('aside') && classes.has('chat-md') && !rec.node.hidden;
+  },
+  (src) => src.replace("rec.node.classList.add('aside', 'chat-md');", ''));
+test('a note has no frame, stays on the left and is smaller than a reply', () => {
+  assert.match(css, /\.chat-note\.aside \{ align-self: flex-start; padding: 0; border: 0;[^}]*background: none; font-size: \.9em; text-align: left; white-space: normal; \}/);
 });

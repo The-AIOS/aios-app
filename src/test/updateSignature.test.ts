@@ -8,14 +8,15 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import {
   verifyUpdateSignature, judge, parseVerdict, subjectMatches, verdictArgs, withoutModulePath, installSignatureCheck,
-  isUncheckedRefusal, UNCHECKED_REFUSAL, asked, windowsPowerShell, type Run, type RunResult,
+  isUncheckedRefusal, UNCHECKED_REFUSAL, asked, windowsPowerShell, versionRefusal, type Run, type RunResult,
 } from '../core/updateSignature';
 
 const OURS = 'CN=Pulsar Labs, O=Pulsar Labs, L=George Town, C=KY';
 const LIST = [OURS];
 const FILE = 'C:\\Users\\op\\AppData\\Local\\aios-app-updater\\pending\\AIOS-Setup-0.18.3.exe';
-const said = (status: string, subject = OURS, p = FILE): RunResult =>
-  ({ ok: true, stdout: JSON.stringify({ status, subject, path: p }) + '\r\n', stderr: '' });
+const RUNNING = '0.18.2';
+const said = (status: string, subject = OURS, p = FILE, version: unknown = '0.18.3'): RunResult =>
+  ({ ok: true, stdout: JSON.stringify({ status, subject, path: p, version }) + '\r\n', stderr: '' });
 const failed = (error: string): RunResult => ({ ok: false, stdout: '', stderr: '', error });
 
 function runner(answers: Record<string, RunResult | Error>) {
@@ -30,7 +31,31 @@ function runner(answers: Record<string, RunResult | Error>) {
   return { run, calls, logs, log: (l: 'info' | 'warn', m: string) => { logs.push(`${l} ${m}`); } };
 }
 const check = (r: ReturnType<typeof runner>, env: NodeJS.ProcessEnv = {}) =>
-  verifyUpdateSignature(LIST, FILE, { run: r.run, env, log: r.log });
+  verifyUpdateSignature(LIST, FILE, { run: r.run, env, running: RUNNING, log: r.log });
+
+test('the version inside the file: higher or the same is accepted, lower or unreadable is refused', async () => {
+  const at = (v: unknown) => check(runner({ 'powershell.exe': said('Valid', OURS, FILE, v), pwsh: said('Valid') }));
+  for (const v of ['0.18.3', '0.18.2', '0.18.2.0', '0.18.10', '0.100.0', '1.0.0', ' 0.18.2 ']) assert.equal(await at(v), null, v);
+  for (const v of ['0.18.1', '0.9.9', '0.18.1.9', '0.2.0', '0.18']) {
+    const out = await at(v);
+    assert.equal(out, `the version inside the file is ${v}, lower than the running ${RUNNING}`);
+    assert.equal(isUncheckedRefusal(out), false, 'it is a verdict, so nothing offers that file again');
+  }
+  for (const v of ['', null, 18, 'latest', '1', '1.2.3.4.5', '9.9.9-beta', 'v9.9.9', '9.9.9 0.1.0', '-9.9.9']) {
+    assert.match(String(await at(v)), /^the version inside the file can't be read \(/, String(v));
+  }
+  const none = { ok: true, stdout: JSON.stringify({ status: 'Valid', subject: OURS, path: FILE }), stderr: '' };
+  assert.match(String(await check(runner({ 'powershell.exe': none }))), /can't be read \(""\)$/, 'no version in the answer');
+  assert.match(String(versionRefusal('9.9.9', '')), /^the running App's version can't be read/);
+  const other = await check(runner({ 'powershell.exe': said('Valid', 'CN=Someone, O=Someone, C=US', FILE, '0.1.0') }));
+  assert.match(String(other), /not a listed publisher/, 'the signer is judged first');
+  assert.match(verdictArgs("C:\\it's\\x.exe")[5], /version = \[string\]\(Get-Item -LiteralPath 'C:\\it''s\\x\.exe'\)\.VersionInfo\.ProductVersion \}$/, 'read from the same file');
+});
+
+test('a Mac build tells its updater not to go back to a lower version', () => {
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { build: { mac: { extendInfo: Record<string, unknown> } } };
+  assert.equal(pkg.build.mac.extendInfo.ElectronSquirrelPreventDowngrades, true);
+});
 
 test('a Valid verdict from the listed publisher is accepted; Windows PowerShell answers and PowerShell 7 is not asked', async () => {
   const r = runner({ 'powershell.exe': said('Valid') });
@@ -76,7 +101,7 @@ test('both failing refuses, as an unchecked refusal, and says why for each', asy
   const err = Object.assign(new Error(`New version 0.18.3 is not signed by the application owner: ${out}`), { code: 'ERR_UPDATER_INVALID_SIGNATURE' });
   assert.equal(isUncheckedRefusal(err), true);
   assert.equal(isUncheckedRefusal(new Error('net::ERR_INTERNET_DISCONNECTED')), false);
-  assert.match(String(await verifyUpdateSignature([], FILE, { run: r.run, env: {}, log: r.log })), new RegExp(`^${UNCHECKED_REFUSAL}: the App lists no publisher`));
+  assert.match(String(await verifyUpdateSignature([], FILE, { run: r.run, env: {}, running: RUNNING, log: r.log })), new RegExp(`^${UNCHECKED_REFUSAL}: the App lists no publisher`));
 });
 
 test('the programs are asked without PSModulePath, in any spelling, and with the path as a literal', async () => {
@@ -101,10 +126,10 @@ test('the programs are asked without PSModulePath, in any spelling, and with the
 });
 
 test('the verdict is read from the last JSON line; anything else is no verdict', () => {
-  assert.deepEqual(parseVerdict('Active code page: 65001\r\n{"status":"Valid","subject":"CN=a","path":"C:\\\\x"}\r\n'), { status: 'Valid', subject: 'CN=a', path: 'C:\\x' });
+  assert.deepEqual(parseVerdict('Active code page: 65001\r\n{"status":"Valid","subject":"CN=a","path":"C:\\\\x"}\r\n'), { status: 'Valid', subject: 'CN=a', path: 'C:\\x', version: '' });
   for (const bad of ['', 'garbage', '{}', '{"status":""}', '{"status":0}', '[1]']) assert.equal(parseVerdict(bad), null, bad);
-  assert.equal(judge({ status: 'Valid', subject: OURS, path: '' }, FILE, LIST), null, 'no path given: the subject still decides');
-  assert.equal(judge({ status: 'Valid', subject: OURS, path: FILE.toUpperCase() }, FILE, LIST), null, 'Windows paths compare without case');
+  assert.equal(judge({ status: 'Valid', subject: OURS, path: '', version: '1.0.0' }, FILE, LIST, '1.0.0'), null, 'no path given: the subject still decides');
+  assert.equal(judge({ status: 'Valid', subject: OURS, path: FILE.toUpperCase(), version: '1.0.0' }, FILE, LIST, '1.0.0'), null, 'Windows paths compare without case');
   assert.equal(subjectMatches(OURS, ['CN=Pulsar Labs, O=Pulsar Labs, C=KY']), true, 'every listed key, not every subject key');
   assert.equal(subjectMatches('CN=Pulsar Labs', ['Pulsar Labs']), false, 'a bare name is no DN: never matched by CN alone');
 });
@@ -141,7 +166,7 @@ test("electron-updater's NsisUpdater takes it, and hands it the packaged list an
 
 test('wiring: main installs it, an unchecked refusal becomes the release-page offer, and the pill says why', () => {
   const updater = fs.readFileSync('src/main/updater.ts', 'utf8');
-  assert.match(updater, /installSignatureCheck\(autoUpdater, process\.platform, \(names, file\) => verifyUpdateSignature\(names, file, \{ run: nodeRun, env: process\.env, log: ulog \}\)\)/);
+  assert.match(updater, /installSignatureCheck\(autoUpdater, process\.platform, \(names, file\) => verifyUpdateSignature\(names, file, \{ run: nodeRun, env: process\.env, running: app\.getVersion\(\), log: ulog \}\)\)/);
   const onError = /autoUpdater\.on\('error', \(err\) => \{[\s\S]*?\n {2}\}\);/.exec(updater)?.[0] ?? '';
   assert.match(onError, /if \(isUncheckedRefusal\(err\)\) \{\n\s*offered\.version = fetching\.version;[\s\S]*?emit\('offer', \{ version: fetching\.version, unchecked: true \}\);\n\s*return;\n\s*\}\n\s*emit\('error'/);
   assert.match(updater, /autoUpdater\.on\('update-available', \(info\) => \{\n\s*fetching\.version = String\(info\.version \|\| ''\);/);

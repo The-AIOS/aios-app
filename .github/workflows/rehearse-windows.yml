@@ -53,5 +53,11 @@ jobs:
           node scripts/rehearse-update-windows.mjs --which-run run.json "$TAG"
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "AIOS-windows-x64-$TAG" -D candidate
 
+      # Public, and lower than any version rehearsed from here on. The App must refuse it, whatever number the feed gives it.
+      - name: The public installer of 0.22.0
+        run: |
+          curl -fsSL --retry 3 -o lower.exe https://github.com/The-AIOS/aios-app/releases/download/v0.22.0/AIOS-x64.exe
+          echo '636f13bebd37f4704ed3118b8d70fd5b30f215f4c3bf68336d1419bf028026dd *lower.exe' | sha256sum -c -
+
       - name: Install it, offer it to itself, and look
-        run: node scripts/rehearse-update-windows.mjs candidate/AIOS-x64.exe "${TAG#v}"
+        run: node scripts/rehearse-update-windows.mjs candidate/AIOS-x64.exe "${TAG#v}" lower.exe

@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { inAppSessionIds, listRunningAgents, paneOfSessions } from './aios';
 import { withToolDirs } from './toolPath';
+import type { NameEntry } from '@the-aios/surface-core/nameHolder';
 import { attachCommand, parseProcRows, tmuxHost, tmuxTarget, TMUX_PANES } from '../core/liveHolder';
 
 export interface LiveHolder {
@@ -36,4 +37,11 @@ export async function liveHolder(sessionId: string): Promise<LiveHolder | null> 
   if (!host) return at;
   const target = tmuxTarget(await read('tmux', [...host.socket, 'list-panes', '-a', '-F', TMUX_PANES]), host);
   return target ? { ...at, attach: attachCommand(target, host.socket) } : at;
+}
+
+/** The same for a session found by its NAME (#491): `held` is the live one outside the App that has it. */
+export async function namedHolder(held: NameEntry): Promise<LiveHolder> {
+  const h = await liveHolder(held.sessionId);
+  const attach = h?.pid === held.pid ? h.attach : undefined;
+  return { name: held.name, pid: held.pid, inApp: false, ...(attach ? { attach } : {}) };
 }

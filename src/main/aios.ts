@@ -4,6 +4,7 @@ import { remoteTags } from '../core/frameworkPair';
 import { quoteFor, typedShellFor } from '../core/spawnShell';
 import { obsidianRepairArgv } from './obsidianPin';
 import { nudgeShort } from '@the-aios/surface-core/nudgeCommand';
+import { parseAgentSection, stampAgentLine } from '@the-aios/surface-core/agentTasks';
 import { asksToPlan } from '../core/dayPlanned';
 import { hookCandidates, findHook } from '../core/hookPaths';
 import { lidModeOf, type LidMode } from '../core/lidAwake';
@@ -361,13 +362,14 @@ export function primaryName(): string {
 
 export interface Agent { name: string; description: string; group: string; icon?: string; keywords?: string; filePath: string; }
 
-function discoverAgentsUncached(): Agent[] {
+/** Every agent, and the files under agents/ left out only because they have no `agent` tag (#488). */
+function scanAgents(): { agents: Agent[]; untagged: string[] } {
   const root = frameworkRoot();
-  if (!root) return [];
+  if (!root) return { agents: [], untagged: [] };
   const base = path.join(root, 'agents');
   let rels: string[] = [];
-  try { rels = fs.readdirSync(base, { recursive: true }) as string[]; } catch { return []; }
-  const out: Agent[] = [];
+  try { rels = fs.readdirSync(base, { recursive: true }) as string[]; } catch { return { agents: [], untagged: [] }; }
+  const out: Agent[] = [], untagged: string[] = [];
   for (const rel of rels) {
     const b = path.basename(rel);
     if (!b.endsWith('.md') || b === '_index.md' || b.startsWith('_')) continue;
@@ -375,13 +377,14 @@ function discoverAgentsUncached(): Agent[] {
     try { if (!fs.statSync(filePath).isFile()) continue; } catch { continue; }
     let fm;
     try { fm = parseFrontmatter(fs.readFileSync(filePath, 'utf8')); } catch { continue; }
-    if (!fm.tags.map((t) => t.toLowerCase()).includes('agent')) continue;
+    if (!fm.tags.map((t) => t.toLowerCase()).includes('agent')) { if (b.toLowerCase() !== 'readme.md') untagged.push(filePath); continue; }
     const dirName = path.basename(path.dirname(rel)) || 'agents';
     out.push({ name: fm.name || b.replace(/\.md$/, ''), description: fm.description ?? '', group: dirName, icon: fm.icon, keywords: fm.keywords, filePath });
   }
-  return out.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
+  return { agents: out.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name)), untagged: untagged.sort() };
 }
-export const discoverAgents = ttlMemo(discoverAgentsUncached, 5000);
+const agentScan = ttlMemo(scanAgents, 5000);
+export const discoverAgents = (): Agent[] => agentScan().agents;
 
 /**
  * The agent a hat line names (#109), by the framework's own rule: a file agents/**\/<name>.md exists (README and _-prefixed
@@ -1151,155 +1154,7 @@ export function recentReports(limit = 5): ReportFile[] {
   return out.sort((a, b) => b.mtime - a.mtime).slice(0, limit).sort((a, b) => b.name.localeCompare(a.name)).map((o) => ({ name: o.name, path: o.path }));
 }
 
-// ── go-with-agents parsing (Glass-parity: pure, list-item guarded) ──────────
-//
-// Ported from aios-glass `src/tasks/agentParse.ts`. This copy is now held to the framework's
-// rule by its shared cases file (see parseAgentSection); Glass still carries the older text
-// until the parser moves into the surfaces' shared package. Both the bubble
-// and the picker (both listAgentSuggestions) derive from this
-// ONE parser, so they can no longer disagree, and both inherit the two guards the
-// desktop was missing: the list-item guard (a routed task is always a `- `/`* `
-// line — so the section's prose count-header/footer no longer over-count just for
-// mentioning a backticked `/command`) and cross-section done-matching (a
-// suggestion whose canonical task is checked/struck elsewhere drops out).
-
-export interface ParsedSuggestion { task: string; agents: string[]; command?: string; arg?: string; raw: string; }
-
-/** Reduce a task line to its core identity for cross-section done-matching. */
-export function taskIdentity(s: string): string {
-  return s
-    .replace(/^\s*[-*]\s*/, '')
-    .replace(/\[[ xX]\]/g, '')
-    .replace(/~~/g, '')
-    .replace(/\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a)
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[`*_#>]/g, '')
-    .replace(/\b\d{1,2}:\d{2}\b/g, '')
-    .replace(/\b\d{1,2}\s?(?:am|pm)\b/gi, '')
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-/**
- * Whether a strike makes this line done: ✅ is on the line, or no live text is left beside the strike. Live text is any
- * letter or digit that remains once the bullet, the checkbox, emojis, time slots, the struck spans and the `_(…)_`
- * annotations (the route is one) are taken away. A strike with live text beside it and no ✅ is an edit or a
- * reschedule (`~~Call Bob Tue~~ → Thu`): that task is still open. The framework's rule, held by its cases file.
- */
-function struckDone(line: string): boolean {
-  if (!/~~[^~]+~~/.test(line)) return false;
-  if (line.includes('\u2705')) return true;
-  return !/[\p{L}\p{N}]/u.test(taskIdentity(line.replace(/~~[^~]+~~/g, '').replace(/_\([\s\S]*?\)_/g, '')));
-}
-
-/** Identities of every task the note marks done anywhere (`[x]`, or struck as struckDone says). */
-export function doneIdentities(md: string): string[] {
-  const out: string[] = [];
-  for (const line of md.split(/\r?\n/)) {
-    if (!(/^\s*[-*]\s*\[[xX]\]/.test(line) || struckDone(line))) continue;
-    const id = taskIdentity(line);
-    if ([...id].length >= 4) out.push(id);
-  }
-  return out;
-}
-
-const ROUTE_MARK = ' _(\u2192';
-
-/**
- * True when a done line IS this task: the same identity, or one that contains it as whole words.
- * `Draft the deck` is done by `[x] Draft the deck for Ana`; `Review PR` is not done by
- * `[x] Review PRD`.
- */
-function doneCovers(done: string, id: string): boolean {
-  const word = /[\p{L}\p{N}]/u;
-  for (let at = done.indexOf(id); at >= 0; at = done.indexOf(id, at + 1)) {
-    const before = [...done.slice(0, at)].pop();
-    const after = [...done.slice(at + id.length)][0];
-    if (!(before && word.test(before)) && !(after && word.test(after))) return true;
-  }
-  return false;
-}
-
-/**
- * Extract the "Agents can handle" section's open, routed suggestions.
- *
- * The rule is the framework's, and `src/test/fixtures/agents-can-handle.cases.json` (a copy of
- * the framework's cases file) is what holds this to it. A line's ROUTE is what follows its first
- * ` _(→`. When it has one, the agent and the command are read from the route and nowhere else:
- * the agent is the wikilink after `agent:`, never a project wikilink in the task text (that
- * dispatched a project note as if it were an agent), and a backticked command in the task text
- * never beats the one after `command:`. A line with no route is read whole, and it too needs
- * `agent:` before a wikilink: the short `→ [[name]]` form some older notes used no longer binds.
- */
-export function parseAgentSection(md: string): ParsedSuggestion[] {
-  const lines = md.split(/\r?\n/);
-  const done = doneIdentities(md);
-  const out: ParsedSuggestion[] = [];
-  let inSection = false;
-  for (const line of lines) {
-    if (/^##\s+.*Agents can handle/i.test(line)) { inSection = true; continue; }
-    if (inSection && /^##\s/.test(line)) break;
-    if (!inSection) continue;
-    // A routed task is ALWAYS a list item — this excludes the section's prose
-    // (the count header + the `go with agents`/`/ghost` footer) that would
-    // otherwise be mis-read as a task purely for mentioning a backticked
-    // `/command` in passing (the over-count bug behind the bubble).
-    if (!/^\s*[-*]\s/.test(line)) continue;
-    if (/^\s*[-*]\s*\[[xX]\]/.test(line)) continue;             // done: checkbox form
-    if (struckDone(line)) continue;                             // done: struck with ✅, or struck whole (a strike beside live text is an edit)
-    if (line.includes('\u{1F680}')) continue;                  // 🚀 already spawned (in flight)
-    const cut = line.indexOf(ROUTE_MARK);
-    const route = cut >= 0 ? line.slice(cut + ROUTE_MARK.length) : line;
-    const at = /\bagent:/i.exec(route);
-    const agents = at
-      ? [...route.slice(at.index + at[0].length).matchAll(/\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim())
-      : [];
-    // backticked `/aios:ingest`, optionally with its argument inside the backticks
-    const cmd = route.match(/`(\/[a-z][\w:-]*)(?:[ \t]+([^`]*?))?[ \t]*`/i);
-    if (!agents.length && !cmd) continue;                      // not a routed task
-    // The task is the text before the route. A label that OPENS with a bold span is that span
-    // (older notes: `**Task** — detail`); bold further in is part of the text.
-    const label = (cut >= 0 ? line.slice(0, cut) : line).replace(/^\s*[-*]\s*(?:\u{1F916}\s*)*/u, '').trim();
-    const bold = label.match(/^\*\*(.+?)\*\*/);
-    const task = bold ? bold[1].trim() : label;
-    // Done elsewhere? Canonical task checked/struck in another section → skip.
-    const sId = taskIdentity(task);
-    if ([...sId].length >= 6 && done.some((d) => doneCovers(d, sId))) continue;
-    const sug: ParsedSuggestion = { task, agents, raw: line.trim() };
-    if (!agents.length && cmd) {
-      sug.command = cmd[1];
-      const inside = (cmd[2] ?? '').trim();
-      const mdLink = line.match(/\]\((https?:\/\/[^)]+)\)/);
-      const arg = inside || (mdLink ? mdLink[1] : line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)*_.,]+$/, ''));
-      if (arg) sug.arg = arg;
-    }
-    out.push(sug);
-  }
-  return out;
-}
-
-/**
- * Stamp 🚀 on a suggestion's line: an agent has it now. `raw` is the line as the parser returned
- * it. Only a line the parser still lists is stamped, and only inside the section, so the same
- * text in another section is never touched and a line cannot be stamped twice. Returns the new
- * note, or null when there is nothing to stamp.
- */
-export function stampAgentLine(md: string, raw: string): string | null {
-  if (!raw || !parseAgentSection(md).some((s) => s.raw === raw)) return null;
-  const parts = md.split(/(\r?\n)/);                            // lines at even indexes, their endings between
-  let inSection = false;
-  for (let i = 0; i < parts.length; i += 2) {
-    const line = parts[i];
-    if (/^##\s+.*Agents can handle/i.test(line)) { inSection = true; continue; }
-    if (inSection && /^##\s/.test(line)) break;
-    if (!inSection || line.trim() !== raw) continue;
-    parts[i] = line.replace(/\s*$/, '') + ' \u{1F680}';
-    return parts.join('');
-  }
-  return null;
-}
+// ── go with agents (the section itself is read by the shared package's agentTasks) ──
 
 /** Today's note, or undefined. The badge, the picker, the card (#221) and the stamp all read this one: an older note's tasks are
  *  not today's, and with no note for today there is nothing to hand out. */
@@ -4550,7 +4405,12 @@ export function applyStarterPack(id: string): { id: string; tasks: number; agent
 
 export interface DesignerEntry { name: string; description: string; group: string; path: string; custom: boolean; }
 /** `found`: there is an AIOS folder. An empty list without it means something else than an empty list with it (#422). */
-export interface DesignerCatalog { found: boolean; list: DesignerEntry[]; }
+export interface DesignerCatalog {
+  found: boolean;
+  list: DesignerEntry[];
+  /** The operator's own agent files that are not in `list` because they have no `agent` tag, as paths inside agents/custom (#488). */
+  untagged?: string[];
+}
 
 /**
  * Read one of the operator's own units back into the Designer's fields, so "update mine"
@@ -4594,14 +4454,16 @@ export function designerRead(relPath: string): { description: string; body: stri
 export function designerCatalog(kind: string): DesignerCatalog {
   const root = frameworkRoot();
   if (!root || !fs.existsSync(path.join(root, 'CLAUDE.md'))) return { found: false, list: [] };   // readiness()'s marker, read fresh
-  return { found: true, list: designerEntries(root, kind) };
+  if (kind !== 'agent') return { found: true, list: designerEntries(root, kind) };
+  /* Both lists from one reading made now, not from the 5-second memory: the operator adds the tag and looks again (#488). */
+  const { agents, untagged } = scanAgents(), mine = 'agents/custom/';
+  const left = untagged.map((f) => catalogPlace(root, f, path.sep).path).filter((p) => p.startsWith(mine)).map((p) => p.slice(mine.length));
+  const list = agents.map((a) => ({ name: a.name, description: a.description, group: a.group, ...catalogPlace(root, a.filePath, path.sep) }));
+  return { found: true, list, ...(left.length ? { untagged: left } : {}) };
 }
 
 function designerEntries(root: string, kind: string): DesignerEntry[] {
   const place = (abs: string) => catalogPlace(root, abs, path.sep);
-  if (kind === 'agent') {
-    return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, ...place(a.filePath) }));
-  }
   if (kind === 'skill') {
     return discoverSkills().map((s) => ({ name: s.name, description: s.description, group: s.group, ...place(s.filePath) }));
   }

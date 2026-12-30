@@ -56,13 +56,14 @@ import { watchesForTrust, isTrustPrompt, plainForTrust, TRUST_WATCH_MS, trustSes
 import { typedShellFor } from '../core/spawnShell';
 import { windowOpenAction } from '../core/linkOpen';
 import { transcriptPath, turnEndedAfter } from './transcriptSince';
+import { ownName } from './ownName';
 import { headerLine, outputLine, resizeLine, recordingName } from '../core/ttyRecord';
 import { isBusCwdGranted, setBusRoots } from './busCwd';
 import { viewHealth } from './viewHealth';
 setPanelLog(appLog);   // panel notes land in the bus trail (see panelHost)
 import * as caffeine from './caffeinate';
 import { composeBuilderBrief, slugify, type DesignerKind, type DesignerFields } from '../core/designer';
-import { taskFileInstruction, needsTaskFile } from '../core/commandBus';
+import { taskFileInstruction, promptByFile } from '../core/commandBus';
 import { needsSpill } from '../core/ptyLine';
 import { withSessionIdentity } from '../core/sessionEnv';
 import { initAutoUpdater } from './updater';
@@ -78,7 +79,7 @@ import { COMMUNITY_URL } from '../core/community';
 import * as installCount from './installCount';
 import * as protectedSession from './protectedSession';
 import { teamCheck, teamLaunch } from './teamPlan';
-import { liveHolder } from './liveHolder';
+import { liveHolder, namedHolder } from './liveHolder';
 import { resumedId } from '../core/protectedSession';
 import * as limitRotate from './limitRotate';
 import { nameStartedBy, heldElsewhere } from '@the-aios/surface-core/nameHolder';
@@ -263,12 +264,13 @@ function createWindow(): BrowserWindow {
 //  • CLEAR an inherited CLAUDE_AGENT_NAME too, and name the session only from its own launch
 //    (#285): left set, a plain tab's `claude` answers `whoami` with the outer session's name.
 //    Both removals live in withSessionIdentity (src/core/sessionEnv.ts), applied at the end.
-//  • FORCE CLAUDE_CODE_FORCE_SESSION_PERSIST — a persisted, resumable session.
+//    A session is saved because the first one is gone, so nothing else is set for it: Claude Code's
+//    CLAUDE_CODE_FORCE_SESSION_PERSISTENCE is for one started inside another, and set here it would also
+//    save the sessions that Claude starts itself in a pane (aios-glass#74).
 //  • AIOS_GLASS_TERM — mark the terminal so the shell `spawn` wrapper boots a worker IN-PLACE
 //    here (not osascript a detached window) if `spawn` is ever run from inside a pane.
 function termEnv(cmd?: string, name?: string): Record<string, string> {
   const env: Record<string, string> = withDefaultLocale({ ...(process.env as Record<string, string>) }, process.platform);
-  env.CLAUDE_CODE_FORCE_SESSION_PERSIST = '1';
   env.AIOS_GLASS_TERM = '1';
   /* #72 — the folders a login shell adds (Homebrew, ~/.local/bin), so `uv` and friends resolve. */
   if (process.platform !== 'win32') env.PATH = withToolDirs(env.PATH, os.homedir(), process.platform, (d) => fs.existsSync(d));
@@ -1001,7 +1003,7 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
        payload the chat view reads), no remote control, no MCP servers. User settings are otherwise
        left alone, because permission defaults live there and a first-run nag appears without them. */
     const inherited = Object.keys(process.env)
-      .filter((k) => (/^CLAUDE_CODE_/.test(k) && k !== 'CLAUDE_CODE_FORCE_SESSION_PERSIST') || k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT')
+      .filter((k) => /^CLAUDE_CODE_/.test(k) || k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT')
       .map((k) => `-u ${k}`).join(' ');
     /* permissions.ask: the permission step must raise its dialog on ANY machine. An operator's own allow rule (seen on the
        maintainer's Mac: "Bash(touch *)") let the command run unasked and failed the gate before tonight's changes too; an
@@ -2001,6 +2003,12 @@ ipcMain.handle('session:isLive', (_e, sessionId: string) => {
 });
 /* #299: who already runs the session a command would reopen, and how to get to it; null = nobody, start it (main/liveHolder). */
 ipcMain.handle('session:holder', (_e, cmd: unknown) => liveHolder(resumedId(String(cmd ?? ''))));
+/* #462: the name a session was given, from its transcript; '' when it has none. The id becomes part of a path, so only one shaped
+   like an id is looked for. */
+ipcMain.handle('session:ownName', (_e, id: unknown) => {
+  const file = typeof id === 'string' && /^[0-9a-f][0-9a-f-]{7,63}$/i.test(id) ? transcriptPath(id) : undefined;
+  return file ? ownName(file) : '';
+});
 /* #382: did this pane's session finish its last turn by itself since then? Only for a session that runs once, and under this very
    pane: one that also runs in another terminal, or inside a tmux, has an input box this window does not see in full. */
 ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unknown; since?: unknown }) => {
@@ -2012,13 +2020,13 @@ ipcMain.handle('session:turnEnded', async (e, q: { id?: unknown; sessionId?: unk
 });
 ipcMain.on('panes:sessions', (_e, ids: unknown) => aios.setPaneSessionIds(ids));
 /* Issue 95: the live session outside the App that already holds the name `cmd` would
-   start a session under, or null. See core/nameHolder.ts. */
-ipcMain.handle('shell:nameHolder', (_e, cmd: unknown) => {
+   start a session under, or null. See core/nameHolder.ts. With how to get to it, like session:holder (#491). */
+ipcMain.handle('shell:nameHolder', async (_e, cmd: unknown) => {
   const name = nameStartedBy(String(cmd ?? ''));
   if (!name) return null;
   const all = aios.listRunningAgents();
   const h = heldElsewhere(name, all, aios.inAppSessionIds(all));
-  return h ? { name, pid: h.pid } : null;
+  return h ? { ...(await namedHolder(h)), name } : null;
 });
 /* #199: a protected session, new or reopened (main/protectedSession). Reopen: null = nothing to protect, run it as it is. */
 ipcMain.handle('protected:open', () => protectedSession.openProtected(app.getPath('userData')));
@@ -2290,7 +2298,7 @@ ipcMain.handle('designer:read', (_e, relPath: string) => aios.designerRead(Strin
 ipcMain.handle('task:handoff', (_e, req: { prompt: string; name?: string }) => {
   const prompt = String(req?.prompt ?? '');
   if (!prompt) return '';
-  if (!needsTaskFile(prompt)) return prompt;
+  if (!promptByFile(prompt, process.platform)) return prompt;
   const slug = (String(req?.name ?? 'task').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'task').slice(0, 40);
   /* A private run file (privateRun). A failed write is REFUSED, never "fall back to inline": typing
      a long prompt is the mangling this handoff exists to prevent. The renderer says why. */

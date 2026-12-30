@@ -168,8 +168,8 @@ listed digest). Record the pin with the hand check.
 
 **Rehearse an update on Windows** (#437), while the release is still a draft: **Actions → Rehearse an update (Windows) →
 Run workflow** from `main`, with the tag and the number of its *Release (Windows)* run. On a new GitHub computer it
-installs that run's signed installer, offers it the same file as the next version, and looks at what Windows has
-afterwards. It needs no approval, because it signs and publishes nothing. The release run keeps its installer for 7
+installs that run's signed installer, offers it four files it must refuse, then the same file as the next version, and
+looks at what Windows has afterwards. It needs no approval, because it signs and publishes nothing. The release run keeps its installer for 7
 days, so run it within that time. Compare the `sha256` it prints with `AIOS-x64.exe` on the draft.
 
 If it doesn't end with `PASS`, don't publish yet: find out why first. The maintainer decides what it means for the
@@ -342,8 +342,8 @@ the zip; electron-builder builds each architecture and merges them with `lipo`.
   rebuilds per architecture and merges. `verify-package` checks that each slice finds a `pty.node`
   and a `spawn-helper` it can load.
 - **Where each slice is tested.** The release runs on Apple silicon, so its packaged smoke runs the
-  arm64 slice. The x64 slice is smoked natively by `ci.yml` › `mac-intel` on every PR, on
-  `macos-15-intel`. GitHub's Intel macOS runners end with that image, in fall 2027. Without one,
+  arm64 slice. The x64 slice is smoked natively by `ci.yml` › `mac-intel` on every PR that is
+  ready for review, and on every push to a release's PR, on `macos-15-intel`. GitHub's Intel macOS runners end with that image, in fall 2027. Without one,
   nothing tests Intel, and that is the signal to go back to arm64-only.
 - **Signing and notarization** cover one bigger bundle: every Mach-O is now fat. That means one
   notarization upload of about 223 MB instead of 125 MB, inside the job's 60-minute limit.
