@@ -57,7 +57,7 @@ test('a reopen that could undo the protection is refused', () => {
 
 test('a protected pane: the plan\'s environment and nothing inherited, in a shell that reads no startup file', () => {
   process.env.AIOS_TEST_KEY = 'made-up';
-  try { assert.deepEqual(protectedEnv(PLAN), { ...ENV, CLAUDE_CODE_FORCE_SESSION_PERSIST: '1', AIOS_GLASS_TERM: '1', CLAUDE_AGENT_NAME: 'protected' }); }
+  try { assert.deepEqual(protectedEnv(PLAN), { ...ENV, AIOS_GLASS_TERM: '1', CLAUDE_AGENT_NAME: 'protected' }); }
   finally { delete process.env.AIOS_TEST_KEY; }
   assert.deepEqual(cleanShell((p) => p.startsWith('/bin/')), { shell: '/bin/zsh', args: ['-f'] });
   assert.deepEqual(cleanShell((p) => p === '/usr/bin/bash'), { shell: '/usr/bin/bash', args: ['--noprofile', '--norc'] });

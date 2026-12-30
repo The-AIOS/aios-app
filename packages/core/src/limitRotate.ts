@@ -62,6 +62,29 @@ export function scanAppended(text: string): { stopped: LimitHit | null; movedOn:
   return { stopped, movedOn };
 }
 
+/** A stop read earlier, put in front of what the session appends: the shared scan calls a prompt "moved on" only after a limit. */
+const A_STOP = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', message: { content: "You've hit your 5-hour limit" } });
+/** User records that start no turn: a local command (/login, /usage), its output, and Esc. The session is still stopped after them. */
+const NO_TURN = /^\s*(<command-name>|<local-command-|\[Request interrupted)/;
+
+/**
+ * Where a session stands after what it appended: stopped on a limit in it, moved on (a prompt, or an answer, came after its
+ * limit), or null for no change. `was`: it had stopped before, in something read earlier. This is what a surface asks.
+ */
+export function afterAppended(text: string, was: boolean): LimitHit | 'movedOn' | null {
+  let limit = false, answered = false;
+  const kept = text.split('\n').filter((line) => {
+    let r: { type?: string; isSidechain?: boolean; isApiErrorMessage?: boolean; message?: { model?: string; content?: unknown } } | null;
+    try { r = JSON.parse(line); } catch { return false; }
+    if (limitHitOf(r)) { limit = true; answered = false; } else if (r?.type === 'assistant' && !r.isApiErrorMessage && !r.isSidechain && r.message?.model !== '<synthetic>') answered = true;
+    const c = r?.message?.content, said = Array.isArray(c) ? (c.find((p) => p?.type === 'text') as { text?: unknown } | undefined)?.text : c;
+    return !(r?.type === 'user' && typeof said === 'string' && NO_TURN.test(said));
+  });
+  if (!limit && !was) return null;
+  const s = scanAppended([...(was ? [A_STOP] : []), ...kept].join('\n'));
+  return answered || s.movedOn ? 'movedOn' : limit ? s.stopped : null;
+}
+
 /** The quota watcher's cooldown after a swap: _watch.py COOLDOWN_SECS. The framework owns it; this mirrors it. */
 export const SWAP_COOLDOWN_SECS = 900;
 
@@ -112,6 +135,23 @@ export function limitDecision(i: LimitRuleInput): LimitDecision {
 export const RESUME_LINE = 'continue';
 
 export interface Stopped { hit: LimitHit; account: string; at: number }
+
+/** What a surface remembers of the account between two looks. It starts as `{ last: '', changedAt: 0 }`. */
+export interface AccountSeen { last: string; changedAt: number }
+
+/**
+ * The account at this look, and the one a stop read now belongs to (aios-app#466).
+ *
+ * Sessions stop seconds apart, and a surface looks every few seconds. A stop first read together with a new account happened
+ * before the change, so it counts under the old one and is told to continue. If it did come after, that `continue` meets the
+ * limit again and is then read right. Null when no account can be read just now: the surface leaves everything for the next
+ * look, or a stop read at this one would belong to none.
+ */
+export function seeAccount(seen: AccountSeen, current: string, now: number): { seen: AccountSeen; stopsUnder: string } | null {
+  if (!current) return null;
+  const changed = seen.last !== '' && seen.last !== current;
+  return { seen: { last: current, changedAt: changed ? now : seen.changedAt }, stopsUnder: seen.last || current };
+}
 
 /**
  * Which stopped sessions to resume now: those that stopped under an account that is no longer the current one, once the

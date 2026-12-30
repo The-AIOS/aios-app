@@ -68,6 +68,9 @@ test('24 tasks are one row; its list starts only what is checked, once', { skip,
     await page.eval(`document.querySelector('#pAgents .pbtn').focus(); Promise.all([pickSuggestion(), pickSuggestion()]); 0`); await opened(); await sleep(300);   // asked for twice before it was up: a slow computer, or the shortcut again
     await key('Escape', 27); await closed();
     assert.equal(await page.eval<boolean>(`document.activeElement === document.querySelector('#pAgents .pbtn')`), true, 'the focus is back on the row');
+    await page.eval(`document.querySelector('#pAgents .pbtn').focus(); void pickSuggestion(); document.getElementById('railAgents').focus(); 0`); await opened();   // the focus moves before the list is up, as when Setup's check ends just then
+    await key('Escape', 27); await closed();
+    assert.equal(await page.eval<boolean>(`document.activeElement === document.querySelector('#pAgents .pbtn')`), true, 'the focus is back where the list was asked for, whatever took it in between');
     await key('Enter', 13, { autoRepeat: false }); await opened(); await key('Enter', 13, { autoRepeat: true }); await sleep(200);
     assert.ok(await isOpen(), 'an Enter still held down does not confirm the list');
     await click('.mbtns .vbtn:not(.mgo)'); await closed();

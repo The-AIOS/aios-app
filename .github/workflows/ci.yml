@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # GitHub's own three, and the moment a draft is marked ready: that is when its Mac jobs start.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -50,10 +52,11 @@ jobs:
       - run: npm run check:whatsnew
 
   smoke:
-    # macOS minutes bill 10× on private repos — full smoke runs on PRs + manual,
-    # not every push. The local pre-commit habit covers pushes.
+    # The two Mac jobs (this one and mac-intel) wait for GitHub's few Macs, sometimes for an hour, so they do not run on a
+    # draft: its head still moves. They start when the pull request is marked ready for review, on the head that is meant to
+    # merge. A release's pull request runs them on every push, draft or not. By hand: Actions, CI, Run workflow, any branch.
     name: Six-gate smoke (macOS)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || startsWith(github.head_ref, 'release/'))
     runs-on: macos-15
     timeout-minutes: 30   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
     steps:
@@ -283,7 +286,7 @@ jobs:
     # Unsigned on purpose: PR runners get no signing identity, and signing proves nothing about the
     # CPU. Free on a public repo, gated to PRs + manual like the other dist jobs.
     name: Intel Mac build + packaged verify (x64)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || startsWith(github.head_ref, 'release/'))
     runs-on: macos-15-intel   # GitHub's x64 macOS image; x64 macOS runners end with this image's retirement (fall 2027)
     timeout-minutes: 45   # a hang fails in minutes, never GitHub's 6 h cancel (0.13.0 review)
     env:
@@ -443,7 +446,7 @@ jobs:
           const file = process.argv[2];
           const MS = ['CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'];
           const logs = [];
-          const base = { run: us.nodeRun, env: process.env, log: (l, m) => { logs.push(m); console.log(`  ${l} ${m}`); } };
+          const base = { run: us.nodeRun, env: process.env, running: '1.0.0', log: (l, m) => { logs.push(m); console.log(`  ${l} ${m}`); } };
           const none = (label, exe) => ({ label, exe: `C:\\no-such-dir\\${exe}` });
           let bad = 0;
           const expect = (name, ok) => { console.log(`${ok ? 'ok ' : 'BAD'} ${name}`); if (!ok) bad++; };
@@ -458,6 +461,8 @@ jobs:
             expect('Windows PowerShell cannot run: PowerShell 7 answers, accepted', r === null && logs.some((m) => /^update signature \(PowerShell 7\): accepted: Valid/.test(m)));
             r = await us.verifyUpdateSignature(MS, file, { ...base, asked: [none('Windows PowerShell', 'powershell.exe'), none('PowerShell 7', 'pwsh.exe')] });
             expect('neither can run: refused, as unchecked', typeof r === 'string' && us.isUncheckedRefusal(r));
+            r = await us.verifyUpdateSignature(MS, file, { ...base, running: '9999.0.0' });
+            expect('a version lower than the running one: refused on the verdict', typeof r === 'string' && /lower than the running 9999\.0\.0/.test(r) && !us.isUncheckedRefusal(r));
             /* A download path holding a typographic quote, as under a user name like O’Brien: still read, still accepted. */
             logs.length = 0;
             r = await us.verifyUpdateSignature(MS, process.argv[3], base);

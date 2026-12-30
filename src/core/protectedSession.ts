@@ -54,7 +54,7 @@ export function resumedId(cmd: string): string {
 /** The environment of a protected pane: the plan's, plus the names the App gives every session. Nothing is inherited, because the
  *  App's own environment holds whatever the operator's shell profile exports, keys included. */
 export function protectedEnv(plan: ProtectedPlan): Record<string, string> {
-  return { ...plan.env, CLAUDE_CODE_FORCE_SESSION_PERSIST: '1', AIOS_GLASS_TERM: '1', CLAUDE_AGENT_NAME: PROTECTED_NAME };
+  return { ...plan.env, AIOS_GLASS_TERM: '1', CLAUDE_AGENT_NAME: PROTECTED_NAME };
 }
 
 /** The shell a protected pane types its command into, with no startup file: a profile would export the keys again, and can
