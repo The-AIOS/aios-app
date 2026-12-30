@@ -179,7 +179,7 @@ test('#290: the setup prompt tells the session to continue a partial clone, and 
   assert.match(line(true), /do not clone again/);
   assert.equal(line(false), '', 'an empty folder, or one holding only .claude/, gets today\'s prompt');
   assert.equal(line(undefined), '');
-  assert.match(app, /follow the sequence in the "Reading this as Claude\?" block\. '\s*\+ setupContinueCloneLine\(sc\.partialClone\)/, 'the setup launch adds it right after the first sentence');
+  assert.match(app, /follow the sequence in the “Reading this as Claude\?” block\. '\s*\+ setupContinueCloneLine\(sc\.partialClone\)/, 'the setup launch adds it right after the first sentence');
 });
 
 test('#290: setupCwdOrSay passes the folder and the partial-clone case from main, and nothing for a refusal', async () => {

@@ -19,6 +19,7 @@ function page(list: Pane[], pick: unknown = null) {
     const t = (k, v) => k + (v ? ' ' + [v.names, v.name, v.n].filter((x) => x !== undefined).join(' ') : ''), toast = (m) => did.push(m), setActive = (id) => did.push('front ' + panes.get(id).name);
     const submitToPty = (id, x) => did.push(panes.get(id).name + ' < ' + x), createPane = (o) => did.push('open ' + o.name), untypable = () => false, CLAUDE = 'claude', shq = (x) => x, statusInfo = () => ({ label: '', cls: 'idle' });
     const pulse = { lastRunning: { running: [...panes.values()].map((q) => ({ name: q.name, status: 'idle' })) } }, listModal = async () => pick, checkModal = async (_t, items) => items.map((i) => i.value).filter(pick || (() => false));
+    const typedWhole = async (x) => x, addDirArgs = () => '', taskFileOf = () => '';   // what is typed for the text: quotedLine.test.ts
     const watchThenKill = (x) => did.push('then close ' + x.map((s) => s.name).join());
     ${src} return { runInPrimary, runWhere, closeAllSessions, boxHasDraft };`)(
     panes, did, (q: Pane) => q.box, { glassShell: { shellConfig: async () => ({ primary: 'desk', terminalMode: 'ask' }), sessionSignal: async () => did.push('signal') } }, pick, (f: () => void) => f()) as {
