@@ -49,10 +49,11 @@ const WAYS: Array<[string, string, (text: string, write: ((n: string, t: string)
   ['runWhere, a session with no open tab', 'w', async (x, w, win, claude) => { const p = page(win, w, { pick: 'gone', claude }); await p.page.runWhere(x, 'w'); return p.did; }],
 ];
 
-const PLAIN = "/aios:agent helper — don't stop, it’s 100% ready & $(late)";
-const QUOTED = ['/aios:agent helper — a" --other "b', '/aios:ingest "my file.pdf"', '/aios:ingest C:\\my notes\\'];
+const PLAIN = "/aios:agent helper — don't stop, it’s ready & $(late)";
+/** What Windows PowerShell changes on the way to any program, and what an npm `claude.cmd` changes from either PowerShell. */
+const QUOTED = ['/aios:agent helper — a" --other "b', '/aios:ingest "my file.pdf"', '/aios:ingest C:\\my notes\\', '/aios:ingest %OS% x', 'https://example.com/a?b=1&c=2'];
 
-test('the rule: on Windows a text with a double quote, or ending in a backslash, goes by file; elsewhere nothing changes', () => {
+test('the rule: on Windows a text with a quote or a percent sign, ending in a backslash, or an address on its own, goes by file; elsewhere nothing changes', () => {
   for (const s of QUOTED) {
     assert.equal(promptByFile(s, 'win32'), true, s);
     assert.equal(promptByFile(s, 'darwin'), false, s);
@@ -62,7 +63,7 @@ test('the rule: on Windows a text with a double quote, or ending in a backslash,
   assert.match(fs.readFileSync('src/main/main.ts', 'utf8'), /ipcMain\.handle\('task:handoff', [\s\S]{0,200}if \(!promptByFile\(prompt, process\.platform\)\) return prompt;/);
   /* The page mirrors core's rule, as it mirrors its quoting. */
   const splits = (isWin: boolean) => new Function('IS_WIN', grab(/const splitsTyped = .*;/, 'splitsTyped') + ' return splitsTyped;')(isWin) as (s?: string) => boolean;
-  for (const s of [...QUOTED, PLAIN, '', '“quoted”', 'C:\\a\\b.md', '"', '\\']) {
+  for (const s of [...QUOTED, PLAIN, '', 'a & b | c', 'a|b', 'a^b', '“quoted”', 'C:\\a\\b.md', '"', '\\']) {
     assert.equal(splits(true)(s), splitsAsNativeArg(s, 'powershell', 'win32'), s);
     assert.equal(splits(false)(s), false, s);
   }
@@ -157,9 +158,6 @@ for (const [label, shell] of SHELLS) {
         }
         /* 5.1 changes them for both programs, PowerShell 7 at least for the .cmd. */
         if (label === 'Windows PowerShell' || bin === 'claude.cmd') assert.ok(changed > 0, `control: ${at} passes these texts whole on the line, so this test measures nothing`);
-        for (const text of ['/aios:ingest %OS% x', 'https://example.com/a?b=1&c=2']) {
-          t.diagnostic(`${at}: ${JSON.stringify(text)} arrived as ${JSON.stringify(given(`${cmd} --name ${name} ${quoteFor(text, 'powershell')}`)?.slice(2) ?? null)}`);
-        }
         t.diagnostic(`${at}: ${changed} of ${QUOTED.length} arrive changed when typed on the line`);
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
