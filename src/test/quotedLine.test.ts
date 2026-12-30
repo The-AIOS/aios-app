@@ -157,6 +157,9 @@ for (const [label, shell] of SHELLS) {
         }
         /* 5.1 changes them for both programs, PowerShell 7 at least for the .cmd. */
         if (label === 'Windows PowerShell' || bin === 'claude.cmd') assert.ok(changed > 0, `control: ${at} passes these texts whole on the line, so this test measures nothing`);
+        for (const text of ['/aios:ingest %OS% x', 'https://example.com/a?b=1&c=2']) {
+          t.diagnostic(`${at}: ${JSON.stringify(text)} arrived as ${JSON.stringify(given(`${cmd} --name ${name} ${quoteFor(text, 'powershell')}`)?.slice(2) ?? null)}`);
+        }
         t.diagnostic(`${at}: ${changed} of ${QUOTED.length} arrive changed when typed on the line`);
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
