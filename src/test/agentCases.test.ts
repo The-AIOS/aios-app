@@ -81,7 +81,7 @@ function runWhereHarness(mode: string, live: string[], choice: string | null, op
   if (openPane) panes.set('p1', { exited: false });
   const run = new Function(
     'window', 'pulse', 'runInPrimary', 't', 'statusInfo', 'listModal', 'createPane', 'CLAUDE', 'shq', 'byName', 'panes', 'submitToPty', 'setActive', 'untypable', 'promptBoxState', 'toast',
-    tmux + m[0] + '\nreturn runWhere;',
+    "const typedWhole = async (x) => x, addDirArgs = () => '', taskFileOf = () => '';\n" + tmux + m[0] + '\nreturn runWhere;',   // what is typed for the text: quotedLine.test.ts
   )(
     { glassShell: { shellConfig: async () => ({ terminalMode: mode }) } },
     { lastRunning: { running: live.map((name) => ({ name, status: 'idle' })) } },

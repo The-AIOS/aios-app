@@ -82,6 +82,7 @@ test('Launch and a command for the primary session go to the tmux it runs in; no
     const gate = create.slice(0, create.indexOf('  /* #199: a session that started protected')) + create.slice(named, create.indexOf("  const el = document.createElement('div');")) + "\n  did.push('start ' + cmd); panes.set(99, { kind: 'term', name }); return 99;\n}";
     const page = new Function('panes', 'did', 'window', 't', `const ensureRunnable = async () => true, ensurePersonalized = async () => true, persistSessions = () => {}, untypable = () => false, pulseTab = () => {}, markActivity = () => {};
       const setActive = (id) => did.push('front ' + id), toast = (m) => did.push(m), submitToPty = (id, x) => did.push('typed ' + x), CLAUDE = 'claude', shq = (x) => x, RITUAL_BOOTSTRAP = 'hello';
+      const typedWhole = async (x) => x, addDirArgs = () => '', taskFileOf = () => '';
       ${[/const byName = \(name, id\) => \{[\s\S]*?\n\};/, /const inTmux = .*\n/, /function tellTmux\([\s\S]*?\n\}/, /async function goToHolder\([\s\S]*?\n\}/, /function launchPrimary\([\s\S]*?\n\}/, /async function runInPrimary\([\s\S]*?\n\}/].map(fn).join('\n')}\n${gate}
       return { launchPrimary, runInPrimary, createPane };`)(panes, did, { glassShell: { shellConfig: async () => ({ primary: 'demo' }), sessionHolder: async () => null, nameHolder: async (cmd: string) => (/--name demo/.test(cmd) ? held : null) } },
       (k: string, v: { name: string; pid?: string; cmd?: string }) => [k, v.name, v.pid, v.cmd].filter(Boolean).join(' ')) as { launchPrimary(n: string): void; runInPrimary(s: string): Promise<unknown>; createPane(o: object): Promise<number | null> };
@@ -121,6 +122,7 @@ test('nothing is typed into a tab opened on a tmux: Close and Stop go to the pro
     const panes = new Map([[4, pane]]);
     const page = new Function('panes', 'did', 'window', 't', `const setActive = (id) => did.push('front ' + id), toast = (m) => did.push(m), submitToPty = (id, x) => did.push('typed ' + x), untypable = () => false;
       const createPane = (o) => did.push('start ' + o.cmd), CLAUDE = 'claude', shq = (x) => x, pulse = { lastRunning: { running: [{ name: 'demo' }] } }, listModal = async () => 'demo', statusInfo = () => ({ label: '' });
+      const typedWhole = async (x) => x, addDirArgs = () => '', taskFileOf = () => '';
       ${fn(/const byName = \(name, id\) => \{[\s\S]*?\n\};/)}\n${fn(/const inTmux = .*\n/)}\n${fn(/function tellTmux\([\s\S]*?\n\}/)}\nconst heldByDraft = () => false;\n${fn(/async function runInPrimary\([\s\S]*?\n\}/)}\n${fn(/async function runWhere\([\s\S]*?\n\}/)}
       return { runInPrimary, runWhere };`)(panes, did, { glassShell: { shellConfig: async () => ({ primary: 'demo', terminalMode: 'ask' }) } }, (k: string, v?: { name: string; cmd: string }) => (v ? `${k} ${v.name} ${v.cmd}` : k)) as { runInPrimary(s: string): Promise<void>; runWhere(s: string): Promise<boolean> };
     return { did, page };

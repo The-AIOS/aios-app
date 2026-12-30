@@ -22,7 +22,7 @@
 import { hasControlChar } from '@the-aios/surface-core/busPayload';
 import { sanitizeName } from '@the-aios/surface-core/nameResolve';
 import { addDirArgs } from '@the-aios/surface-core/addDir';
-import { quoteFor, type TypedShell } from './spawnShell';
+import { quoteFor, splitsAsNativeArg, typedShellFor, type TypedShell } from './spawnShell';
 import { contract4Fields } from '@the-aios/surface-core/contract4';
 import { normalizeVerb, type BusVerbResult } from '@the-aios/surface-core/busVerbs';
 
@@ -292,6 +292,12 @@ export function needsTaskFile(task: string | undefined): boolean {
   if (!task) return false;
   /* A control character (a newline among them) is never typed: see busPayload's CONTROL_CHAR. */
   return hasControlChar(task) || task.length > 240 || task.startsWith('-');
+}
+
+/** Does a prompt the App types itself (task:handoff) go by file? What needsTaskFile sends, and on Windows a text with quotes
+ *  or a percent sign in it, so that it arrives whole. The bus sends every task by file there. */
+export function promptByFile(prompt: string, platform: NodeJS.Platform): boolean {
+  return needsTaskFile(prompt) || splitsAsNativeArg(prompt, typedShellFor(platform), platform);
 }
 
 /**

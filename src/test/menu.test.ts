@@ -346,7 +346,7 @@ test('setup is TWO phases, and the second only appears once Claude runs', () => 
      kept claiming 11 until a setup session hit the mismatch and had to pick a side. A number
      repeated across repos drifts; the list counts itself. */
   assert.doesNotMatch(app, /\d+-step sequence/, 'never hardcode canonical\'s step count');
-  assert.match(app, /follow the sequence in the "Reading this as Claude\?" block/);
+  assert.match(app, /follow the sequence in the “Reading this as Claude\?” block/);
   assert.match(app, /mkBtn\(acts, t\('setup\.phase2'\), \(\) => spawnSetupSession\(\)/);
   assert.match(app, /do not send me to install an IDE or the Glass extension/);
 });

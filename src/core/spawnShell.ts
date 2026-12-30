@@ -52,6 +52,8 @@ export function typedShellFor(platform: NodeJS.Platform, shellPath?: string): Ty
  * PowerShell: Windows PowerShell 5.1, and pwsh 7.3+ when the target is a `.cmd`, build the command
  * line by wrapping a word that holds a space in double quotes WITHOUT escaping a `"` inside it, so
  * the program splits the word there; and a trailing backslash escapes the closing quote.
+ * An npm `.cmd` is also read by cmd.exe, which expands a `%VAR%` inside quotes too, and acts on `&`, `|`, `<`,
+ * `>` and `^` in a word PowerShell left bare because it holds no space.
  *
  * A POSIX shell on Windows (Git Bash): the MSYS runtime escapes a `"` as `\"` on the command line it
  * builds, which cmd.exe does not read as an escape. When `claude` is npm's `claude.cmd`, cmd.exe runs
@@ -60,7 +62,7 @@ export function typedShellFor(platform: NodeJS.Platform, shellPath?: string): Ty
  * shell passes any word intact.
  */
 export function splitsAsNativeArg(s: string, shell: TypedShell, platform?: NodeJS.Platform): boolean {
-  if (shell === 'powershell') return /"|\\$/.test(s);
+  if (shell === 'powershell') return /["%]|\\$/.test(s) || (!s.includes(' ') && /[&|<>^]/.test(s));
   return platform === 'win32' && /["%&|<>^!]/.test(s);
 }
 

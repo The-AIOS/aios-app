@@ -63,7 +63,7 @@ import { viewHealth } from './viewHealth';
 setPanelLog(appLog);   // panel notes land in the bus trail (see panelHost)
 import * as caffeine from './caffeinate';
 import { composeBuilderBrief, slugify, type DesignerKind, type DesignerFields } from '../core/designer';
-import { taskFileInstruction, needsTaskFile } from '../core/commandBus';
+import { taskFileInstruction, promptByFile } from '../core/commandBus';
 import { needsSpill } from '../core/ptyLine';
 import { withSessionIdentity } from '../core/sessionEnv';
 import { initAutoUpdater } from './updater';
@@ -2298,7 +2298,7 @@ ipcMain.handle('designer:read', (_e, relPath: string) => aios.designerRead(Strin
 ipcMain.handle('task:handoff', (_e, req: { prompt: string; name?: string }) => {
   const prompt = String(req?.prompt ?? '');
   if (!prompt) return '';
-  if (!needsTaskFile(prompt)) return prompt;
+  if (!promptByFile(prompt, process.platform)) return prompt;
   const slug = (String(req?.name ?? 'task').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'task').slice(0, 40);
   /* A private run file (privateRun). A failed write is REFUSED, never "fall back to inline": typing
      a long prompt is the mangling this handoff exists to prevent. The renderer says why. */
